@@ -116,11 +116,9 @@ const STALL_LOCK_PENALTIES = new Set(["forced-lock", "penalty-line"]);
 const START_COUNTDOWN_LABELS = Object.freeze(["3", "2", "1", "GO"]);
 const START_COUNTDOWN_STEP_MS = 300;
 // A finished 1P game keeps its final board and its WIN / LOSE / DRAW result on
-// screen this long before the next game's countdown. A configured game key
-// pressed after the guard skips the rest, so a key still down from the last
-// piece cannot skip it.
-const ROUND_RESULT_HOLD_MS = 1500;
-const ROUND_RESULT_SKIP_GUARD_MS = 300;
+// screen this long before the next game's countdown. No key shortens it, so a
+// stray press right after the end cannot carry play into the next game.
+const ROUND_RESULT_HOLD_MS = 3000;
 const INPUT_ACTION_KEYS = Object.freeze({
   MoveLeft: "moveLeft",
   MoveRight: "moveRight",
@@ -1918,12 +1916,6 @@ function handleHumanKeyDown(event) {
     requestHumanMatchRestart();
     return;
   }
-  if (roundResultHold !== null) {
-    if (!event.repeat && performance.now() >= roundResultHold.skippableAt) {
-      endRoundResultHold(roundResultHold);
-    }
-    return;
-  }
   if (matchCountingDown()) {
     if (!event.repeat) countdownHeldActions.add(action);
     return;
@@ -2239,15 +2231,11 @@ function applyCountdownInputs() {
 }
 
 /* Shows a finished 1P game's result over its final board. The next game opens
-   when the hold runs out or a game key skips it; RESET, PAUSE, a mode switch
-   and a new start cancel it instead. */
+   when the hold runs out; RESET, PAUSE, a mode switch and a new start cancel it
+   instead. */
 function holdRoundResult(label, then) {
   cancelRoundResultHold();
-  const hold = {
-    timer: null,
-    skippableAt: performance.now() + ROUND_RESULT_SKIP_GUARD_MS,
-    then,
-  };
+  const hold = { timer: null, then };
   roundResultHold = hold;
   renderStartCountdown(label);
   hold.timer = setTimeout(() => endRoundResultHold(hold), ROUND_RESULT_HOLD_MS);

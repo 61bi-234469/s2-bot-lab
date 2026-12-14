@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-// The shipped end-of-game path runs with a controlled clock and timers, so what
+// The shipped end-of-game path runs with controlled timers, so what
 // is checked is the pause a person actually gets between two 1P games.
 const source = readFileSync(new URL('../cc2-gui/app.mjs', import.meta.url), 'utf8');
 
@@ -68,7 +68,7 @@ function harness({ seriesOver = false } = {}) {
     humanInputEnabled: () => false,
     startHumanAction: () => {},
   });
-  extract(context, 'ROUND_RESULT_HOLD_MS', 'ROUND_RESULT_SKIP_GUARD_MS', 'renderStartCountdown',
+  extract(context, 'ROUND_RESULT_HOLD_MS', 'renderStartCountdown',
     'holdRoundResult', 'endRoundResultHold', 'cancelRoundResultHold', 'roundResultLabel',
     'matchCountingDown', 'handleHumanKeyDown', 'pauseMatchAutoplay', 'finishSeriesGame');
   return context;
@@ -92,27 +92,27 @@ test('a finished 1P game shows its result before the next game opens', async () 
   assert.equal(app.elements['match-countdown'].hidden, false);
   assert.equal(app.starts, 0, 'the next game waits for the hold');
   const [hold] = app.timers;
-  assert.ok(hold.delayMs >= 1000 && hold.delayMs <= 2000, `a short hold, ${hold.delayMs}ms`);
+  assert.equal(hold.delayMs, 3000);
   hold.callback();
   await null;
   assert.equal(app.starts, 1);
   assert.equal(app.elements['match-countdown'].hidden, true);
 });
 
-test('a game key skips the hold, but not one pressed right at the end or auto-repeated', async () => {
+test('game keys pressed during the hold do not shorten it', async () => {
   const app = harness();
   await finish(app, finishedView('left'));
   assert.equal(app.elements['match-countdown'].textContent, 'WIN');
-  app.handleHumanKeyDown(key('HardDrop'));
-  assert.equal(app.starts, 0, 'a key inside the guard does not skip');
-  app.now = 400;
-  app.handleHumanKeyDown(key('HardDrop', true));
-  assert.equal(app.starts, 0, 'an auto-repeat of a held key does not skip');
-  app.handleHumanKeyDown(key('MoveLeft'));
-  assert.equal(app.starts, 1);
-  assert.equal(app.timers[0].cleared, true);
+  for (const code of ['HardDrop', 'MoveLeft', 'RotateCW']) {
+    app.now += 1000;
+    app.handleHumanKeyDown(key(code));
+  }
+  assert.equal(app.starts, 0, 'the next game still waits for the hold');
+  assert.equal(app.elements['match-countdown'].textContent, 'WIN');
+  assert.equal(app.timers[0].cleared, false);
   app.timers[0].callback();
-  assert.equal(app.starts, 1, 'the skipped hold does not open a second game');
+  await null;
+  assert.equal(app.starts, 1);
 });
 
 test('PAUSE during the hold keeps the next game closed', async () => {
