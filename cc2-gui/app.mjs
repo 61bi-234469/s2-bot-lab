@@ -115,6 +115,12 @@ const STALL_LOCK_PENALTIES = new Set(["forced-lock", "penalty-line"]);
 // on opens just under a second after its board reaches the screen.
 const START_COUNTDOWN_LABELS = Object.freeze(["3", "2", "1", "GO"]);
 const START_COUNTDOWN_STEP_MS = 300;
+// A finished 1P game keeps its final board and its WIN / LOSE / DRAW result on
+// screen this long before the next game's countdown. A configured game key
+// pressed after the guard skips the rest, so a key still down from the last
+// piece cannot skip it.
+const ROUND_RESULT_HOLD_MS = 1500;
+const ROUND_RESULT_SKIP_GUARD_MS = 300;
 const INPUT_ACTION_KEYS = Object.freeze({
   MoveLeft: "moveLeft",
   MoveRight: "moveRight",
@@ -219,6 +225,9 @@ let stallLockTimer = null;
    server session and its first running frame, then stays one more step to show
    GO while play is already under way. Null whenever neither is on screen. */
 let startCountdown = null;
+/* The result a finished 1P game shows before the next one opens, or null. Its
+   `then` opens that next game; a hold that is cancelled never calls it. */
+let roundResultHold = null;
 /* Game actions held during the start countdown. Keyup removes an action, so
    only keys that are physically still down at GO become frame-zero input. */
 const countdownHeldActions = new Set();
@@ -1909,6 +1918,12 @@ function handleHumanKeyDown(event) {
     requestHumanMatchRestart();
     return;
   }
+  if (roundResultHold !== null) {
+    if (!event.repeat && performance.now() >= roundResultHold.skippableAt) {
+      endRoundResultHold(roundResultHold);
+    }
+    return;
+  }
   if (matchCountingDown()) {
     if (!event.repeat) countdownHeldActions.add(action);
     return;
@@ -2053,6 +2068,7 @@ function createMatchSeries({ excludedRandomSeed = null } = {}) {
 
 async function startSeriesGame() {
   if (matchRoundFinalization !== null || matchSeries === null || matchSeriesWinner() !== null) return;
+  cancelRoundResultHold();
   // Every server session owns a generation. A previous round's late `/step`
   // reply is ignored without delaying this start or sharing its in-flight gate.
   const generation = ++matchGeneration;
@@ -2220,6 +2236,44 @@ function applyCountdownInputs() {
   const actions = [...countdownHeldActions];
   countdownHeldActions.clear();
   for (const action of actions) startHumanAction(action);
+}
+
+/* Shows a finished 1P game's result over its final board. The next game opens
+   when the hold runs out or a game key skips it; RESET, PAUSE, a mode switch
+   and a new start cancel it instead. */
+function holdRoundResult(label, then) {
+  cancelRoundResultHold();
+  const hold = {
+    timer: null,
+    skippableAt: performance.now() + ROUND_RESULT_SKIP_GUARD_MS,
+    then,
+  };
+  roundResultHold = hold;
+  renderStartCountdown(label);
+  hold.timer = setTimeout(() => endRoundResultHold(hold), ROUND_RESULT_HOLD_MS);
+}
+
+function endRoundResultHold(hold) {
+  if (roundResultHold !== hold) return;
+  cancelRoundResultHold();
+  hold.then?.();
+}
+
+function cancelRoundResultHold() {
+  const hold = roundResultHold;
+  if (hold === null) return;
+  roundResultHold = null;
+  clearTimeout(hold.timer);
+  renderStartCountdown(null);
+}
+
+/* The finished game's result from the person's side, or null in a match with
+   nobody on it, which goes straight on to its next game. */
+function roundResultLabel(view) {
+  const side = view.humanSide ?? null;
+  if (side === null) return null;
+  if (view.outcome.winnerBotId === null) return "DRAW";
+  return view.outcome.winnerBotId === side ? "WIN" : "LOSE";
 }
 
 function renderStartCountdown(label) {
@@ -2533,17 +2587,21 @@ async function finishSeriesGame(view) {
       : `${view.outcome.winnerBotId.toUpperCase()} WINS`;
     elements["match-status"].textContent = `GAME ${matchSeries.completed} · ${result} · TURN ${view.turnNumber}`;
     renderMatchSummary();
+    const resultLabel = roundResultLabel(view);
     if (matchSeriesWinner() !== null) {
       matchAutoplay = false;
       setMatchSettingsDisabled(false);
       renderMatchRunButton();
+      if (resultLabel !== null) holdRoundResult(resultLabel, null);
       return;
     }
     renderMatchRunButton();
-    if (matchAutoplay) setTimeout(
-      () => { if (matchAutoplay) beginSeriesGame().catch(handleMatchError); },
-      0,
-    );
+    if (!matchAutoplay) return;
+    const openNextGame = () => {
+      if (matchAutoplay && generation === matchGeneration) beginSeriesGame().catch(handleMatchError);
+    };
+    if (resultLabel === null) setTimeout(openNextGame, 0);
+    else holdRoundResult(resultLabel, openNextGame);
   }).catch((error) => {
     if (generation === matchGeneration) handleMatchError(error);
   }).finally(() => {
@@ -2797,6 +2855,7 @@ function clearMatchArena() {
 }
 
 function pauseMatchAutoplay() {
+  cancelRoundResultHold();
   if (!matchAutoplay) return;
   matchAutoplay = false;
   cancelHumanMatchBotStep();

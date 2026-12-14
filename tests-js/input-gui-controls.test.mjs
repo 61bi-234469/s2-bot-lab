@@ -92,6 +92,7 @@ test('FT3 automatically schedules game two after saving an Engine-completed inpu
     beginSeriesGame: async () => { starts++; }, handleMatchError: error => { throw error; },
   });
   vm.runInContext(source.match(/async function finishSeriesGame\([\s\S]*?^}/m)[0], app);
+  vm.runInContext(source.match(/function roundResultLabel\([\s\S]*?^}/m)[0], app);
   await app.finishSeriesGame({ turnNumber: 34, outcome: { complete: true, winnerBotId: 'left', reason: 'topout' } });
   await app.matchRoundFinalization;
   assert.equal(app.matchSeries.completed, 1);
