@@ -119,6 +119,7 @@ const START_COUNTDOWN_STEP_MS = 300;
 // screen this long before the next game's countdown. No key shortens it, so a
 // stray press right after the end cannot carry play into the next game.
 const ROUND_RESULT_HOLD_MS = 3000;
+const ROUND_RESULT_TICK_MS = 100;
 const INPUT_ACTION_KEYS = Object.freeze({
   MoveLeft: "moveLeft",
   MoveRight: "moveRight",
@@ -2233,12 +2234,31 @@ function applyCountdownInputs() {
 /* Shows a finished 1P game's result over its final board. The next game opens
    when the hold runs out; RESET, PAUSE, a mode switch and a new start cancel it
    instead. */
-function holdRoundResult(label, then) {
+function holdRoundResult(summaryOrLabel, then) {
   cancelRoundResultHold();
-  const hold = { timer: null, then };
+  const summary = typeof summaryOrLabel === "string"
+    ? { label: summaryOrLabel, leftWins: 0, rightWins: 0, firstTo: 1, draws: 0, humanSide: "left", winnerSide: null, seriesOver: false }
+    : summaryOrLabel;
+  const hold = {
+    timer: null,
+    tickTimer: null,
+    then,
+    summary,
+    expiresAt: performance.now() + ROUND_RESULT_HOLD_MS,
+  };
   roundResultHold = hold;
-  renderStartCountdown(label);
+  renderRoundResult(summary, ROUND_RESULT_HOLD_MS);
   hold.timer = setTimeout(() => endRoundResultHold(hold), ROUND_RESULT_HOLD_MS);
+  if (!summary.seriesOver) scheduleRoundResultTick(hold);
+}
+
+function scheduleRoundResultTick(hold) {
+  hold.tickTimer = setTimeout(() => {
+    if (roundResultHold !== hold) return;
+    const remainingMs = Math.max(0, hold.expiresAt - performance.now());
+    renderRoundResult(hold.summary, remainingMs);
+    if (remainingMs > 0) scheduleRoundResultTick(hold);
+  }, ROUND_RESULT_TICK_MS);
 }
 
 function endRoundResultHold(hold) {
@@ -2252,7 +2272,120 @@ function cancelRoundResultHold() {
   if (hold === null) return;
   roundResultHold = null;
   clearTimeout(hold.timer);
-  renderStartCountdown(null);
+  if (hold.tickTimer !== null) clearTimeout(hold.tickTimer);
+  renderRoundResult(null);
+}
+
+function ftProgressMode(firstTo) {
+  if (firstTo <= 5) return "pips";
+  if (firstTo <= 10) return "compact";
+  return "bar";
+}
+
+function buildFtProgressSide(side, wins, firstTo, { mode, tone, winnerSide, compact }) {
+  const group = document.createElement("span");
+  group.className = "ft-side";
+  group.dataset.tone = tone;
+  if (mode === "bar") {
+    group.classList.add("ft-bar-group");
+    const bar = document.createElement("span");
+    bar.className = "ft-bar";
+    const fill = document.createElement("span");
+    fill.className = "ft-bar-fill";
+    const pct = firstTo > 0 ? Math.min(100, Math.max(0, (wins / firstTo) * 100)) : 0;
+    fill.style.width = `${pct.toFixed(1)}%`;
+    bar.append(fill);
+    group.append(bar);
+    if (!compact) {
+      const ratio = document.createElement("span");
+      ratio.className = "ft-ratio";
+      ratio.textContent = `${wins}/${firstTo}`;
+      group.append(ratio);
+    }
+    return group;
+  }
+  for (let i = 0; i < firstTo; i += 1) {
+    const pip = document.createElement("span");
+    pip.className = "ft-pip";
+    if (i < wins) {
+      pip.dataset.filled = "true";
+      if (winnerSide === side && i === wins - 1) pip.dataset.latest = "true";
+    }
+    group.append(pip);
+  }
+  return group;
+}
+
+function renderFtProgress(container, { leftWins, rightWins, firstTo, winnerSide = null, humanSide = null, compact = false }) {
+  if (!container || typeof document === "undefined") return;
+  const total = Math.max(1, Number(firstTo) || 1);
+  const mode = ftProgressMode(total);
+  container.dataset.mode = mode;
+  if (compact) container.dataset.compact = "true";
+  else delete container.dataset.compact;
+  const leftTone = humanSide === "left" ? "human" : "left";
+  const rightTone = humanSide === "left" ? "bot" : "right";
+  const sep = document.createElement("span");
+  sep.className = "ft-sep";
+  sep.textContent = ":";
+  container.replaceChildren(
+    buildFtProgressSide("left", leftWins, total, { mode, tone: leftTone, winnerSide, compact }),
+    sep,
+    buildFtProgressSide("right", rightWins, total, { mode, tone: rightTone, winnerSide, compact }),
+  );
+}
+
+function renderRoundResult(summary, remainingMs = 0) {
+  const container = elements["match-round-result"];
+  if (!container) return;
+  if (summary === null) {
+    container.hidden = true;
+    if (container.dataset) delete container.dataset.result;
+    return;
+  }
+  container.hidden = false;
+  if (container.dataset) container.dataset.result = summary.label.toLowerCase();
+  if (elements["match-round-result-label"]) {
+    elements["match-round-result-label"].textContent = summary.label;
+  }
+  if (elements["match-round-result-score"]) {
+    const leftTag = summary.humanSide === "left" ? "1P" : "LEFT";
+    const rightTag = summary.humanSide === "left" ? "BOT" : "RIGHT";
+    const drawSuffix = summary.draws > 0 ? ` · 引き分け ${summary.draws}` : "";
+    elements["match-round-result-score"].textContent = `${leftTag} ${summary.leftWins} - ${summary.rightWins} ${rightTag} · FT${summary.firstTo}${drawSuffix}`;
+  }
+  renderFtProgress(elements["match-round-result-progress"], summary);
+  const note = elements["match-round-result-note"];
+  if (note) {
+    const matchPoint = !summary.seriesOver && summary.firstTo > 1
+      && (summary.leftWins === summary.firstTo - 1 || summary.rightWins === summary.firstTo - 1);
+    if (summary.seriesOver) {
+      note.textContent = "SERIES COMPLETE";
+      note.hidden = false;
+    } else if (matchPoint) {
+      note.textContent = "MATCH POINT";
+      note.hidden = false;
+    } else {
+      note.textContent = "";
+      note.hidden = true;
+    }
+  }
+  const nextText = elements["match-round-result-next-text"];
+  const barWrap = elements["match-round-result-bar-wrap"];
+  const barFill = elements["match-round-result-bar"];
+  if (nextText) {
+    if (summary.seriesOver) {
+      nextText.textContent = "SERIES FINISHED";
+    } else {
+      const sec = Math.max(1, Math.ceil(remainingMs / 1000));
+      nextText.textContent = `NEXT ROUND IN ${sec}s`;
+    }
+  }
+  if (barWrap) barWrap.hidden = summary.seriesOver;
+  if (barFill && !summary.seriesOver && barFill.style) {
+    const pct = Math.max(0, Math.min(100, (remainingMs / ROUND_RESULT_HOLD_MS) * 100));
+    barFill.style.width = `${pct.toFixed(1)}%`;
+  }
 }
 
 /* The finished game's result from the person's side, or null in a match with
@@ -2268,6 +2401,10 @@ function renderStartCountdown(label) {
   const element = elements["match-countdown"];
   element.textContent = label ?? "";
   element.hidden = label === null;
+  if (element.dataset) {
+    if (label === "GO") element.dataset.step = "go";
+    else delete element.dataset.step;
+  }
 }
 
 function scheduleHumanMatchBotStep(view) {
@@ -2576,11 +2713,24 @@ async function finishSeriesGame(view) {
     elements["match-status"].textContent = `GAME ${matchSeries.completed} · ${result} · TURN ${view.turnNumber}`;
     renderMatchSummary();
     const resultLabel = roundResultLabel(view);
-    if (matchSeriesWinner() !== null) {
+    const seriesOver = matchSeriesWinner() !== null;
+    const resultSummary = resultLabel === null
+      ? null
+      : {
+          label: resultLabel,
+          leftWins: matchSeries.leftWins,
+          rightWins: matchSeries.rightWins,
+          firstTo: matchSeries.config?.firstTo ?? 1,
+          draws: matchSeries.draws,
+          humanSide: view.humanSide ?? null,
+          winnerSide: view.outcome.winnerBotId ?? null,
+          seriesOver,
+        };
+    if (seriesOver) {
       matchAutoplay = false;
       setMatchSettingsDisabled(false);
       renderMatchRunButton();
-      if (resultLabel !== null) holdRoundResult(resultLabel, null);
+      if (resultSummary !== null) holdRoundResult(resultSummary, null);
       return;
     }
     renderMatchRunButton();
@@ -2588,8 +2738,8 @@ async function finishSeriesGame(view) {
     const openNextGame = () => {
       if (matchAutoplay && generation === matchGeneration) beginSeriesGame().catch(handleMatchError);
     };
-    if (resultLabel === null) setTimeout(openNextGame, 0);
-    else holdRoundResult(resultLabel, openNextGame);
+    if (resultSummary === null) setTimeout(openNextGame, 0);
+    else holdRoundResult(resultSummary, openNextGame);
   }).catch((error) => {
     if (generation === matchGeneration) handleMatchError(error);
   }).finally(() => {
@@ -2923,10 +3073,27 @@ function renderMatchSummary() {
   elements["match-score-wins"].hidden = !started;
   elements["match-score-first-to"].hidden = !started;
   elements["match-score-draws"].hidden = !started || matchSeries.draws === 0;
+  const progress = elements["match-score-progress"];
+  if (progress) progress.hidden = !started;
+  const board = elements["match-score-wins"]?.parentElement;
+  if (board?.dataset) delete board.dataset.matchPoint;
   if (started) {
+    const firstTo = matchSeries.config.firstTo;
     elements["match-score-wins"].textContent = `${matchSeries.leftWins} - ${matchSeries.rightWins}`;
-    elements["match-score-first-to"].textContent = `FT${matchSeries.config.firstTo}`;
+    elements["match-score-first-to"].textContent = `FT${firstTo}`;
     elements["match-score-draws"].textContent = `引き分け ${matchSeries.draws}`;
+    if (progress) {
+      renderFtProgress(progress, {
+        leftWins: matchSeries.leftWins,
+        rightWins: matchSeries.rightWins,
+        firstTo,
+        humanSide: matchSeries.config.humanSide ?? null,
+        compact: true,
+      });
+    }
+    const isMatchPoint = matchSeriesWinner() === null && firstTo > 1
+      && (matchSeries.leftWins === firstTo - 1 || matchSeries.rightWins === firstTo - 1);
+    if (isMatchPoint && board?.dataset) board.dataset.matchPoint = "true";
   }
   renderMatchSaveButton();
 }
