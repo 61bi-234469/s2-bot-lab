@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGuiInputMatchHandlers } from '../src-js/gui-input-match.mjs';
 import { createInputExecutionRound } from '../src-js/input-execution-round.mjs';
-import { forecastInputBoundary } from '../src-js/triangle/input-target-planner.mjs';
+import { forecastInputBoundary, forecastInputBoundaryBeforeNaturalLock } from '../src-js/triangle/input-target-planner.mjs';
+import { INPUT_DECISION_REQUEST_ID } from '../src-js/input-decision-request.mjs';
 import { resolveInputJob } from '../src-js/input-public-job.mjs';
 import { resolveQualifiedInputSubmission } from '../src-js/s2-input-public-resolver.mjs';
 import { canonicalPlacementToGuiMove } from '../cc2-gui/analysis-proposal.mjs';
@@ -14,6 +15,17 @@ import { decisionStateToSyntheticGui } from '../src-js/s2-amount-only-decision-s
 import { handicapColumnHeights } from '../src-js/gui-1p-handicap-garbage.mjs';
 import { listS2AmountOnlyPublicReachablePlacements } from '../src-js/s2-amount-only-public-candidates.mjs';
 import { defaultBotParameters } from '../src-js/bot-parameters.mjs';
+import { parseTtrm } from '../src-js/replay/ttrm-parser.mjs';
+import { buildReplayIR } from '../src-js/replay/ttrm-simulator.mjs';
+
+// The round answer carries the verified `.ttrm` and its ReplayIR header; the browser's REPLAY import of that text
+// must still succeed, so the tests import it here the way the REPLAY tab does.
+const importedRound = saved => {
+  const round = buildReplayIR(parseTtrm(saved.body.executedTtrm.text)).rounds[0];
+  assert.equal(round.status, 'ok');
+  for (const key of ['index', 'startFrame', 'endFrame', 'result']) assert.deepEqual(saved.body[key], round[key], key);
+  return round;
+};
 
 const tap = (frame, key) => ['keydown', 'keyup'].map(type => ({ frame, type, data: { key, subframe: 0 } }));
 const config = { left: 'human', right: 'cc2-s2-f14', seed: 42, maxTurns: null };
@@ -254,7 +266,7 @@ test('searched empty waits for Engine locks and terminal, exports, then starts a
   const saved = await handlers.handle({ method: 'GET', path: '/api/input-match/round' });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   assert.equal(saved.body.status, 'ok');
-  assert.ok(saved.body.players.every(player => player.verification.matched));
+  assert.ok(importedRound(saved).players.every(player => player.verification.matched));
   const next = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: { ...config, seed: 43, firstTo: 3 } });
   assert.equal(next.status, 200);
   assert.notEqual(next.body.sessionId, start.body.sessionId);
@@ -340,8 +352,9 @@ test('human Engine handling keeps IRS HOLD, finite soft drop, DAS and subframes 
   assert.equal(players[0].replay.options.handling.irs, 'hold');
   assert.equal(players[1].replay.options.handling.irs, 'off', 'bot retains its own input handling');
   assert.equal(players[1].replay.options.handling.das, 0, 'bot keeps fixed handling');
-  assert.equal(saved.body.players[0].locks[1].rotation, 1, 'held rotation really applied and survived production self-replay');
-  assert.ok(saved.body.players[0].locks.some(lock => lock.subframe === 0.25));
+  const imported = importedRound(saved);
+  assert.equal(imported.players[0].locks[1].rotation, 1, 'held rotation really applied and survived production self-replay');
+  assert.ok(imported.players[0].locks.some(lock => lock.subframe === 0.25));
 });
 
 test('live GUI IRS HOLD rotates the next ARE-zero piece while OFF and TAP do not', async () => {
@@ -535,10 +548,15 @@ test('natural-lock forecasts wait without retry storms and allow observed top-ou
   let resolutions = 0;
   let proposals = 0;
   let staleAt = null;
-  const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: {
+  let clock = 0;
+  const handlers = createGuiInputMatchHandlers({ now: () => clock, runtime: {
     propose: async ({ state }) => { proposals++; return { moves: [spawnMove(state)] }; },
     resolveInput: async payload => {
       resolutions++;
+      // Simulate slow input planning (leadFrames = 90) so once the stack reaches
+      // high rows, even the earliest safe start crosses the natural lock while
+      // more than 31 frames remain before merge.
+      clock += 1500;
       const result = resolveInputJob(payload);
       if (result.status === 'stale' && staleAt === null) staleAt = payload.movement.frame;
       return result;
@@ -546,12 +564,12 @@ test('natural-lock forecasts wait without retry storms and allow observed top-ou
     closeSessions: async () => {},
   } });
   const { body: start } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: {
-    ...config, rightParameters: { pps: 0.1 },
+    ...config, rightParameters: { pps: 1 },
   } });
   let atWait;
   let waited = 0;
   let completed = false;
-  for (let frame = 1; frame < 12000; frame++) {
+  for (let frame = 1; frame < 6000; frame++) {
     const result = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId: start.sessionId, frame } });
     assert.equal(result.status, 200, JSON.stringify(result.body));
     await flush();
@@ -572,6 +590,175 @@ test('natural-lock forecasts wait without retry storms and allow observed top-ou
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   assert.equal(saved.body.status, 'ok');
   await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: start.sessionId } });
+});
+
+test('1 PPS clamps startFrame before natural lock across consecutive ceiling pieces and exports .ttrm', async () => {
+  const dropAt = (state, x) => {
+    const symbol = state.queue[0];
+    const piece = new Tetromino({ symbol: symbol.toLowerCase(), initialRotation: 0, boardHeight: 20, boardWidth: 10 });
+    piece.x = x;
+    piece.y = 10;
+    piece.y -= Math.min(...piece.absoluteBlocks.map(([, y]) => y));
+    while (piece.absoluteBlocks.some(([cx, cy]) => state.board[cy]?.[cx] != null)) piece.y++;
+    return canonicalPlacementToGuiMove({ piece: symbol, rotation: 'spawn', x,
+      y: piece.y - (symbol === 'I' ? 3 : symbol === 'O' ? 1 : 2), usedHold: false,
+      rotationEvidence: { lastInputWasRotation: false, kickIndex: null, kickId: null, kickOffset: null } });
+  };
+  const centerHeight = board => {
+    for (let y = board.length - 1; y >= 0; y--) {
+      for (let x = 3; x <= 6; x++) if (board[y][x] != null) return y + 1;
+    }
+    return 0;
+  };
+  const clamped = [];
+  let sideToggle = 0;
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: {
+    propose: async ({ state }) => {
+      const h = centerHeight(state.board);
+      // Stack center to >= 20, then alternate open side columns (0 and 7) so
+      // every piece at centerH >= 20 has a clean legal landing.
+      if (h < 20) return { moves: [dropAt(state, 3)] };
+      const targetX = (sideToggle++ % 2) === 0 ? 0 : 7;
+      return { moves: [dropAt(state, targetX)] };
+    },
+    resolveInput: async payload => {
+      const result = resolveInputJob(payload);
+      if (result.status === 'planned' && result.plan.startedAtFrame < payload.startFrame) {
+        clamped.push({ requested: payload.startFrame, actual: result.plan.startedAtFrame, min: payload.minStartFrame });
+      }
+      return result;
+    },
+    closeSessions: async () => {},
+  } });
+  const { body: start } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: {
+    ...config, rightParameters: { pps: 1 },
+  } });
+  let lastView = start;
+  let frame = 0;
+  while (clamped.length < 5 && frame < 2000 && !lastView.outcome.complete) {
+    frame++;
+    const step = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId: start.sessionId, frame } });
+    assert.equal(step.status, 200, JSON.stringify(step.body));
+    lastView = step.body;
+    await flush();
+  }
+  assert.ok(clamped.length >= 5, `expected >= 5 consecutive ceiling clamps, got ${JSON.stringify(clamped)}`);
+  assert.equal(lastView.outcome.complete, false, 'ceiling pieces must not top out via natural lock');
+  const bot = lastView.bots[1];
+  assert.equal(bot.inputExecution.naturalLocks, 0);
+  assert.equal(bot.inputExecution.plannedLocks, bot.stats.turns);
+  assert.ok(clamped.every(c => c.actual >= c.min && c.actual < c.requested));
+  // Complete the round cleanly via human hard drops and verify .ttrm export.
+  while (!lastView.outcome.complete && frame < 2100) {
+    const inputs = tap(frame, 'hardDrop');
+    frame++;
+    const step = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId: start.sessionId, frame, inputs } });
+    assert.equal(step.status, 200, JSON.stringify(step.body));
+    lastView = step.body;
+    await flush();
+  }
+  assert.equal(lastView.outcome.complete, true);
+  assert.equal(lastView.bots[1].inputExecution.naturalLocks, 0);
+  const saved = await handlers.handle({ method: 'GET', path: '/api/input-match/round' });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.status, 'ok');
+  assert.equal(importedRound(saved).players[1].verification.matched, true);
+  await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: start.sessionId } });
+});
+
+test('slow PPS waits on a low board but schedules before natural lock once stack reaches ceiling height', async () => {
+  const dropAt = (state, x) => {
+    const symbol = state.queue[0];
+    const piece = new Tetromino({ symbol: symbol.toLowerCase(), initialRotation: 0, boardHeight: 20, boardWidth: 10 });
+    piece.x = x;
+    piece.y = 10;
+    piece.y -= Math.min(...piece.absoluteBlocks.map(([, y]) => y));
+    while (piece.absoluteBlocks.some(([cx, cy]) => state.board[cy]?.[cx] != null)) piece.y++;
+    return canonicalPlacementToGuiMove({ piece: symbol, rotation: 'spawn', x,
+      y: piece.y - (symbol === 'I' ? 3 : symbol === 'O' ? 1 : 2), usedHold: false,
+      rotationEvidence: { lastInputWasRotation: false, kickIndex: null, kickId: null, kickOffset: null } });
+  };
+  const centerHeight = board => {
+    for (let y = board.length - 1; y >= 0; y--) {
+      for (let x = 3; x <= 6; x++) if (board[y][x] != null) return y + 1;
+    }
+    return 0;
+  };
+  let ceilingTurns = 0;
+  const lockFrames = [];
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: {
+    propose: async ({ state }) => {
+      const h = centerHeight(state.board);
+      if (h >= 20) ceilingTurns++;
+      return { moves: [dropAt(state, h >= 20 ? 0 : 3)] };
+    },
+    resolveInput: async payload => resolveInputJob(payload),
+    closeSessions: async () => {},
+  } });
+  const { body: start } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: {
+    ...config, rightParameters: { pps: 0.1 },
+  } });
+  let view = start;
+  for (let frame = 1; frame <= 8000 && ceilingTurns < 3; frame++) {
+    const step = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId: start.sessionId, frame } });
+    assert.equal(step.status, 200, JSON.stringify(step.body));
+    view = step.body;
+    if (view.bots[1].stats.turns > lockFrames.length) lockFrames.push(view.bots[1].lastLock.frame);
+    await flush();
+  }
+  assert.equal(lockFrames[0], 600, 'low board at 0.1 PPS must still wait until frame 600');
+  assert.ok(ceilingTurns >= 3, `expected >= 3 planned ceiling turns at 0.1 PPS, got ${ceilingTurns}`);
+  assert.equal(view.bots[1].inputExecution.naturalLocks, 0);
+  assert.equal(view.bots[1].inputExecution.plannedLocks, view.bots[1].stats.turns);
+  await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: start.sessionId } });
+});
+
+test('resolveInputJob falls back to minStartFrame when waiting until lastSafeFrame drops a piece below a wall', () => {
+  const round = createInputExecutionRound({ seed: 42, timeProgression: true, naturalGravity: true });
+  // Build a wall on col 2 (height 20) and center stack (cols 3..6, height 18)
+  // while col 0..1 stays open, then advance past gmargin so gravity drops the
+  // spawned piece below row 20 before idle natural lock.
+  const base = round.publicState('left');
+  const cells = Array.from({ length: 400 }, () => '_');
+  for (let y = 0; y < 20; y++) cells[y * 10 + 2] = 'G';
+  for (let y = 0; y < 18; y++) for (let x = 3; x <= 6; x++) cells[y * 10 + x] = 'G';
+  const frame = 9000;
+  const decision = {
+    ...structuredClone(base.decision),
+    board: { ...base.decision.board, cells: cells.join('') },
+    lockTime: { ...base.decision.lockTime, logicalFrame: frame },
+  };
+  const movement = { ...structuredClone(base.movement), frame };
+  // Target col 0 (left of the height-20 wall on col 2) requires crossing above
+  // row 20 before gravity drops the piece into the center valley.
+  const symbol = decision.pieces.current;
+  const leftTarget = canonicalPlacementToGuiMove({
+    piece: symbol, rotation: 'spawn', x: 0, y: 0, usedHold: false,
+    rotationEvidence: { lastInputWasRotation: false, kickIndex: null, kickId: null, kickOffset: null },
+  });
+  const centerFallback = canonicalPlacementToGuiMove({
+    piece: symbol, rotation: 'spawn', x: 4, y: 18, usedHold: false,
+    rotationEvidence: { lastInputWasRotation: false, kickIndex: null, kickId: null, kickOffset: null },
+  });
+  const request = {
+    id: INPUT_DECISION_REQUEST_ID, sessionKey: 'wall-test', type: 'cc2-raw',
+    engine: { botType: 'cc2-raw', engineId: 'cc2-raw' }, decision, moves: [leftTarget, centerFallback],
+  };
+  const minStartFrame = frame + 1;
+  const clampedOnly = forecastInputBoundaryBeforeNaturalLock(request, movement, frame + 60, { minFrame: minStartFrame });
+  assert.equal(clampedOnly.clamped, true);
+  assert.ok(clampedOnly.movement.frame > minStartFrame);
+  // At lastSafeFrame alone, the piece has fallen below col 2's height-20 wall so
+  // leftTarget cannot be reached (falls back to centerFallback, adoptionRank 1).
+  const atLastSafe = resolveInputJob({ request, movement, startFrame: clampedOnly.movement.frame });
+  assert.equal(atLastSafe.status, 'planned');
+  assert.equal(atLastSafe.selection.adoptionRank, 1);
+  // With minStartFrame, resolveInputJob retries at minStartFrame and reaches
+  // the preferred leftTarget (adoptionRank 0).
+  const recovered = resolveInputJob({ request, movement, startFrame: frame + 60, minStartFrame });
+  assert.equal(recovered.status, 'planned');
+  assert.equal(recovered.selection.adoptionRank, 0);
+  assert.equal(recovered.plan.startedAtFrame, minStartFrame);
 });
 
 test('natural-lock wait expires on a new piece, including a response arriving after the lock', async () => {
@@ -932,8 +1119,9 @@ test('actual consumed P1 inputs export through GUI writer and replay import, inc
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   assert.equal(saved.body.status, 'ok');
   assert.ok(saved.body.executedTtrm.text.includes('keydown'));
-  assert.equal(saved.body.players[0].verification.matched, true);
-  assert.equal(saved.body.players[0].locks.length, view.bots[0].stats.turns);
+  const imported = importedRound(saved);
+  assert.equal(imported.players[0].verification.matched, true);
+  assert.equal(imported.players[0].locks.length, view.bots[0].stats.turns);
 });
 
 // The 1P rules (STALL PENALTY, handicap, turn match) judge You (1P) only; a
@@ -1209,9 +1397,13 @@ test('a completed handicap round stays scorable but is refused as .ttrm', async 
 // `freshIncomingSides` limits the option
 // to the listed sides; a side outside the list behaves as off.
 // Product setting FRESH INCOMING: the side's
-// `freshIncomingEnabled` gives the same re-decisions as the runner option with leadFrames 8 and maxPerPiece 8.
-for (const [label, option, freshIncomingSides = null, bySetting = false] of [['off', null], ['on', { leadFrames: 8, maxPerPiece: 8 }],
+// `freshIncomingEnabled` gives the same re-decisions as the runner option with leadFrames 8 and maxPerPiece 8, and so does
+// PPS BAND AUTO (`ppsBandAutoEnabled`) at PPS LIMIT 1.
+for (const [label, option, freshIncomingSides = null, bySetting = false, rightType = 'cc2-s2-champion', lockTimeDueSides = null] of [['off', null],
+  ['off for a former champion', null, null, false, 'cc2-s2-champion-spsa-v10'],
+  ['off with the lock-time due limited to the left side', null, null, false, 'cc2-s2-champion', ['left']], ['on', { leadFrames: 8, maxPerPiece: 8 }],
   ['on by the product setting', { leadFrames: 8, maxPerPiece: 8 }, null, true],
+  ['on by PPS BAND AUTO at PPS LIMIT 1', { leadFrames: 8, maxPerPiece: 8 }, null, 'band'],
   ['on with a lead longer than the wait', { leadFrames: 1000, maxPerPiece: 8 }], ['on capped at one re-decision', { leadFrames: 8, maxPerPiece: 1 }],
   ['on for the right side only', { leadFrames: 8, maxPerPiece: 8 }, ['right']], ['on for the left side only', { leadFrames: 8, maxPerPiece: 8 }, ['left']]])
 test(`fresh incoming ${label}: champion plan across an incoming maturity`, async t => {
@@ -1225,7 +1417,7 @@ test(`fresh incoming ${label}: champion plan across an incoming maturity`, async
     if (this === receiver && this.frame === 0) extra.push({ frame: 0, type: 'ige', data: {
       type: 'interaction', data: { type: 'garbage', amt: 4, size: 1, iid: 1, gameid: 1, ackiid: 0 },
     } });
-    if (this === receiver && this.frame === 1) extra.push({ frame: 1, type: 'ige', data: {
+    if (this === receiver && this.frame === 0) extra.push({ frame: 0, type: 'ige', data: {
       type: 'interaction_confirm', data: { type: 'garbage', iid: 1, gameid: 1, frame: 0 },
     } });
     if (this === receiver && this.frame === 30) extra.push({ frame: 30, type: 'ige', data: {
@@ -1233,17 +1425,18 @@ test(`fresh incoming ${label}: champion plan across an incoming maturity`, async
     } });
     return tick.call(this, [...events, ...extra]);
   });
+  const decisions = [];
   const reranks = [];
   const resolutions = [];
-  const handlers = createGuiInputMatchHandlers({ now: () => 0, freshIncoming: bySetting ? null : option, freshIncomingSides, runtime: {
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, freshIncoming: bySetting ? null : option, freshIncomingSides, lockTimeDueSides, runtime: {
     propose: () => assert.fail('the champion never asks a CC2 proposal process'),
-    decideF14: async payload => fakeCoreDecision(payload.request, 0),
+    decideF14: async payload => { decisions.push(structuredClone(payload)); return fakeCoreDecision(payload.request, 0); },
     rerankF14: async payload => { reranks.push(payload); return fakeCoreDecision(payload.request, 1); },
     resolveInput: async payload => { resolutions.push(structuredClone(payload)); return resolveInputJob(payload); },
     closeSessions: async () => {},
   } });
   const { body: started } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: {
-    left: 'human', right: 'cc2-s2-champion', seed: 42, maxTurns: null, rightParameters: { pps: 1, ...(bySetting ? { freshIncomingEnabled: true } : {}) },
+    left: 'human', right: rightType, seed: 42, maxTurns: null, rightParameters: { pps: 1, ...(bySetting === 'band' ? { ppsBandAutoEnabled: true } : bySetting ? { freshIncomingEnabled: true } : {}) },
   } });
   let view;
   for (let frame = 1; frame <= 90; frame++) {
@@ -1255,8 +1448,17 @@ test(`fresh incoming ${label}: champion plan across an incoming maturity`, async
   }
   const stats = view.bots[1].inputExecution;
   assert.equal(stats.plannedLocks, 1);
+  assert.equal(stats.ppsBandAuto, bySetting === 'band' ? 'fresh' : undefined);
   const first = resolutions.filter(payload => payload.request.decision.lockTime.piecesPlaced === 0);
   assert.equal(first[0].request.decision.incoming.dueThisLockRows, 0);
+  // The first decision is made at frame 1, while the 4 rows of frame 0 still serve their garbage delay. Off, the
+  // current champion's request counts them as due at the lock of the PPS deadline (frame 60); the plan's public
+  // boundary keeps the amounts of its frame. On, and for a former champion, it decides on the amounts of its frame.
+  assert.equal(decisions[0].request.selector.time.piecesPlaced, 0);
+  const lockTimeDue = freshIncoming === null && rightType === 'cc2-s2-champion' && (lockTimeDueSides?.includes('right') ?? true);
+  assert.equal(stats.lockTimeDueDecisions, lockTimeDue ? 1 : undefined);
+  assert.deepEqual(decisions[0].request.selector.incoming, lockTimeDue
+    ? { pendingRows: 4, dueThisLockRows: 4 } : { pendingRows: 4, dueThisLockRows: 0 });
   if (freshIncoming?.leadFrames === 8 && freshIncoming.maxPerPiece === 8) {
     assert.equal(stats.incomingRedecisions, 2);
     assert.equal(stats.incomingStaleAdoptions, 0);

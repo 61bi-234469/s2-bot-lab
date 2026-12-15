@@ -298,6 +298,18 @@
         </details>
         <div class="match-fields">
           <div class="match-countdown" id="match-countdown" role="status" aria-live="assertive" hidden></div>
+          <div class="match-round-result" id="match-round-result" role="status" aria-live="assertive" hidden>
+            <div class="match-round-result-label" id="match-round-result-label"></div>
+            <div class="match-round-result-score" id="match-round-result-score"></div>
+            <div class="match-round-result-progress ft-progress" id="match-round-result-progress"></div>
+            <div class="match-round-result-note" id="match-round-result-note" hidden></div>
+            <div class="match-round-result-next">
+              <span id="match-round-result-next-text"></span>
+              <div class="match-round-result-bar" id="match-round-result-bar-wrap">
+                <div class="match-round-result-bar-fill" id="match-round-result-bar"></div>
+              </div>
+            </div>
+          </div>
           <article class="match-player">
             <header><strong id="match-left-name">LEFT</strong><span class="match-turn" id="match-left-turn" role="status" aria-live="polite" hidden></span><span id="match-left-stats">0 ATK · 0 LINES</span></header>
             <div class="match-body">
@@ -329,6 +341,7 @@
             <span class="match-score-board">
               <span class="match-score-wins" id="match-score-wins" hidden></span>
               <span class="match-score-detail" id="match-score-first-to" hidden></span>
+              <span class="match-score-progress ft-progress" id="match-score-progress" hidden></span>
               <span class="match-score-detail" id="match-score-draws" hidden></span>
             </span>
           </div>

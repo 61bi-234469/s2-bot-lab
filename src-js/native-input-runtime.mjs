@@ -4,13 +4,64 @@ import { s2ConfigArguments } from './cc2-s2-config.mjs';
 
 /** Native proposal processes plus one public-only resolution worker per side.
  * A bot that decides through the F14 core (the champion) gets its decision
- * session from `f14SessionFor` instead of a CC2 proposal process. */
-export function createNativeInputRuntime({ engineFor, f14SessionFor = null }) {
+ * session from `f14SessionFor` instead of a CC2 proposal process.
+ *
+ * `reuseIdleSessions` (default off): closing named F14 sessions (a finished or replaced round) keeps their decision
+ * session and resolution worker for the next F14 session of the same type instead of ending them. The decision
+ * session is reset first (`recycle()`: op "stop" drops RETAINED_TREE / RETAINED_F14 and any search), the requests
+ * still waiting are rejected and their late answers dropped; at most `maxIdleSessions` wait, each at most
+ * `idleTimeoutMs`. A failed session, a CC2 proposal process and closeSessions() without keys end as before.
+ * A function `reuseIdleSessions(type)` turns reuse on and is asked again before a kept session is taken: false ends
+ * the kept session and the new one is made by `f14SessionFor` (a host whose artifact changed since startup then fails
+ * closed as it would without reuse). settleIdle() resolves once every such reset under way has ended (kept or not). */
+export function createNativeInputRuntime({ engineFor, f14SessionFor = null, reuseIdleSessions = false, idleTimeoutMs = 60_000, maxIdleSessions = 2 }) {
   const sessions = new Map();
-  function openEntry(sessionKey, key, createBot) {
-    const worker = new Worker(new URL('./input-resolution-worker.mjs', import.meta.url));
+  // Kept F14 sessions: { type, worker, bot, nextId, timer }. `resetting`: entries whose reset has not answered yet;
+  // closeSessions() ends them (and `keptEpoch` drops what their reset returns), and so does a reset that takes longer
+  // than `idleTimeoutMs`.
+  const idle = [];
+  const resetting = new Set();
+  const keeping = new Set();
+  let keptEpoch = 0;
+  const endKept = (kept) => { clearTimeout(kept.timer); return Promise.allSettled([kept.worker.terminate(), kept.bot.close()]); };
+  const reusable = (type) => { try { return reuseIdleSessions(type) === true; } catch { return false; } };
+  function takeKept(type) {
+    const k = idle.findIndex((kept) => kept.type === type);
+    if (k < 0) return null;
+    const [kept] = idle.splice(k, 1);
+    clearTimeout(kept.timer);
+    if (typeof reuseIdleSessions === 'function' && !reusable(type)) { void endKept(kept); return null; }
+    // A session or worker that failed while it waited is ended, and the caller starts a new one.
+    if (kept.failed() || kept.bot.alive?.() === false) { void endKept(kept); return takeKept(type); }
+    return kept;
+  }
+  async function keep(entry) {
+    const epoch = keptEpoch;
+    resetting.add(entry);
+    const slow = setTimeout(() => { void entry.bot.close(); }, idleTimeoutMs);
+    slow.unref?.();
+    const bot = await entry.bot.recycle().catch(() => null);
+    clearTimeout(slow);
+    resetting.delete(entry);
+    const kept = { type: entry.engine, worker: entry.worker, bot, nextId: entry.nextId, timer: null, failed: () => Boolean(entry.workerFailure) };
+    if (bot === null || entry.workerFailure || epoch !== keptEpoch) {
+      await Promise.allSettled([entry.worker.terminate(), bot?.close()]);
+      return;
+    }
+    kept.timer = setTimeout(() => {
+      const k = idle.indexOf(kept);
+      if (k >= 0) { idle.splice(k, 1); void endKept(kept); }
+    }, idleTimeoutMs);
+    kept.timer.unref?.();
+    idle.push(kept);
+    while (idle.length > maxIdleSessions) void endKept(idle.shift());
+  }
+  // `kept`: a kept F14 session taken for this entry (its worker answers ids above `kept.nextId` only to this entry).
+  function openEntry(sessionKey, key, createBot, kept = null) {
+    const worker = kept?.worker ?? new Worker(new URL('./input-resolution-worker.mjs', import.meta.url));
+    if (kept) for (const event of ['message', 'error', 'exit']) worker.removeAllListeners(event);
     const pending = new Map();
-    const entry = { worker, pending, nextId: 0, closed: false, bot: null, ...key };
+    const entry = { worker, pending, nextId: kept?.nextId ?? 0, closed: false, bot: null, ...key };
     sessions.set(sessionKey, entry);
     const fail = error => {
       entry.workerFailure = error;
@@ -25,7 +76,7 @@ export function createNativeInputRuntime({ engineFor, f14SessionFor = null }) {
     });
     worker.on('error', fail);
     worker.on('exit', () => fail(new Error('input resolution worker closed')));
-    entry.initializing = createBot().then(async bot => {
+    entry.initializing = (kept ? Promise.resolve(kept.bot) : createBot()).then(async bot => {
       entry.bot = bot;
       if (entry.closed) { await bot.close(); throw new Error('input session replaced'); }
       return bot;
@@ -39,7 +90,7 @@ export function createNativeInputRuntime({ engineFor, f14SessionFor = null }) {
       expectedName: definition.protocolName, selectionLimit, searchSeed: '5994928009864282113' }));
   }
   function openF14Entry(sessionKey, type) {
-    return openEntry(sessionKey, { engine: type, selectionLimit: null, inputCandidates: false, f14: true }, () => f14SessionFor(type));
+    return openEntry(sessionKey, { engine: type, selectionLimit: null, inputCandidates: false, f14: true }, () => f14SessionFor(type), takeKept(type));
   }
   return {
     /** Starts, before a round's first decision, the entries that decision would open (the same keys propose and
@@ -115,14 +166,29 @@ export function createNativeInputRuntime({ engineFor, f14SessionFor = null }) {
         entry.worker.postMessage({ id, payload });
       });
     },
-    async closeSessions({ sessionKeys = [...sessions.keys()] } = {}) {
-      await Promise.all(sessionKeys.map(async key => {
+    async settleIdle() { await Promise.allSettled([...keeping]); },
+    async closeSessions({ sessionKeys = null } = {}) {
+      if (sessionKeys === null) {
+        keptEpoch++;
+        await Promise.all([
+          ...idle.splice(0).map(endKept),
+          ...[...resetting].map((entry) => Promise.allSettled([entry.worker.terminate(), entry.bot.close()])),
+        ]);
+      }
+      await Promise.all((sessionKeys ?? [...sessions.keys()]).map(async key => {
         const entry = sessions.get(key);
         if (!entry) return;
         sessions.delete(key);
         entry.closed = true;
         for (const waiter of entry.pending.values()) waiter.reject(new Error('input session replaced'));
         entry.pending.clear();
+        // Keeping does not wait for the reset (it follows any search still running in the worker).
+        if (reuseIdleSessions && sessionKeys !== null && entry.f14 && !entry.workerFailure && entry.bot !== null && typeof entry.bot.recycle === 'function') {
+          const kept = keep(entry);
+          keeping.add(kept);
+          void kept.finally(() => keeping.delete(kept));
+          return;
+        }
         await Promise.allSettled([entry.worker.terminate(), entry.bot?.close()]);
       }));
     },

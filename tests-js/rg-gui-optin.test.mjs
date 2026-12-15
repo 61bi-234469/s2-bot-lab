@@ -112,3 +112,144 @@ test("FRESH INCOMING: only the current champion offers it, off by default and le
     assert.throws(() => normalizeBotParameters(former, { freshIncomingEnabled: true }), /unsupported .* parameter freshIncomingEnabled/);
   }
 });
+
+test("RG-CB (EXPERIMENTAL): only the current champion offers it, off by default, mutually exclusive with RG, and FAIR turns it off", async () => {
+  const { RG_CB_PARAMETER, defaultBotParameters, normalizeBotParameters, fairComparisonBotParameters, botParameterCapability } = await import("../src-js/bot-parameters.mjs");
+  const { lowPpsBoostedParameters, ppsBandAutoParameters } = await import("../src-js/gui-input-match.mjs");
+  assert.equal(RG_CB_PARAMETER.defaultValue, false);
+  assert.equal(Object.hasOwn(defaultBotParameters("cc2-s2-champion"), "rgCbEnabled"), false);
+  assert.equal(Object.hasOwn(normalizeBotParameters("cc2-s2-champion", { rgCbEnabled: false }), "rgCbEnabled"), false);
+  assert.equal(normalizeBotParameters("cc2-s2-champion", { rgCbEnabled: true }).rgCbEnabled, true);
+  assert.throws(() => normalizeBotParameters("cc2-s2-champion", { rgEnabled: true, rgCbEnabled: true }), /cannot both be enabled/);
+  assert.equal(Object.hasOwn(fairComparisonBotParameters("cc2-s2-champion", { rgCbEnabled: true }), "rgCbEnabled"), false);
+  assert.ok(botParameterCapability("cc2-s2-champion").parameters.some((p) => p.key === "rgCbEnabled"));
+  for (const former of ["cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-profile-b"]) {
+    assert.throws(() => normalizeBotParameters(former, { rgCbEnabled: true }), /unsupported .* parameter rgCbEnabled/);
+  }
+  const boostParams = normalizeBotParameters("cc2-s2-champion", { ppsEnabled: true, pps: 3, selectionEnabled: true, selectionLimit: 2048, lowPpsBoostEnabled: true, rgCbEnabled: true });
+  assert.equal(lowPpsBoostedParameters(boostParams).selectionLimit, 2048);
+  const bandParams = normalizeBotParameters("cc2-s2-champion", { ppsEnabled: true, pps: 1, selectionEnabled: true, selectionLimit: 2048, ppsBandAutoEnabled: true, rgCbEnabled: true });
+  assert.equal(ppsBandAutoParameters("cc2-s2-champion", bandParams).band, "none");
+});
+
+test("RG-CB (EXPERIMENTAL): starts a pool in rg-cb mode, coexists with RG on the opposite side, and renders tooltip", async () => {
+  const { formatInputExecutionTooltip } = await import("../cc2-gui/field-render.mjs");
+  const runtime = { closeSessions: async () => {} };
+  const started = [], closed = [];
+  const handlers = createGuiInputMatchHandlers({ runtime, championRgSpikeFactory: async (id) => { started.push(id); return fakePool(id, closed); } });
+  const base = { ppsEnabled: true, pps: 1, selectionEnabled: true, selectionLimit: 2048, thinkTimeEnabled: false, thinkMs: 250, queueDepth: 14 };
+  const startedRes = await handlers.handle({ method: "POST", path: "/api/input-match/start",
+    body: { left: "cc2-s2-champion", right: "cc2-s2-champion", seed: 7, maxTurns: null,
+      leftParameters: { ...base, rgEnabled: true }, rightParameters: { ...base, rgCbEnabled: true } } });
+  assert.equal(startedRes.status, 200, JSON.stringify(startedRes.body));
+  assert.deepEqual(started, ["left", "right"]);
+  assert.equal(startedRes.body.bots[0].inputExecution.rg.mode, undefined);
+  assert.equal(startedRes.body.bots[1].inputExecution.rg.mode, "rg-cb");
+  assert.equal(startedRes.body.bots[1].inputExecution.rg.cbInvoked, 0);
+  assert.equal(startedRes.body.bots[1].inputExecution.rg.cbChanged, 0);
+  await handlers.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: startedRes.body.sessionId } });
+  assert.deepEqual(closed.sort(), ["left", "right"]);
+  const none = await createGuiInputMatchHandlers({ runtime }).handle({ method: "POST", path: "/api/input-match/start",
+    body: { left: "cc2-s2-champion", right: "cc2-s2-champion", seed: 7, maxTurns: null,
+      leftParameters: base, rightParameters: { ...base, rgCbEnabled: true } } });
+  assert.notEqual(none.status, 200);
+  assert.match(JSON.stringify(none.body), /RG-CB \(EXPERIMENTAL\) is unavailable on this host/);
+  const tooltip = formatInputExecutionTooltip({
+    plannedLocks: 10, fallbackLocks: 0, naturalLocks: 0, publicStateMismatches: 0, lateResponses: 0, replans: 0,
+    inputPlanReuses: 0, decisionMs: 100, planningMs: 20, incomingChanges: 0, incomingWaitSamples: 0,
+    incomingWaitFrames: 0, incomingWaitMaxFrames: 0, incomingStaleAdoptions: 0,
+    resolutionOutcomes: { preferred: 10, fallback: 0, notFound: 0, stale: 0 },
+    pacedLocks: 10, deadlineExceededLocks: 0,
+    rg: { mode: "rg-cb", decisions: 10, changed: 2, cbInvoked: 3, cbChanged: 1, ms: 350, cached: 4 },
+  });
+  assert.match(tooltip, /RG-CB（実験的）: 判断 10回 \/ 手を変えた 2回 \(20\.0%\)（うち CB 1回 \/ CB 発動 3回）/);
+});
+
+test("RG (EXPERIMENTAL): a pool that can lease is kept between rounds, closes when idle or failed, and dispose closes it", async () => {
+  const runtime = { closeSessions: async () => {} };
+  const pools = [];
+  const leasable = (id) => {
+    const pool = { id, broken: false, closed: false, leases: [],
+      request: async () => assert.fail("not searched"), isBroken: () => pool.broken, close: async () => { pool.closed = true; },
+      lease: () => { const lease = { closed: false, request: async () => assert.fail("not searched"), close: async () => { lease.closed = true; } };
+        pool.leases.push(lease); return lease; } };
+    pools.push(pool);
+    return pool;
+  };
+  const handlers = createGuiInputMatchHandlers({ runtime, championRgSpikeFactory: async (id) => leasable(id), rgPoolIdleMs: 40 });
+  const first = await start(handlers, startBody(false, true));
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(pools.length, 1);
+  // The next round (an FT game, a restart) closes the first round's lease and leases the same pool.
+  const second = await start(handlers, startBody(false, true, { seed: 8 }));
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.equal(pools.length, 1);
+  assert.deepEqual(pools[0].leases.map((l) => l.closed), [true, false]);
+  assert.equal(pools[0].closed, false);
+  // Closed and left idle, it is closed after the idle time.
+  await handlers.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: second.body.sessionId } });
+  assert.equal(pools[0].closed, false);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(pools[0].closed, true);
+  // A pool that failed is closed with its round, and the next round starts a new one.
+  const third = await start(handlers, startBody(true, false, { seed: 9 }));
+  assert.equal(pools.length, 2);
+  pools[1].broken = true;
+  await handlers.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: third.body.sessionId } });
+  assert.equal(pools[1].closed, true);
+  const fourth = await start(handlers, startBody(true, true, { seed: 10 }));
+  assert.equal(fourth.status, 200, JSON.stringify(fourth.body));
+  assert.equal(pools.length, 4);
+  await handlers.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: fourth.body.sessionId } });
+  assert.deepEqual(pools.slice(2).map((p) => p.closed), [false, false]);
+  await handlers.dispose();
+  assert.deepEqual(pools.slice(2).map((p) => p.closed), [true, true]);
+});
+
+test("RG (EXPERIMENTAL): a kept pool serves only its own side, and is kept only after the old lease's sent lines answered", async () => {
+  const runtime = { closeSessions: async () => {} };
+  const pools = [];
+  const leasable = (id) => {
+    const pool = { id, broken: false, closed: false, leases: [],
+      request: async () => assert.fail("not searched"), isBroken: () => pool.broken, close: async () => { pool.closed = true; },
+      lease: () => {
+        let drain;
+        const lease = { closed: false, drained: new Promise((resolve) => { drain = resolve; }), drain: () => drain(),
+          request: async () => assert.fail("not searched"), close: () => { lease.closed = true; return lease.drained; } };
+        pool.leases.push(lease); return lease;
+      } };
+    pools.push(pool);
+    return pool;
+  };
+  const handlers = createGuiInputMatchHandlers({ runtime, championRgSpikeFactory: async (id) => leasable(id), rgPoolIdleMs: 10_000 });
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const right = await start(handlers, startBody(false, true));
+  assert.equal(right.status, 200, JSON.stringify(right.body));
+  await handlers.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: right.body.sessionId } });
+  // The round's lease is closed but a line it sent has not answered: the pool is not kept yet.
+  assert.equal(pools[0].leases[0].closed, true);
+  const left = await start(handlers, startBody(true, false, { seed: 8 }));
+  assert.equal(pools.length, 2);
+  assert.equal(pools[1].id, "left");
+  // Once drained, the right pool is kept, and a left round still does not take it.
+  pools[0].leases[0].drain();
+  await tick();
+  await handlers.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: left.body.sessionId } });
+  // A pool that fails while its old lease drains (a dropped line's error) is closed, not kept.
+  pools[1].broken = true;
+  pools[1].leases[0].drain();
+  await tick();
+  assert.equal(pools[1].closed, true);
+  assert.equal(pools[0].closed, false);
+  const again = await start(handlers, startBody(true, true, { seed: 9 }));
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.deepEqual(pools.map((p) => p.id), ["right", "left", "left"]);
+  assert.equal(pools[0].leases.length, 2);
+  await handlers.dispose();
+  await handlers.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: again.body.sessionId } });
+  for (const pool of pools.slice(2)) pool.leases.at(-1).drain();
+  pools[0].leases[1].drain();
+  await tick();
+  // After dispose, a lease that drains closes its pool instead of keeping it.
+  assert.deepEqual(pools.map((p) => p.closed), [true, true, true]);
+});

@@ -251,3 +251,192 @@ test("an INPUT round start does not wait for its sessions to start", { timeout: 
   const closed = await handlers.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: start.body.sessionId } });
   assert.equal(closed.status, 200);
 });
+
+test("static runtime: a round's close keeps its reset workers for the next round; failures, threaded sessions and a full close end them", async () => {
+  const log = [];
+  let alive = 0;
+  class Kept {
+    constructor() { alive++; this.index = log.length; }
+    postMessage(message) {
+      log.push({ type: message.type, resolverOnly: message.payload?.resolverOnly === true });
+      if (message.type === "decideF14" && message.payload?.request?.fail) {
+        queueMicrotask(() => this.onmessage({ data: { id: message.id, ok: false, error: "search failed" } })); return;
+      }
+      queueMicrotask(() => this.onmessage({ data: { id: message.id, ok: true, value: message.type === "decideF14" ? { status: "move" }
+        : message.type === "init" && message.payload?.threadedWasm ? { threaded: true } : {} } }));
+    }
+    terminate() { alive--; }
+  }
+  const f14 = (key, request = {}) => ({ sessionKey: key, type: "cc2-s2-champion", engine: { botType: "cc2-s2-champion", engineId: "cc2-s2-champion" }, request, profile: {} });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+  const runtime = createStaticCc2Runtime({ WorkerType: Kept, threads: "off" });
+  await runtime.decideF14(f14("r1/left"));
+  await runtime.resolveInput({ request: { sessionKey: "r1/left", type: "cc2-s2-champion" } });
+  assert.equal(log.filter((m) => m.type === "init").length, 2);
+  await runtime.closeSessions({ sessionKeys: ["r1/left"] });
+  await settle();
+  // Both workers were reset (the engine's op stop, the resolver's no-op) and kept, not ended.
+  assert.equal(log.filter((m) => m.type === "reset").length, 2);
+  assert.equal(alive, 2);
+  await runtime.prepareSessions({ sessions: [{ sessionKey: "r2/left", type: "cc2-s2-champion", f14: true }] });
+  await runtime.decideF14(f14("r2/left"));
+  await runtime.resolveInput({ request: { sessionKey: "r2/left", type: "cc2-s2-champion" } });
+  assert.equal(log.filter((m) => m.type === "init").length, 2, "the next round took both kept workers");
+  // A failed request ends the entry's workers as before.
+  await assert.rejects(runtime.decideF14(f14("r2/left", { fail: true })), /search failed/);
+  assert.equal(alive, 0);
+  // closeSessions() without keys ends kept workers too.
+  await runtime.decideF14(f14("r3/left"));
+  await runtime.closeSessions({ sessionKeys: ["r3/left"] });
+  await settle();
+  assert.equal(alive, 1);
+  await runtime.closeSessions();
+  assert.equal(alive, 0);
+
+  const originalFetch = globalThis.fetch;
+  const hadIsolation = Object.hasOwn(globalThis, "crossOriginIsolated");
+  const isolation = globalThis.crossOriginIsolated;
+  globalThis.fetch = () => new Promise(() => {});
+  globalThis.crossOriginIsolated = true;
+  try {
+    const threaded = createStaticCc2Runtime({ WorkerType: Kept });
+    await threaded.decideF14(f14("t/left"));
+    await threaded.closeSessions({ sessionKeys: ["t/left"] });
+    await settle();
+    assert.equal(alive, 0, "a threaded session is not kept");
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (hadIsolation) globalThis.crossOriginIsolated = isolation; else delete globalThis.crossOriginIsolated;
+  }
+});
+
+test("native runtime: reuseIdleSessions keeps a round's recycled F14 session and resolution worker for the next round; off by default", async () => {
+  const made = [];
+  const fakeSession = () => {
+    const session = { recycled: 0, closed: false, decideF14: async () => ({ status: "move" }), close: async () => { session.closed = true; },
+      recycle: async () => { session.recycled++; return session; } };
+    made.push(session);
+    return session;
+  };
+  const f14 = (key) => ({ sessionKey: key, type: "cc2-s2-champion", engine: { botType: "cc2-s2-champion", engineId: "cc2-s2-champion" }, request: {}, profile: {} });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  for (const reuseIdleSessions of [undefined, true]) {
+    made.length = 0;
+    const runtime = createNativeInputRuntime({ ...(reuseIdleSessions ? { reuseIdleSessions } : {}), engineFor: (type) => ({ botType: type, f14Core: true }), f14SessionFor: async () => fakeSession() });
+    try {
+      await runtime.decideF14(f14("a/left"));
+      await runtime.closeSessions({ sessionKeys: ["a/left"] });
+      await settle();
+      await runtime.prepareSessions({ sessions: [{ sessionKey: "b/left", type: "cc2-s2-champion", f14: true }] });
+      await runtime.decideF14(f14("b/left"));
+      assert.equal(made.length, reuseIdleSessions ? 1 : 2);
+      assert.equal(made[0].recycled, reuseIdleSessions ? 1 : 0);
+      assert.equal(made[0].closed, !reuseIdleSessions);
+    } finally { await runtime.closeSessions(); }
+    assert.ok(made.every((session) => session.closed), "closeSessions() ends kept and open sessions");
+  }
+});
+
+test("native runtime: settleIdle waits for the resets under way, so the next round takes the kept session", async () => {
+  const made = [];
+  const slowSession = () => {
+    const session = { decideF14: async () => ({ status: "move" }), close: async () => {},
+      recycle: () => new Promise((resolve) => setTimeout(() => resolve(session), 30)) };
+    made.push(session);
+    return session;
+  };
+  const f14 = (key) => ({ sessionKey: key, type: "cc2-s2-champion", engine: { botType: "cc2-s2-champion", engineId: "cc2-s2-champion" }, request: {}, profile: {} });
+  const runtime = createNativeInputRuntime({ reuseIdleSessions: true, engineFor: (type) => ({ botType: type, f14Core: true }), f14SessionFor: async () => slowSession() });
+  try {
+    await runtime.settleIdle();
+    await runtime.decideF14(f14("a/left"));
+    await runtime.decideF14(f14("a/right"));
+    await runtime.closeSessions({ sessionKeys: ["a/left", "a/right"] });
+    await runtime.settleIdle();
+    await runtime.decideF14(f14("b/left"));
+    await runtime.decideF14(f14("b/right"));
+    assert.equal(made.length, 2, "both sides take a kept session");
+  } finally { await runtime.closeSessions(); }
+});
+
+test("static runtime: a full close or a reset that never answers ends a worker still being reset", async () => {
+  let alive = 0;
+  class Stuck {
+    constructor() { alive++; }
+    postMessage(message) {
+      if (message.type === "reset" || message.type === "close") return;
+      queueMicrotask(() => this.onmessage({ data: { id: message.id, ok: true, value: message.type === "decideF14" ? { status: "move" } : {} } }));
+    }
+    terminate() { alive--; }
+  }
+  const f14 = (key) => ({ sessionKey: key, type: "cc2-s2-champion", engine: { botType: "cc2-s2-champion", engineId: "cc2-s2-champion" }, request: {}, profile: {} });
+  const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const runtime = createStaticCc2Runtime({ WorkerType: Stuck, threads: "off" });
+  await runtime.decideF14(f14("a/left"));
+  await runtime.closeSessions({ sessionKeys: ["a/left"] });
+  await settle(10);
+  assert.equal(alive, 1, "the worker waits for its reset");
+  await runtime.closeSessions();
+  assert.equal(alive, 0);
+  const slow = createStaticCc2Runtime({ WorkerType: Stuck, threads: "off", idleTimeoutMs: 30 });
+  await slow.decideF14(f14("b/left"));
+  await slow.closeSessions({ sessionKeys: ["b/left"] });
+  await settle(80);
+  assert.equal(alive, 0, "a reset slower than the idle time ends the worker");
+  await slow.closeSessions();
+});
+
+test("native runtime: a full close or a reset that never answers ends a session still being reset and its worker", async () => {
+  const made = [];
+  const stuckSession = () => {
+    let release;
+    const session = { closed: false, decideF14: async () => ({ status: "move" }),
+      close: async () => { session.closed = true; release(null); },
+      recycle: () => new Promise((resolve) => { release = resolve; }) };
+    made.push(session);
+    return session;
+  };
+  const f14 = (key) => ({ sessionKey: key, type: "cc2-s2-champion", engine: { botType: "cc2-s2-champion", engineId: "cc2-s2-champion" }, request: {}, profile: {} });
+  const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  for (const idleTimeoutMs of [60_000, 30]) {
+    made.length = 0;
+    const runtime = createNativeInputRuntime({ reuseIdleSessions: true, idleTimeoutMs, engineFor: (type) => ({ botType: type, f14Core: true }), f14SessionFor: async () => stuckSession() });
+    await runtime.decideF14(f14("a/left"));
+    await runtime.closeSessions({ sessionKeys: ["a/left"] });
+    await settle(10);
+    assert.equal(made[0].closed, false, "the session waits for its reset");
+    if (idleTimeoutMs > 1000) await runtime.closeSessions(); else await settle(80);
+    assert.equal(made[0].closed, true);
+    await runtime.decideF14(f14("b/left"));
+    assert.equal(made.length, 2, "the next round starts a new session");
+    await runtime.closeSessions();
+  }
+});
+
+test("native runtime: a reuseIdleSessions function is asked before a kept session is taken; false or a throw makes a new one", async () => {
+  const made = [];
+  const fakeSession = () => {
+    const session = { closed: false, decideF14: async () => ({ status: "move" }), close: async () => { session.closed = true; },
+      recycle: async () => session };
+    made.push(session);
+    return session;
+  };
+  const f14 = (key) => ({ sessionKey: key, type: "cc2-s2-champion", engine: { botType: "cc2-s2-champion", engineId: "cc2-s2-champion" }, request: {}, profile: {} });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  let verdict = () => true;
+  const runtime = createNativeInputRuntime({ reuseIdleSessions: () => verdict(), engineFor: (type) => ({ botType: type, f14Core: true }), f14SessionFor: async () => fakeSession() });
+  try {
+    for (const [key, next, expected] of [["a", () => true, 1], ["b", () => false, 2], ["c", () => { throw new Error("unreadable"); }, 3], ["d", () => true, 3]]) {
+      await runtime.decideF14(f14(`${key}/left`));
+      await runtime.closeSessions({ sessionKeys: [`${key}/left`] });
+      await settle();
+      verdict = next;
+      await runtime.decideF14(f14(`${key}2/left`));
+      assert.equal(made.length, expected, key);
+      await runtime.closeSessions({ sessionKeys: [`${key}2/left`] });
+      await settle();
+      verdict = () => true;
+    }
+    assert.deepEqual(made.map((session) => session.closed), [true, true, false]);
+  } finally { await runtime.closeSessions(); }
+});

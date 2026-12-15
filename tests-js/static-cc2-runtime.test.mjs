@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createStaticCc2Runtime } from "../cc2-gui/static-host.mjs";
+import { createStaticCc2Runtime, installStaticTransport } from "../cc2-gui/static-host.mjs";
 
 test('legacy INPUT champion proposes with spawn-integrity-v2 instead of calling the F14 core', async () => {
   const messages = [];
@@ -137,7 +137,12 @@ test("static CC2 runtime sends suggest and resolve through one retained worker",
   assert.deepEqual(messages.map(({ type }) => type), ["init", "suggest", "suggest", "resolve"]);
   assert.deepEqual(messages.at(-1).payload, resolution);
 
+  // Closing the round's session resets the worker (op stop) and keeps it for the next session; a full close ends it.
   await runtime.closeSessions({ sessionKeys: ["left"] });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(workers[0].terminated, false);
+  assert.equal(messages.at(-1).type, "reset");
+  await runtime.closeSessions();
   assert.equal(workers[0].terminated, true);
   assert.equal(messages.at(-1).type, "close");
 });
@@ -366,10 +371,16 @@ test("closing a static CC2 session rejects its pending resolution", async () => 
   const rejection = assert.rejects(pending, /worker session is closed/);
   assert.equal(workers[0].messages.at(-1).type, "resolve");
 
+  // The round's close rejects the waiting resolve at once and resets the worker for the next session; its late answer
+  // would find no waiter. A full close ends the worker.
   await runtime.closeSessions({ sessionKeys: ["left"] });
   await rejection;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(workers[0].terminated, false);
+  assert.deepEqual(workers[0].messages.map(({ type }) => type), ["init", "suggest", "resolve", "reset"]);
+  await runtime.closeSessions();
   assert.equal(workers[0].terminated, true);
-  assert.deepEqual(workers[0].messages.map(({ type }) => type), ["init", "suggest", "resolve", "close"]);
+  assert.deepEqual(workers[0].messages.map(({ type }) => type), ["init", "suggest", "resolve", "reset", "close"]);
 });
 
 test("INPUT plans resolve on a resolution-only worker, so the engine worker's search never delays them", async () => {
@@ -429,5 +440,85 @@ test("the threaded WASM is offered only to F14-core bots on a cross-origin isola
     ["not an F14-core bot", { isolated: true, engine: "cc2-raw" }]]) {
     const [payload] = await initPayloads(options);
     assert.equal(payload.threadedWasm, undefined, label);
+  }
+});
+
+test("a cross-origin isolated page compiles the threaded WASM once and hands later threaded workers the module and its memory limits", async () => {
+  // (module (import "env" "memory" (memory 1 2 shared))): the memory limits are read from the bytes, not the module.
+  const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 2, 0x10, 1, 3, 0x65, 0x6e, 0x76, 6, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 2, 3, 1, 2]);
+  const fetched = [];
+  const payloads = [];
+  class Worker {
+    postMessage(message) {
+      if (message.type === "init") payloads.push(message.payload);
+      queueMicrotask(() => this.onmessage({ data: { id: message.id, ok: true, value: message.type === "init" ? { threaded: true }
+        : message.type === "suggest" ? { suggestion: { moves: [], move_info: {} } } : undefined } }));
+    }
+    terminate() {}
+  }
+  const previousFetch = globalThis.fetch, previousIsolated = globalThis.crossOriginIsolated;
+  globalThis.fetch = async (url) => {
+    fetched.push(String(url));
+    return String(url).endsWith("/cold_clear_2_s2_threads.wasm") ? new Response(bytes) : new Response(null, { status: 404 });
+  };
+  globalThis.crossOriginIsolated = true;
+  const runtime = createStaticCc2Runtime({ WorkerType: Worker });
+  const propose = (sessionKey) => runtime.propose({ sessionKey, engine: "cc2-s2-champion", state: {}, selectionLimit: 512, thinkMs: null });
+  try {
+    await propose("first/right");
+    for (let k = 0; k < 50 && fetched.length === 0; k++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await runtime.closeSessions({ sessionKeys: ["first/right"] });
+    await propose("second/right");
+  } finally {
+    await runtime.closeSessions();
+    globalThis.fetch = previousFetch;
+    if (previousIsolated === undefined) delete globalThis.crossOriginIsolated; else globalThis.crossOriginIsolated = previousIsolated;
+  }
+  assert.equal(payloads.length, 2);
+  // The first worker starts before the compile is ready and fetches the build itself, as before.
+  assert.equal(payloads[0].threadedWasm, "./cold_clear_2_s2_threads.wasm");
+  assert.equal("threadedWasmModule" in payloads[0], false);
+  assert.equal(payloads[1].threadedWasm, "./cold_clear_2_s2_threads.wasm");
+  assert.ok(payloads[1].threadedWasmModule instanceof WebAssembly.Module);
+  assert.deepEqual(payloads[1].threadedMemoryLimits, { initial: 1, maximum: 2, shared: true });
+  // A threaded worker never gets the single-thread module (it loads that one only as its own fallback).
+  assert.equal("wasmModule" in payloads[1], false);
+  assert.deepEqual(fetched.map((url) => url.slice(url.lastIndexOf("/") + 1)), ["cold_clear_2_s2_threads.wasm"]);
+});
+
+test("the static transport answers the GUI's own calls without Request and Response objects, with the same JSON values", async () => {
+  const previousWindow = globalThis.window;
+  const nativeCalls = [];
+  globalThis.window = { fetch: async (input) => { nativeCalls.push(String(input)); return new Response("native"); },
+    addEventListener() {}, location: { href: "https://pages.test/s2-bot-lab/" } };
+  try {
+    installStaticTransport();
+    const json = { "content-type": "application/json" };
+    const calls = [
+      ["/api/bots", undefined],
+      ["/api/placement-geometry", undefined],
+      ["/api/simple-s2", { method: "POST", headers: json, body: JSON.stringify({ state: toS2GuiState(createGame(42)), n: 2 }) }],
+      ["/api/input-match/step", { method: "POST", headers: json, body: JSON.stringify({ sessionId: "missing", frame: 1 }) }],
+      ["/api/replay/import", { method: "POST", headers: { "content-type": "text/plain; charset=utf-8" }, body: "not a replay" }],
+      ["/api/nope", { method: "POST", headers: json, body: "{}" }],
+    ];
+    for (const [path, init] of calls) {
+      const direct = await window.fetch(path, init);
+      // A URL object takes the general path: a Request, its text, a Response.
+      const general = await window.fetch(new URL(path, "https://pages.test/"), init);
+      assert.equal(direct instanceof Response, false, path);
+      assert.equal(general instanceof Response, true, path);
+      assert.deepEqual([direct.status, direct.ok], [general.status, general.ok], path);
+      assert.deepEqual(await direct.json(), await general.json(), path);
+    }
+    // A JSON POST without a body fails the same way on both paths (request.text() reads "").
+    await assert.rejects(window.fetch("/api/simple-s2", { method: "POST", headers: json }), SyntaxError);
+    await assert.rejects(window.fetch(new URL("/api/simple-s2", "https://pages.test/"), { method: "POST", headers: json }), SyntaxError);
+    assert.deepEqual(nativeCalls, []);
+    await window.fetch("https://pages.test/s2-bot-lab/og-image.png");
+    assert.deepEqual(nativeCalls, ["https://pages.test/s2-bot-lab/og-image.png"]);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window; else globalThis.window = previousWindow;
   }
 });

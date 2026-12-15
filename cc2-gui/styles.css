@@ -274,6 +274,53 @@ input[type="number"]:disabled { border-color: var(--line-dim); color: #4a504a; c
    like the deck's other status boxes. Both fields, the NEXT queues and the
    gauges stay readable around it, which is the point of holding the round. */
 .match-countdown { position: absolute; left: 50%; top: 50%; z-index: 3; transform: translate(-50%, -50%); min-width: 1.5em; padding: 10px 22px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: clamp(52px, 9vw, 96px); font-weight: 700; line-height: 1; text-align: center; pointer-events: none; }
+.match-countdown[data-step="go"] { border-color: var(--accent); color: var(--accent); }
+/* 1P round settlement card: compact, colour-coded, and carries both the
+   series progress and the next-round timer so the middle score is not simply
+   hidden without replacement. */
+.match-round-result { position: absolute; left: 50%; top: 50%; z-index: 3; transform: translate(-50%, -50%); display: grid; gap: 6px; justify-items: center; min-width: 196px; max-width: min(260px, 84vw); padding: 10px 14px; border: 1px solid var(--line); background: var(--panel); color: var(--text); text-align: center; pointer-events: none; }
+.match-round-result[hidden] { display: none; }
+.match-round-result[data-result="win"] { border-color: var(--green); background: #0c1711; }
+.match-round-result[data-result="lose"] { border-color: var(--red); background: #180d0d; }
+.match-round-result[data-result="draw"] { border-color: var(--accent); background: #17130a; }
+.match-round-result-label { font-size: clamp(28px, 4.5vw, 44px); font-weight: 700; line-height: 1; letter-spacing: .08em; }
+.match-round-result[data-result="win"] .match-round-result-label { color: var(--green); }
+.match-round-result[data-result="lose"] .match-round-result-label { color: var(--red); }
+.match-round-result[data-result="draw"] .match-round-result-label { color: var(--accent); }
+.match-round-result-score { font-size: 13px; font-weight: 700; letter-spacing: .06em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.match-round-result-note { color: var(--accent); font-size: 9px; font-weight: 700; letter-spacing: .12em; }
+.match-round-result-note[hidden] { display: none; }
+.match-round-result-next { display: grid; gap: 4px; width: 100%; padding-top: 5px; border-top: 1px solid var(--line-dim); color: var(--muted); font-size: 10px; letter-spacing: .06em; font-variant-numeric: tabular-nums; }
+.match-round-result-bar { width: 100%; height: 3px; background: var(--line-dim); }
+.match-round-result-bar[hidden] { display: none; }
+.match-round-result-bar-fill { width: 100%; height: 100%; background: var(--cyan); }
+.match-round-result[data-result="win"] .match-round-result-bar-fill { background: var(--green); }
+.match-round-result[data-result="lose"] .match-round-result-bar-fill { background: var(--red); }
+.match-round-result[data-result="draw"] .match-round-result-bar-fill { background: var(--accent); }
+.ft-progress { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
+.ft-progress[hidden] { display: none; }
+.ft-side { display: flex; align-items: center; gap: 2px; }
+.ft-progress[data-mode="compact"] .ft-side { gap: 1px; }
+.ft-pip { width: 10px; height: 10px; border: 1px solid var(--line); background: transparent; }
+.ft-progress[data-mode="compact"] .ft-pip { width: 6px; height: 8px; }
+.ft-progress[data-compact="true"] .ft-pip { width: 6px; height: 6px; }
+.ft-progress[data-compact="true"][data-mode="compact"] .ft-pip { width: 4px; height: 6px; }
+.ft-side[data-tone="human"] .ft-pip[data-filled="true"] { border-color: var(--green); background: var(--green); }
+.ft-side[data-tone="bot"] .ft-pip[data-filled="true"] { border-color: var(--red); background: var(--red); }
+.ft-side[data-tone="left"] .ft-pip[data-filled="true"] { border-color: var(--cyan); background: var(--cyan); }
+.ft-side[data-tone="right"] .ft-pip[data-filled="true"] { border-color: var(--accent); background: var(--accent); }
+.ft-pip[data-latest="true"] { outline: 1px solid var(--text); outline-offset: 1px; }
+.ft-sep { color: var(--muted); font-size: 9px; line-height: 1; }
+.ft-progress[data-mode="bar"] { gap: 8px; }
+.ft-bar-group { display: grid; gap: 2px; flex: 1 1 0; min-width: 0; }
+.ft-bar { width: 100%; height: 6px; border: 1px solid var(--line); background: #0d0f0d; }
+.ft-progress[data-compact="true"] .ft-bar { width: 32px; height: 4px; }
+.ft-bar-fill { height: 100%; width: 0; }
+.ft-side[data-tone="human"] .ft-bar-fill { background: var(--green); }
+.ft-side[data-tone="bot"] .ft-bar-fill { background: var(--red); }
+.ft-side[data-tone="left"] .ft-bar-fill { background: var(--cyan); }
+.ft-side[data-tone="right"] .ft-bar-fill { background: var(--accent); }
+.ft-ratio { color: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }
 .match-player { min-width: 0; }
 .match-player header, .match-player footer { display: flex; justify-content: space-between; gap: 8px; margin: 0; padding: 5px 2px; border: 0; color: var(--muted); font-size: 9px; }
 .match-player header { border-bottom: 1px solid var(--line-dim); }
@@ -371,6 +418,7 @@ input[type="number"]:disabled { border-color: var(--line-dim); color: #4a504a; c
 .match-score-board { position: absolute; top: 50%; left: 50%; display: grid; justify-items: center; gap: 3px; transform: translate(-50%, -50%); }
 .match-score [hidden] { display: none; }
 .match-score-wins { color: var(--text); font-size: 22px; letter-spacing: .06em; white-space: nowrap; }
+.match-score-board[data-match-point="true"] .match-score-wins { color: var(--accent); }
 .match-score-detail { color: var(--muted); font-size: 9px; font-weight: 400; letter-spacing: .08em; white-space: nowrap; }
 /* An explained block keeps the button hoverable for its title, so it wears the
    disabled look without the disabled attribute. */
@@ -494,6 +542,7 @@ input[type="number"]:disabled { border-color: var(--line-dim); color: #4a504a; c
   /* Only the gap sits beside the score here, so it stacks into the VS width. */
   .match-score-board { width: min-content; }
   .match-score-wins { font-size: 12px; letter-spacing: 0; white-space: normal; line-height: 1.1; }
+  .match-score-progress { display: none; }
   /* Narrow viewports size the field from the width left over by the rails and
      the gauge, so the two boards keep fitting side by side. The board is fluid
      here, so the cell that sizes the rails tracks the viewport instead of the

@@ -90,11 +90,16 @@ function concat(chunks) {
 /**
  * Instantiates the threaded module on a new shared memory. `startThread({ module, memory, tid, startArg })` must
  * run `runWasiThread` with those values in a new worker; it may start later (the search never waits for a helper).
+ * `wasmModule` with its `memoryLimits` (importedMemoryLimits of the same bytes) may replace `wasmBytes`: a page that
+ * compiles the build once hands both to each new session, which then skips the compile.
  */
-export async function instantiateThreadedWasm({ wasmBytes, startThread }) {
-  const limits = importedMemoryLimits(wasmBytes);
+export async function instantiateThreadedWasm({ wasmBytes = null, wasmModule = null, memoryLimits = null, startThread }) {
+  if (wasmModule !== null && (!(wasmModule instanceof WebAssembly.Module) || memoryLimits === null)) {
+    throw new TypeError("wasmModule must be a WebAssembly.Module with its memoryLimits");
+  }
+  const limits = wasmModule !== null ? memoryLimits : importedMemoryLimits(wasmBytes);
   if (!limits.shared) throw new Error("threaded WASM memory is not shared");
-  const module = await WebAssembly.compile(wasmBytes);
+  const module = wasmModule ?? await WebAssembly.compile(wasmBytes);
   const memory = new WebAssembly.Memory({ initial: limits.initial, maximum: limits.maximum, shared: true });
   let nextTid = 1;
   const spawn = (startArg) => {

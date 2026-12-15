@@ -39,6 +39,26 @@ test("input ghost matches actual hard-drop cells after HOLD and on a stack, resp
   }
 });
 
+test("live input view carries 23 rows unless a higher row holds a cell; the ghost reads missing rows as empty", () => {
+  const pad = board => [...board, ...Array.from({ length: 40 - board.length }, () => Array(10).fill(null))];
+  const round = createInputExecutionRound({ seed: 42 });
+  // Penalty lines lift the spawned piece above row 23 while rows 23+ stay empty.
+  for (let rows = 0; rows < 3; rows += 1) round.applyStallPenalty("left", "penalty-line");
+  const player = round.refereeView().players[0];
+  assert.equal(player.board.length, 23);
+  assert.ok(player.activeCells.some(([, y]) => y >= 23));
+  for (const ghost of [true, false]) {
+    assert.deepEqual(inputPieceOverlay(player.board, player.activeCells, player.current, ghost),
+      inputPieceOverlay(pad(player.board), player.activeCells, player.current, ghost));
+  }
+  assert.equal([...inputPieceOverlay(player.board, player.activeCells, player.current).values()].filter(cell => cell.ghost).length, 4);
+  const high = createInputExecutionRound({ seed: 42, initialGarbageById: { right: [[0, 25]] } });
+  const [left, right] = high.refereeView().players;
+  assert.equal(left.board.length, 23);
+  assert.equal(right.board.length, 40);
+  assert.equal(right.board[25][0], "G");
+});
+
 test("input spawn stays visible immediately after HOLD and lock; legacy field size restores", () => {
   const round = createInputExecutionRound({ seed: 42 });
   const container = new FakeElement("section");

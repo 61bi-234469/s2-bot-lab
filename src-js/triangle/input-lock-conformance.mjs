@@ -1,5 +1,5 @@
 import { evaluatePlacement } from './placement-adapter.mjs';
-import { triangleSnapshotToCanonical, receiveGarbage, confirmGarbage } from './garbage-adapter.mjs';
+import { triangleSnapshotToCanonical, triangleSnapshotToCanonicalQueue, receiveGarbage, confirmGarbage } from './garbage-adapter.mjs';
 import { createInputRotationObserver } from './input-rotation-observer.mjs';
 import { resolvePlacementRules } from '../ruleset-profiles.mjs';
 
@@ -9,6 +9,27 @@ const cells = board => board.flatMap(row => row.map(tile => tile === null ? '_' 
   ('ijlostz'.includes(tile.mino) && tile.mino.length === 1 ? tile.mino.toUpperCase() : 'G'))).join('');
 const chain = stats => ({ combo: Math.max(0, stats.combo + 1), b2b: Math.max(0, stats.b2b + 1), fidelity: 'exact' });
 const garbage = snapshot => triangleSnapshotToCanonical(snapshot, { capState: { consumedThisTick: 0 }, fidelity: 'exact' });
+
+// Plain arrays/objects with the same key order and identical leaves: then the
+// JSON texts are equal too. Anything else (a class instance, say) answers false.
+function sameStructure(a, b) {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+  } else if (Array.isArray(b) || Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype) {
+    return false;
+  }
+  const keysA = Object.keys(a), keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let index = 0; index < keysA.length; index++) {
+    const key = keysA[index];
+    if (key !== keysB[index] || !sameStructure(a[key], b[key])) return false;
+  }
+  return true;
+}
+// Exactly the JSON-text comparison; the text is built only when the walk finds a difference.
+const sameJson = (a, b) => sameStructure(a, b) || JSON.stringify(a) === JSON.stringify(b);
 
 /** Referee-only comparison of one already executed lock. Never a selector. */
 export function createInputLockConformance(engine, rulesetId) {
@@ -22,9 +43,10 @@ export function createInputLockConformance(engine, rulesetId) {
   const queueOptions = structuredClone(engine.garbageQueue.options);
   const compareGarbage = () => {
     if (!enabled) return;
-    const actual = garbage(engine.garbageQueue.snapshot());
+    // Only these two are compared, so the envelope (capState/fidelity) is not built.
+    const actual = triangleSnapshotToCanonicalQueue(engine.garbageQueue.snapshot());
     for (const key of ['packets', 'generatorState']) {
-      if (JSON.stringify(actual[key]) !== JSON.stringify(expectedGarbage[key])) {
+      if (!sameJson(actual[key], expectedGarbage[key])) {
         throw new Error(`invalid input garbage queue at frame ${engine.frame}: ${key}`);
       }
     }
@@ -107,6 +129,7 @@ export function createInputLockConformance(engine, rulesetId) {
       if (pending === null) throw new Error('canonical input observer has no pre-merge state');
       const { transition, attack, sent, frame } = pending;
       const expected = transition.nextState;
+      const actualGarbage = garbage(engine.garbageQueue.snapshot());
       const comparisons = {
         frame: engine.frame === frame,
         board: cells(engine.board.state) === expected.board.cells,
@@ -118,13 +141,13 @@ export function createInputLockConformance(engine, rulesetId) {
         known: expected.pieces.known.every((value, index) => value === piece(engine.queue[index])),
         attack: engine.stats.garbage.attack - attack === transition.attackStages.outgoingBeforeCancel,
         sent: engine.stats.garbage.sent - sent === transition.cancelResult.outgoingAfterCancel,
-        garbagePackets: JSON.stringify(garbage(engine.garbageQueue.snapshot()).packets) === JSON.stringify(expected.garbage.packets),
-        garbageGenerator: JSON.stringify(garbage(engine.garbageQueue.snapshot()).generatorState) === JSON.stringify(expected.garbage.generatorState),
+        garbagePackets: sameJson(actualGarbage.packets, expected.garbage.packets),
+        garbageGenerator: sameJson(actualGarbage.generatorState, expected.garbage.generatorState),
       };
       const failures = Object.keys(comparisons).filter(key => !comparisons[key]);
       if (failures.length) {
         const error = new Error(`invalid input execution at frame ${frame}: ${failures.join(', ')}`);
-        error.diagnostic = { frame, failures, expectedGarbage: expected.garbage, actualGarbage: garbage(engine.garbageQueue.snapshot()) };
+        error.diagnostic = { frame, failures, expectedGarbage: expected.garbage, actualGarbage };
         throw error;
       }
       comparedLocks += 1;

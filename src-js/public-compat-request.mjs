@@ -34,6 +34,11 @@ function sameRotationEvidence(left, right) {
 }
 
 export function applyPublicCompatDecision(state, request, response) {
+  return applyVerifiedPublicCompatDecision(state, request, response, null);
+}
+
+// `positionFingerprint`: fullStateKey(state) when the caller already has it, else null.
+function applyVerifiedPublicCompatDecision(state, request, response, positionFingerprint) {
   if (!deepEqual(request, createPublicCompatRequest(state, { ...request, profile: request.execution }))) throw new Error("public compat source state mismatch");
   assertF14Response(request, response);
   if (response.status !== "move") throw new Error(`public compat ${response.status}: ${response.reason}`);
@@ -55,7 +60,8 @@ export function applyPublicCompatDecision(state, request, response) {
     : state;
   const transition = applyTransition(applicationState, { kind: "placement", placement: response.selectedPlacement }, state.rulesetId);
   if (transition.legality?.legal !== true || transition.nextState === null) throw new Error("public compat illegal selected placement");
-  return { placement: response.selectedPlacement, transition, positionFingerprint: fullStateKey(state), nativeDecision: response };
+  return { placement: response.selectedPlacement, transition, positionFingerprint: positionFingerprint ?? fullStateKey(state),
+    nativeDecision: response };
 }
 
 export function assertPublicCompatParameters(parameters) {
@@ -66,8 +72,9 @@ export function assertPublicCompatParameters(parameters) {
 }
 
 export function resolvePublicCompatDecision({ state, gui, request, response }) {
-  if (fullStateKey(guiStateToCanonical(gui)) !== fullStateKey(state)) throw new Error("public compat GUI state mismatch");
-  const applied = applyPublicCompatDecision(state, request, response);
+  const positionFingerprint = fullStateKey(state);
+  if (fullStateKey(guiStateToCanonical(gui)) !== positionFingerprint) throw new Error("public compat GUI state mismatch");
+  const applied = applyVerifiedPublicCompatDecision(state, request, response, positionFingerprint);
   const features = extractEvaluationFeatures(applied.transition);
   const comparison = { source: "f14-amount-only-compat-b/1", status: "degraded",
     reasons: ["movement-model-unavailable"], positionFingerprint: applied.positionFingerprint,

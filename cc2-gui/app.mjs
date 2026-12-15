@@ -59,6 +59,9 @@ import {
   renderFieldRateStats,
   renderGarbageGauge,
   formatInputExecutionTooltip,
+  RATE_LEFT,
+  RATE_LEFT_WITH_PIECES,
+  RATE_RIGHT,
   renderMatchField,
   renderMini,
   renderNextList,
@@ -115,6 +118,11 @@ const STALL_LOCK_PENALTIES = new Set(["forced-lock", "penalty-line"]);
 // on opens just under a second after its board reaches the screen.
 const START_COUNTDOWN_LABELS = Object.freeze(["3", "2", "1", "GO"]);
 const START_COUNTDOWN_STEP_MS = 300;
+// A finished 1P game keeps its final board and its WIN / LOSE / DRAW result on
+// screen this long before the next game's countdown. No key shortens it, so a
+// stray press right after the end cannot carry play into the next game.
+const ROUND_RESULT_HOLD_MS = 3000;
+const ROUND_RESULT_TICK_MS = 100;
 const INPUT_ACTION_KEYS = Object.freeze({
   MoveLeft: "moveLeft",
   MoveRight: "moveRight",
@@ -192,6 +200,9 @@ let matchClock = createMatchClock(performance.now());
 let matchGeneration = 0;
 let lastRenderedMatchClock = "";
 let lastRenderedMatchElapsedMs = 0;
+let idleMatchClockPainted = null;
+// The diagnostics each ATK title was built from ("" for none); undefined before the first paint.
+const inputExecutionTooltipKeys = { left: undefined, right: undefined };
 let matchPlaybackDeadlineMs = 0;
 let matchPlaybackElapsedMs = 0;
 let matchComputeRatio = 1;
@@ -219,6 +230,9 @@ let stallLockTimer = null;
    server session and its first running frame, then stays one more step to show
    GO while play is already under way. Null whenever neither is on screen. */
 let startCountdown = null;
+/* The result a finished 1P game shows before the next one opens, or null. Its
+   `then` opens that next game; a hold that is cancelled never calls it. */
+let roundResultHold = null;
 /* Game actions held during the start countdown. Keyup removes an action, so
    only keys that are physically still down at GO become frame-zero input. */
 const countdownHeldActions = new Set();
@@ -724,6 +738,13 @@ function syncBotSettingsForm(capability) {
   for (const parameter of capability.parameters) {
     if (parameter.type !== "boolean") continue;
     form.elements.namedItem(parameter.key)?.addEventListener("change", sync);
+  }
+  // RG (EXPERIMENTAL) and RG-CB (EXPERIMENTAL) are mutually exclusive on the same side.
+  const rgToggle = form.elements.namedItem("rgEnabled");
+  const rgCbToggle = form.elements.namedItem("rgCbEnabled");
+  if (rgToggle instanceof HTMLInputElement && rgCbToggle instanceof HTMLInputElement) {
+    rgToggle.addEventListener("change", () => { if (rgToggle.checked) rgCbToggle.checked = false; });
+    rgCbToggle.addEventListener("change", () => { if (rgCbToggle.checked) rgToggle.checked = false; });
   }
   sync();
 }
@@ -2053,6 +2074,7 @@ function createMatchSeries({ excludedRandomSeed = null } = {}) {
 
 async function startSeriesGame() {
   if (matchRoundFinalization !== null || matchSeries === null || matchSeriesWinner() !== null) return;
+  cancelRoundResultHold();
   // Every server session owns a generation. A previous round's late `/step`
   // reply is ignored without delaying this start or sharing its in-flight gate.
   const generation = ++matchGeneration;
@@ -2222,10 +2244,180 @@ function applyCountdownInputs() {
   for (const action of actions) startHumanAction(action);
 }
 
+/* Shows a finished 1P game's result over its final board. The next game opens
+   when the hold runs out; RESET, PAUSE, a mode switch and a new start cancel it
+   instead. */
+function holdRoundResult(summaryOrLabel, then) {
+  cancelRoundResultHold();
+  const summary = typeof summaryOrLabel === "string"
+    ? { label: summaryOrLabel, leftWins: 0, rightWins: 0, firstTo: 1, draws: 0, humanSide: "left", winnerSide: null, seriesOver: false }
+    : summaryOrLabel;
+  const hold = {
+    timer: null,
+    tickTimer: null,
+    then,
+    summary,
+    expiresAt: performance.now() + ROUND_RESULT_HOLD_MS,
+  };
+  roundResultHold = hold;
+  renderRoundResult(summary, ROUND_RESULT_HOLD_MS);
+  hold.timer = setTimeout(() => endRoundResultHold(hold), ROUND_RESULT_HOLD_MS);
+  if (!summary.seriesOver) scheduleRoundResultTick(hold);
+}
+
+function scheduleRoundResultTick(hold) {
+  hold.tickTimer = setTimeout(() => {
+    if (roundResultHold !== hold) return;
+    const remainingMs = Math.max(0, hold.expiresAt - performance.now());
+    renderRoundResult(hold.summary, remainingMs);
+    if (remainingMs > 0) scheduleRoundResultTick(hold);
+  }, ROUND_RESULT_TICK_MS);
+}
+
+function endRoundResultHold(hold) {
+  if (roundResultHold !== hold) return;
+  cancelRoundResultHold();
+  hold.then?.();
+}
+
+function cancelRoundResultHold() {
+  const hold = roundResultHold;
+  if (hold === null) return;
+  roundResultHold = null;
+  clearTimeout(hold.timer);
+  if (hold.tickTimer !== null) clearTimeout(hold.tickTimer);
+  renderRoundResult(null);
+}
+
+function ftProgressMode(firstTo) {
+  if (firstTo <= 5) return "pips";
+  if (firstTo <= 10) return "compact";
+  return "bar";
+}
+
+function buildFtProgressSide(side, wins, firstTo, { mode, tone, winnerSide, compact }) {
+  const group = document.createElement("span");
+  group.className = "ft-side";
+  group.dataset.tone = tone;
+  if (mode === "bar") {
+    group.classList.add("ft-bar-group");
+    const bar = document.createElement("span");
+    bar.className = "ft-bar";
+    const fill = document.createElement("span");
+    fill.className = "ft-bar-fill";
+    const pct = firstTo > 0 ? Math.min(100, Math.max(0, (wins / firstTo) * 100)) : 0;
+    fill.style.width = `${pct.toFixed(1)}%`;
+    bar.append(fill);
+    group.append(bar);
+    if (!compact) {
+      const ratio = document.createElement("span");
+      ratio.className = "ft-ratio";
+      ratio.textContent = `${wins}/${firstTo}`;
+      group.append(ratio);
+    }
+    return group;
+  }
+  for (let i = 0; i < firstTo; i += 1) {
+    const pip = document.createElement("span");
+    pip.className = "ft-pip";
+    if (i < wins) {
+      pip.dataset.filled = "true";
+      if (winnerSide === side && i === wins - 1) pip.dataset.latest = "true";
+    }
+    group.append(pip);
+  }
+  return group;
+}
+
+function renderFtProgress(container, { leftWins, rightWins, firstTo, winnerSide = null, humanSide = null, compact = false }) {
+  if (!container || typeof document === "undefined") return;
+  const total = Math.max(1, Number(firstTo) || 1);
+  const mode = ftProgressMode(total);
+  container.dataset.mode = mode;
+  if (compact) container.dataset.compact = "true";
+  else delete container.dataset.compact;
+  const leftTone = humanSide === "left" ? "human" : "left";
+  const rightTone = humanSide === "left" ? "bot" : "right";
+  const sep = document.createElement("span");
+  sep.className = "ft-sep";
+  sep.textContent = ":";
+  container.replaceChildren(
+    buildFtProgressSide("left", leftWins, total, { mode, tone: leftTone, winnerSide, compact }),
+    sep,
+    buildFtProgressSide("right", rightWins, total, { mode, tone: rightTone, winnerSide, compact }),
+  );
+}
+
+function renderRoundResult(summary, remainingMs = 0) {
+  const container = elements["match-round-result"];
+  if (!container) return;
+  if (summary === null) {
+    container.hidden = true;
+    if (container.dataset) delete container.dataset.result;
+    return;
+  }
+  container.hidden = false;
+  if (container.dataset) container.dataset.result = summary.label.toLowerCase();
+  if (elements["match-round-result-label"]) {
+    elements["match-round-result-label"].textContent = summary.label;
+  }
+  if (elements["match-round-result-score"]) {
+    const leftTag = summary.humanSide === "left" ? "1P" : "LEFT";
+    const rightTag = summary.humanSide === "left" ? "BOT" : "RIGHT";
+    const drawSuffix = summary.draws > 0 ? ` · 引き分け ${summary.draws}` : "";
+    elements["match-round-result-score"].textContent = `${leftTag} ${summary.leftWins} - ${summary.rightWins} ${rightTag} · FT${summary.firstTo}${drawSuffix}`;
+  }
+  renderFtProgress(elements["match-round-result-progress"], summary);
+  const note = elements["match-round-result-note"];
+  if (note) {
+    const matchPoint = !summary.seriesOver && summary.firstTo > 1
+      && (summary.leftWins === summary.firstTo - 1 || summary.rightWins === summary.firstTo - 1);
+    if (summary.seriesOver) {
+      note.textContent = "SERIES COMPLETE";
+      note.hidden = false;
+    } else if (matchPoint) {
+      note.textContent = "MATCH POINT";
+      note.hidden = false;
+    } else {
+      note.textContent = "";
+      note.hidden = true;
+    }
+  }
+  const nextText = elements["match-round-result-next-text"];
+  const barWrap = elements["match-round-result-bar-wrap"];
+  const barFill = elements["match-round-result-bar"];
+  if (nextText) {
+    if (summary.seriesOver) {
+      nextText.textContent = "SERIES FINISHED";
+    } else {
+      const sec = Math.max(1, Math.ceil(remainingMs / 1000));
+      nextText.textContent = `NEXT ROUND IN ${sec}s`;
+    }
+  }
+  if (barWrap) barWrap.hidden = summary.seriesOver;
+  if (barFill && !summary.seriesOver && barFill.style) {
+    const pct = Math.max(0, Math.min(100, (remainingMs / ROUND_RESULT_HOLD_MS) * 100));
+    barFill.style.width = `${pct.toFixed(1)}%`;
+  }
+}
+
+/* The finished game's result from the person's side, or null in a match with
+   nobody on it, which goes straight on to its next game. */
+function roundResultLabel(view) {
+  const side = view.humanSide ?? null;
+  if (side === null) return null;
+  if (view.outcome.winnerBotId === null) return "DRAW";
+  return view.outcome.winnerBotId === side ? "WIN" : "LOSE";
+}
+
 function renderStartCountdown(label) {
   const element = elements["match-countdown"];
   element.textContent = label ?? "";
   element.hidden = label === null;
+  if (element.dataset) {
+    if (label === "GO") element.dataset.step = "go";
+    else delete element.dataset.step;
+  }
 }
 
 function scheduleHumanMatchBotStep(view) {
@@ -2533,17 +2725,34 @@ async function finishSeriesGame(view) {
       : `${view.outcome.winnerBotId.toUpperCase()} WINS`;
     elements["match-status"].textContent = `GAME ${matchSeries.completed} · ${result} · TURN ${view.turnNumber}`;
     renderMatchSummary();
-    if (matchSeriesWinner() !== null) {
+    const resultLabel = roundResultLabel(view);
+    const seriesOver = matchSeriesWinner() !== null;
+    const resultSummary = resultLabel === null
+      ? null
+      : {
+          label: resultLabel,
+          leftWins: matchSeries.leftWins,
+          rightWins: matchSeries.rightWins,
+          firstTo: matchSeries.config?.firstTo ?? 1,
+          draws: matchSeries.draws,
+          humanSide: view.humanSide ?? null,
+          winnerSide: view.outcome.winnerBotId ?? null,
+          seriesOver,
+        };
+    if (seriesOver) {
       matchAutoplay = false;
       setMatchSettingsDisabled(false);
       renderMatchRunButton();
+      if (resultSummary !== null) holdRoundResult(resultSummary, null);
       return;
     }
     renderMatchRunButton();
-    if (matchAutoplay) setTimeout(
-      () => { if (matchAutoplay) beginSeriesGame().catch(handleMatchError); },
-      0,
-    );
+    if (!matchAutoplay) return;
+    const openNextGame = () => {
+      if (matchAutoplay && generation === matchGeneration) beginSeriesGame().catch(handleMatchError);
+    };
+    if (resultSummary === null) setTimeout(openNextGame, 0);
+    else holdRoundResult(resultSummary, openNextGame);
   }).catch((error) => {
     if (generation === matchGeneration) handleMatchError(error);
   }).finally(() => {
@@ -2786,6 +2995,9 @@ function clearMatchArena() {
   for (const side of BOT_SIDES) {
     renderIdleMatchName(side);
     elements[`match-${side}-stats`].textContent = "0 ATK · 0 LINES";
+    // Drop the last round's diagnostics tooltip and its cache key together, so the
+    // next round's first diagnostics repaint the title even if they match the old ones.
+    renderInputExecutionTooltip(side, null);
     elements[`match-${side}-score`].textContent = "—";
     renderClearInfo(`match-${side}`, 0, 0, "");
     renderGarbageGauge(elements[`match-${side}-gauge`], [], `${side} bot`);
@@ -2797,6 +3009,7 @@ function clearMatchArena() {
 }
 
 function pauseMatchAutoplay() {
+  cancelRoundResultHold();
   if (!matchAutoplay) return;
   matchAutoplay = false;
   cancelHumanMatchBotStep();
@@ -2876,10 +3089,27 @@ function renderMatchSummary() {
   elements["match-score-wins"].hidden = !started;
   elements["match-score-first-to"].hidden = !started;
   elements["match-score-draws"].hidden = !started || matchSeries.draws === 0;
+  const progress = elements["match-score-progress"];
+  if (progress) progress.hidden = !started;
+  const board = elements["match-score-wins"]?.parentElement;
+  if (board?.dataset) delete board.dataset.matchPoint;
   if (started) {
+    const firstTo = matchSeries.config.firstTo;
     elements["match-score-wins"].textContent = `${matchSeries.leftWins} - ${matchSeries.rightWins}`;
-    elements["match-score-first-to"].textContent = `FT${matchSeries.config.firstTo}`;
+    elements["match-score-first-to"].textContent = `FT${firstTo}`;
     elements["match-score-draws"].textContent = `引き分け ${matchSeries.draws}`;
+    if (progress) {
+      renderFtProgress(progress, {
+        leftWins: matchSeries.leftWins,
+        rightWins: matchSeries.rightWins,
+        firstTo,
+        humanSide: matchSeries.config.humanSide ?? null,
+        compact: true,
+      });
+    }
+    const isMatchPoint = matchSeriesWinner() === null && firstTo > 1
+      && (matchSeries.leftWins === firstTo - 1 || matchSeries.rightWins === firstTo - 1);
+    if (isMatchPoint && board?.dataset) board.dataset.matchPoint = "true";
   }
   renderMatchSaveButton();
 }
@@ -3580,9 +3810,7 @@ function paintMatchView(view) {
     // The header keeps to one line and clips a long name, so the full one rides on the title.
     elements[`match-${side}-name`].title = botLabel;
     elements[`match-${side}-stats`].textContent = `${bot.stats.attack} ATK · ${bot.stats.garbageCancelled} CNL · ${bot.stats.garbageSent} SENT · ${bot.stats.garbageReceived} RECV`;
-    elements[`match-${side}-stats`].title = bot.inputExecution && bot.type !== "human"
-      ? formatInputExecutionTooltip(bot.inputExecution)
-      : "";
+    renderInputExecutionTooltip(side, bot.inputExecution && bot.type !== "human" ? bot.inputExecution : null);
     const clear = bot.lastClear;
     renderClearInfo(`match-${side}`, bot.b2b, bot.combo, clear === null
       ? ""
@@ -3619,8 +3847,25 @@ function renderInputMatchSide(bot) {
 }
 
 function renderRealtimeMatchClock(nowMs) {
-  paintMatchClock(nowMs);
+  // A stopped clock reads the same until it is replaced, and every change to it
+  // (start, stop, sync, reset) replaces the object: painting it again changes nothing.
+  if (matchClock.running || matchClock !== idleMatchClockPainted) {
+    paintMatchClock(nowMs);
+    idleMatchClockPainted = matchClock.running ? null : matchClock;
+  }
   requestAnimationFrame(renderRealtimeMatchClock);
+}
+
+/* The diagnostics tooltip on the ATK readout is a dozen formatted lines, and a
+   view arrives for every painted frame (up to 120 a second) while its counters
+   change only with a decision or a lock. The title is rebuilt only when the
+   diagnostics differ from the ones it was built from, so it stays current. */
+function renderInputExecutionTooltip(side, source) {
+  const node = elements[`match-${side}-stats`];
+  const key = source === null ? "" : JSON.stringify(source);
+  if (key === inputExecutionTooltipKeys[side]) return;
+  inputExecutionTooltipKeys[side] = key;
+  node.title = source === null ? "" : formatInputExecutionTooltip(source);
 }
 
 function paintMatchClock(nowMs) {
@@ -3636,16 +3881,8 @@ function paintMatchClock(nowMs) {
 // The placement count leads the field-edge column so the rate figures below it
 // can be read against the number of pieces they were computed from.
 function renderMatchMetrics(side, metrics, pieces) {
-  renderFieldRateStats(elements[`match-${side}-rate-left`], { ...metrics, pieces }, [
-    ["PCS", "pieces", 0],
-    ["PPS", "pps", 2],
-    ["APM", "apm", 2],
-    ["APP", "app", 3],
-  ]);
-  renderFieldRateStats(elements[`match-${side}-rate-right`], metrics, [
-    ["VS", "vs", 2],
-    ["AREA", "area", 2],
-  ]);
+  renderFieldRateStats(elements[`match-${side}-rate-left`], { ...metrics, pieces }, RATE_LEFT_WITH_PIECES);
+  renderFieldRateStats(elements[`match-${side}-rate-right`], metrics, RATE_RIGHT);
 
   renderDetailMetrics(elements[`match-${side}-metrics`], metrics);
 }
@@ -3695,15 +3932,8 @@ function renderGameMetrics() {
     elapsedFrames: gameMetricElapsedMs * 60 / 1000,
   });
   elements["game-clock"].textContent = formatGameClock(metrics.seconds);
-  renderFieldRateStats(elements["field-rate-left"], metrics, [
-    ["PPS", "pps", 2],
-    ["APM", "apm", 2],
-    ["APP", "app", 3],
-  ]);
-  renderFieldRateStats(elements["field-rate-right"], metrics, [
-    ["VS", "vs", 2],
-    ["AREA", "area", 2],
-  ]);
+  renderFieldRateStats(elements["field-rate-left"], metrics, RATE_LEFT);
+  renderFieldRateStats(elements["field-rate-right"], metrics, RATE_RIGHT);
 }
 
 function renderField() {

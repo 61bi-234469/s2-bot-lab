@@ -13,7 +13,7 @@ import { canonicalize } from "../scripts/cs1.mjs";
 import { guiStateToCanonical } from "./gui-state.mjs";
 import { decisionStateToSyntheticGui } from "./s2-amount-only-decision-state.mjs";
 import { projectS2AmountOnlyIncomingSnapshot } from "./s2-amount-only-incoming-snapshot.mjs";
-import { RG_RULE, createRgRule } from "./rg-spike-rerank.mjs";
+import { RG_RULE, createRgRule, rgH1SpikeRows } from "./rg-spike-rerank.mjs";
 import { applyTransition } from "./transition.mjs";
 
 export const RG_FRAME_INVARIANT_BELOW = 9_900;
@@ -66,13 +66,24 @@ export function rgGuessIncoming(nextRequest, currentRequest, placement) {
   }
 }
 
-/** The cache key of one RG result (see the header). */
-export function rgKey(request, response, rootChildValues) {
+/**
+ * The cache key of one RG result (see the header). `h1Rows` (H1 only): the spike rows H1 set from the opponent's B2B,
+ * so a different threat computes again; absent, the key is the key before H1.
+ */
+export function rgKey(request, response, rootChildValues, h1Rows = undefined) {
   const selector = structuredClone(request.selector);
   if (selector.time.logicalFrame < RG_FRAME_INVARIANT_BELOW) selector.time.logicalFrame = "below-multiplier-ramp";
   selector.pieces.known = selector.pieces.known.slice(0, RG_KEY_KNOWN);
   return canonicalize({ selector, selected: response.selectedIdentity ?? null, identities: response.ranking?.identities ?? [],
-    children: rootChildValues?.children ?? null });
+    children: rootChildValues?.children ?? null, ...(h1Rows === undefined ? {} : { h1Rows }) });
+}
+
+/**
+ * H1's whole input from the opponent: its public B2B count, read from the opponent's public INPUT state
+ * (`publicState(id)` of src-js/input-execution-round.mjs). Nothing else of the opponent passes.
+ */
+export function rgH1OpponentInput(opponentPublicState) {
+  return { opponentB2b: opponentPublicState.decision.chain.b2b };
 }
 
 /** The wait modes of `createInputRg`. */
@@ -99,15 +110,31 @@ export function normalizeRgWait(wait = "block") {
  * that arrives after its decision only fills the cache; it never changes a move already made. "Not ready" and
  * "dropped" are not failures; a failed computation still fails as in "block". `settle()` drops the queue and waits
  * for every started computation (a round's checks call it before closing so no failure goes unseen).
+ *
+ * `h1` (default off): rule RG with H1 (src-js/rg-spike-rerank.mjs RG_H1_RULE). `prepare` and `apply` then
+ * take a fourth argument `{ opponentB2b }`, the opponent's public B2B count after its last lock at or before the
+ * request; below H1's bound a decision skips RG at once (reason "h1-skip", no computation, ready in the non-blocking
+ * forms) and a prepare does nothing. Off, the fourth argument must be absent and everything is as before H1.
  */
 export function createInputRg(spike, { capacity = 8, onApply = null, onPrepare = null, onFailure = null, wait = "block",
-  maxQueued = 1, now = () => performance.now(), createRule = createRgRule, rule: ruleOptions = null } = {}) {
+  maxQueued = 1, now = () => performance.now(), createRule = createRgRule, rule: ruleOptions = null, h1 = false, balanced = false } = {}) {
   const mode = normalizeRgWait(wait);
+  if (typeof h1 !== "boolean") throw new Error("invalid RG h1");
+  if (typeof balanced !== "boolean") throw new Error("invalid RG balanced");
+  if (h1 && spike?.kind === "learned") throw new Error("H1 does not apply to a learned rule");
+  if (balanced && spike?.kind === "learned") throw new Error("RG-CB does not apply to a learned rule");
+  if (balanced && h1) throw new Error("RG-CB cannot be combined with H1");
   if (!Number.isSafeInteger(maxQueued) || maxQueued < 1 || maxQueued > 8) throw new Error("invalid RG maxQueued");
   // `rule` (checks only): `{ settings, margin }` for src-js/rg-spike-rerank.mjs createRgRule; null is rule RG as it is.
   if (ruleOptions !== null && spike?.kind === "learned") throw new Error("RG rule options do not apply to a learned rule");
   // `createRule` is replaced only by the scheduling tests.
-  const rule = spike?.kind === "learned" ? spike : ruleOptions === null ? createRule(spike) : createRule(spike, { settings: ruleOptions.settings, margin: ruleOptions.margin });
+  const rule = spike?.kind === "learned" ? spike : ruleOptions === null && !h1 && !balanced ? createRule(spike)
+    : createRule(spike, { ...(ruleOptions === null ? {} : { settings: ruleOptions.settings, margin: ruleOptions.margin }), ...(h1 ? { h1 } : {}), ...(balanced ? { balanced } : {}) });
+  // The threat of one call: undefined without H1 (the argument must then be absent), else H1's rows (null = skip).
+  const threatOf = (threat) => {
+    if (!h1) { if (threat !== undefined) throw new Error("RG without H1 takes no opponent state"); return undefined; }
+    return { opponentB2b: threat?.opponentB2b, rows: rgH1SpikeRows(threat?.opponentB2b) };
+  };
   const cache = new Map();
   const started = new Set();
   const queue = [];
@@ -129,9 +156,10 @@ export function createInputRg(spike, { capacity = 8, onApply = null, onPrepare =
   }
   const run = (entry) => {
     entry.state = "running"; entry.startedAt = now(); counters.started++;
-    const { request, response, rootChildValues } = entry.input;
+    const { request, response, rootChildValues, threat } = entry.input;
     const withChildren = { ...response, diagnostics: { ...(response.diagnostics ?? {}), rootChildValues } };
-    entry.promise = Promise.resolve().then(() => rule.ruleRG(rule.requestOnly === true ? null : rgStateFromRequest(request), request, withChildren))
+    const args = threat === undefined ? [] : [{ opponentB2b: threat.opponentB2b }];
+    entry.promise = Promise.resolve().then(() => rule.ruleRG(rule.requestOnly === true ? null : rgStateFromRequest(request), request, withChildren, ...args))
       .then((result) => { entry.state = "done"; entry.doneAt = now(); entry.result = result; return result; },
         (error) => { entry.state = "failed"; entry.doneAt = now(); throw error; });
     // A failure is reported even when no decision ever waits for this key (a speculation that was not used).
@@ -140,11 +168,11 @@ export function createInputRg(spike, { capacity = 8, onApply = null, onPrepare =
     entry.promise.then(() => started.delete(entry.promise), () => started.delete(entry.promise));
     return entry.promise;
   };
-  const newEntry = (request, response, rootChildValues, origin) => ({ key: rgKey(request, response, rootChildValues), origin,
-    input: { request, response, rootChildValues }, piece: request.selector.time.piecesPlaced, state: "queued", queuedAt: now(), promise: null });
+  const newEntry = (request, response, rootChildValues, origin, threat) => ({ key: rgKey(request, response, rootChildValues, threat?.rows), origin,
+    input: { request, response, rootChildValues, threat }, piece: request.selector.time.piecesPlaced, state: "queued", queuedAt: now(), promise: null });
   // Block: the computation starts at once (the behaviour before the wait modes).
-  const computeBlock = (request, response, rootChildValues, origin) => {
-    const entry = newEntry(request, response, rootChildValues, origin);
+  const computeBlock = (request, response, rootChildValues, origin, threat) => {
+    const entry = newEntry(request, response, rootChildValues, origin, threat);
     if (cache.has(entry.key)) return { entry: cache.get(entry.key), cached: true };
     run(entry);
     remember(entry.key, entry);
@@ -157,8 +185,8 @@ export function createInputRg(spike, { capacity = 8, onApply = null, onPrepare =
     running = entry;
     run(entry).then(() => {}, () => {}).finally(() => { running = null; pump(); });
   }
-  function enqueue(request, response, rootChildValues, origin) {
-    const entry = newEntry(request, response, rootChildValues, origin);
+  function enqueue(request, response, rootChildValues, origin, threat) {
+    const entry = newEntry(request, response, rootChildValues, origin, threat);
     if (cache.has(entry.key)) return;
     queue.push(entry);
     while (queue.length > maxQueued) drop(queue[0]);
@@ -170,6 +198,8 @@ export function createInputRg(spike, { capacity = 8, onApply = null, onPrepare =
   const pendingState = (entry) => entry !== undefined && (entry.state === "queued" || entry.state === "running");
   return Object.freeze({
     wait: mode,
+    h1,
+    balanced,
     counters: () => ({ ...counters, queued: queue.length, running: running !== null }),
     // A rule with `prelist` (a learned-rule client) fills its listing cache for a predicted
     // selector. Nothing waits for it; a failure is reported as any failed computation (the client then fails every
@@ -181,26 +211,39 @@ export function createInputRg(spike, { capacity = 8, onApply = null, onPrepare =
       started.add(p);
       p.then(() => started.delete(p), () => started.delete(p));
     },
-    prepare(request, response, rootChildValues) {
-      if (response?.status === "move" && rootChildValues) {
-        onPrepare?.({ request, response, rootChildValues });
-        if (mode === "block") computeBlock(request, response, rootChildValues, "prepare");
-        else enqueue(request, response, rootChildValues, "prepare");
+    prepare(request, response, rootChildValues, threatArg = undefined) {
+      const threat = threatOf(threatArg);
+      if (response?.status === "move" && rootChildValues && threat?.rows !== null) {
+        onPrepare?.({ request, response, rootChildValues, ...(threat === undefined ? {} : { opponentB2b: threat.opponentB2b }) });
+        if (mode === "block") computeBlock(request, response, rootChildValues, "prepare", threat);
+        else enqueue(request, response, rootChildValues, "prepare", threat);
       }
     },
-    async apply(request, response, rootChildValues) {
+    async apply(request, response, rootChildValues, threatArg = undefined) {
+      const threat = threatOf(threatArg);
       if (response?.status !== "move") return { applicable: false, reason: "no-move", choice: null, cached: false };
       if (!rootChildValues) throw new Error("RG: a move response without root child values");
+      const h1Record = threat === undefined ? {} : { opponentB2b: threat.opponentB2b };
+      if (threat?.rows === null) {
+        // H1 skips RG: nothing to compute or wait for. This piece and earlier ones are decided, as below.
+        for (const q of [...queue]) if (q.piece <= request.selector.time.piecesPlaced) drop(q);
+        const decidedAt = now();
+        const result = { applicable: false, reason: "h1-skip", choice: null, h1: { opponentB2b: threat.opponentB2b, rows: null }, cached: false,
+          ...(mode === "block" ? { seen: "h1-skip" } : { ready: true, wait: { mode, seen: "h1-skip", final: "h1-skip", waitedMs: 0, decidedAt,
+            origin: null, queuedAt: null, startedAt: null, doneAt: null, queue: queue.length } }) };
+        onApply?.({ request, response, rootChildValues, ...h1Record, result, ...(mode === "block" ? {} : { later: () => ({ state: "h1-skip", startedAt: null, doneAt: null }) }) });
+        return result;
+      }
       if (mode === "block") {
-        const { entry, cached } = computeBlock(request, response, rootChildValues, "apply");
+        const { entry, cached } = computeBlock(request, response, rootChildValues, "apply", threat);
         // Where a cached computation was when the decision came (checks only): "done" or "running".
         const seen = cached ? entry.state : "new";
         const result = { ...(await entry.promise), cached, seen };
-        onApply?.({ request, response, rootChildValues, result });
+        onApply?.({ request, response, rootChildValues, ...h1Record, result });
         return result;
       }
       const decidedAt = now();
-      const entry = cache.get(rgKey(request, response, rootChildValues));
+      const entry = cache.get(rgKey(request, response, rootChildValues, threat?.rows));
       const seen = statusOf(entry);
       if (mode !== "ready" && pendingState(entry)) {
         // A bounded wait: the decision's own key runs next if it is still queued.
@@ -223,7 +266,7 @@ export function createInputRg(spike, { capacity = 8, onApply = null, onPrepare =
         ? { ...entry.result, cached: true, ready: true, wait }
         : { applicable: false, reason: "not-ready", choice: null, cached: false, ready: false, wait };
       // `later()` (checks only): where this decision's computation got to after the decision.
-      onApply?.({ request, response, rootChildValues, result,
+      onApply?.({ request, response, rootChildValues, ...h1Record, result,
         later: () => ({ state: statusOf(entry), startedAt: entry?.startedAt ?? null, doneAt: entry?.doneAt ?? null }) });
       return result;
     },

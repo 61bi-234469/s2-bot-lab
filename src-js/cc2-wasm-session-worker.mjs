@@ -8,7 +8,8 @@ ready.then(() => parentPort.postMessage({ id: 0 }), error => parentPort.postMess
 parentPort.on('message', async ({ id, op, payload }) => {
   try {
     const session = await ready;
-    if (!['decideF14', 'speculateInputF14', 'rerankF14', 'close'].includes(op)) throw new Error(`unknown CC2 WASM worker op: ${op}`);
+    // 'reset' (a session kept for another round): op "stop" drops RETAINED_TREE / RETAINED_F14 and any search.
+    if (!['decideF14', 'speculateInputF14', 'rerankF14', 'reset', 'close'].includes(op)) throw new Error(`unknown CC2 WASM worker op: ${op}`);
     parentPort.postMessage({ id, value: await session[op](payload) });
   } catch (error) {
     parentPort.postMessage({ id, error: error?.message ?? String(error) });

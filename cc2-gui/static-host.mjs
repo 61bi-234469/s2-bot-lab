@@ -1,6 +1,7 @@
 import { createGuiRequestHandlers } from "../src-js/gui-request-handlers.mjs";
 import { inputDecisionFingerprint as amountOnlyDecisionFingerprint } from "../src-js/input-decision-request.mjs";
 import { compileSpikeWasm, createSpikeWorkerPool, webWorkerSpikePort } from "../src-js/spike-wasm-client.mjs";
+import { importedMemoryLimits } from "../src-js/cc2-wasm-threads.mjs";
 
 let installed = false;
 
@@ -14,16 +15,24 @@ export function installStaticTransport() {
   const wasmAvailable = typeof Worker === "function" && typeof WebAssembly === "object";
   const cc2 = wasmAvailable ? createStaticCc2Runtime() : null;
   const handlers = createGuiRequestHandlers({ cc2, rgSpikePool: wasmAvailable ? createStaticRgSpikePool() : null });
-  window.addEventListener("pagehide", () => { void cc2?.closeSessions(); }, { once: true });
+  window.addEventListener("pagehide", () => { void cc2?.closeSessions(); void handlers.dispose?.(); }, { once: true });
   window.fetch = async (input, init) => {
+    // The GUI's own calls (a path string, GET or POST, a string body, plain headers) skip the Request and Response
+    // objects: their bodies would only be encoded to UTF-8 bytes and decoded again on this same thread. The handler
+    // still gets the parse of the body text and the GUI the parse of the response text, so both sides see the same
+    // values as before and as from the local server. Any other call takes the general path.
+    const direct = directApiCall(input, init);
+    if (direct !== null) {
+      const result = await handlers.handle(direct);
+      return jsonApiResponse(result.status, JSON.stringify(result.body));
+    }
     const request = new Request(input, init);
     const url = new URL(request.url, window.location.href);
     if (!url.pathname.startsWith("/api/")) return nativeFetch(input, init);
     const body = request.method === "GET" || request.method === "HEAD" ? null : await request.text();
     let parsed = body;
     if (request.headers.get("content-type")?.includes("application/json")) parsed = JSON.parse(body);
-    const result = await handlers.handle({ method: request.method,
-      path: url.pathname.startsWith('/api/input-match/') ? url.pathname + url.search : url.pathname, body: parsed });
+    const result = await handlers.handle({ method: request.method, path: apiHandlerPath(url), body: parsed });
     return new Response(JSON.stringify(result.body), {
       status: result.status,
       headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
@@ -31,11 +40,86 @@ export function installStaticTransport() {
   };
 }
 
+const apiHandlerPath = (url) => (url.pathname.startsWith("/api/input-match/") ? url.pathname + url.search : url.pathname);
+
+/** The handler request of an `/api/` call whose Request would hold exactly these values, or null (general path). */
+function directApiCall(input, init) {
+  if (typeof input !== "string") return null;
+  if (init !== undefined && (init === null || Object.getPrototypeOf(init) !== Object.prototype)) return null;
+  const { method = "GET", body = null, headers = undefined, ...rest } = init ?? {};
+  if (Object.keys(rest).length > 0 || (method !== "GET" && method !== "POST")) return null;
+  if (headers !== undefined && (headers === null || Object.getPrototypeOf(headers) !== Object.prototype)) return null;
+  // A GET with a body throws in the Request constructor; text that is not well-formed UTF-16 would change in UTF-8.
+  if (body !== null && (method === "GET" || typeof body !== "string" || body.isWellFormed?.() !== true)) return null;
+  const url = new URL(input, window.location.href);
+  if (!url.pathname.startsWith("/api/")) return null;
+  // As request.text() reads it: no text for a GET, "" for a POST without a body.
+  const text = method === "GET" ? null : body ?? "";
+  const json = new Headers(headers).get("content-type")?.includes("application/json");
+  return { method, path: apiHandlerPath(url), body: json ? JSON.parse(text) : text };
+}
+
+/** What the GUI reads of an API response (`ok`, `status`, `json()`), over the JSON text the general path would send. */
+function jsonApiResponse(status, text) {
+  if (!Number.isInteger(status) || status < 200 || status > 599) return new Response(text, { status });
+  return Object.freeze({ ok: status >= 200 && status <= 299, status, json: async () => JSON.parse(text) });
+}
+
 /** `threads: "auto"` lets F14-core bots use the threaded WASM when the page is cross-origin isolated (decisions are
- * the same; the profile's `search_threads` sets the helper count); `"off"` always uses the single-thread build. */
-export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTimeoutMs = 60_000, threads = "auto" } = {}) {
+ * the same; the profile's `search_threads` sets the helper count); `"off"` always uses the single-thread build.
+ *
+ * Closing named sessions (a finished or replaced round) keeps their workers for the next round instead of ending
+ * them: each kept worker is reset first (the WASM's `op: "stop"` drops RETAINED_TREE / RETAINED_F14 and any search;
+ * the requests still waiting are rejected and their late answers dropped), then waits, at most `idleTimeoutMs` and
+ * at most `maxIdleWorkers` of them, for a new session of the same engine, selection budget and kind. A worker that
+ * failed, a threaded session, a worker still starting and `closeSessions()` without keys end as before. */
+export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTimeoutMs = 60_000, threads = "auto", maxIdleWorkers = 4 } = {}) {
   if (typeof WorkerType !== "function" || typeof WebAssembly !== "object") throw new Error("CC2 WASM is unavailable in this browser");
   const sessions = new Map();
+  // Reset workers waiting for another session: { key, session, timer }. `resetting`: sessions whose reset has not
+  // answered yet; closeSessions() ends them (and `keptEpoch` drops what their reset returns), and so does a reset that
+  // takes longer than `idleTimeoutMs`.
+  const idleWorkers = [];
+  const resetting = new Set();
+  let keptEpoch = 0;
+  const workerKey = (engine, selectionLimit, resolverOnly) => JSON.stringify([engine, selectionLimit, resolverOnly]);
+  function takeIdleWorker(key) {
+    const k = idleWorkers.findIndex((idle) => idle.key === key);
+    if (k < 0) return null;
+    const [idle] = idleWorkers.splice(k, 1);
+    clearTimeout(idle.timer);
+    // A worker that failed while it waited is ended, and the caller starts a new one.
+    if (!idle.session.alive()) { void idle.session.close(); return takeIdleWorker(key); }
+    return idle.session;
+  }
+  function keepWorker(key, workerSession) {
+    if (workerSession.threaded || typeof workerSession.recycle !== "function") return workerSession.close();
+    const epoch = keptEpoch;
+    resetting.add(workerSession);
+    const slow = setTimeout(() => { void workerSession.close(); }, idleTimeoutMs);
+    return workerSession.recycle().then((fresh) => {
+      clearTimeout(slow);
+      resetting.delete(workerSession);
+      if (fresh === null) return;
+      if (epoch !== keptEpoch) { void fresh.close(); return; }
+      const idle = { key, session: fresh, timer: null };
+      idle.timer = setTimeout(() => {
+        const k = idleWorkers.indexOf(idle);
+        if (k >= 0) { idleWorkers.splice(k, 1); void fresh.close(); }
+      }, idleTimeoutMs);
+      idleWorkers.push(idle);
+      while (idleWorkers.length > maxIdleWorkers) {
+        const old = idleWorkers.shift();
+        clearTimeout(old.timer);
+        void old.session.close();
+      }
+    }, () => {});
+  }
+  const startResolver = (entry) => {
+    const kept = takeIdleWorker(workerKey(entry.engine, null, true));
+    return kept !== null ? Promise.resolve(kept)
+      : createWorkerSession({ WorkerType, engine: entry.engine, selectionLimit: null, resolverOnly: true, onStart: entry.track });
+  };
 
   return Object.freeze({
     async propose({ sessionKey, engine, state, selectionLimit, thinkMs }) {
@@ -169,7 +253,7 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
         if (entry.workerSession === null) await entry.initializing;
         // A round closed while the engine started must not start a resolver nothing would close.
         if (sessions.get(payload.request.sessionKey) !== entry) throw new Error('input worker session replaced');
-        entry.resolver ??= createWorkerSession({ WorkerType, engine: entry.engine, selectionLimit: null, resolverOnly: true, onStart: entry.track });
+        entry.resolver ??= startResolver(entry);
         const resolver = await entry.resolver;
         const result = await resolver.resolveInput(payload);
         if (sessions.get(payload.request.sessionKey) !== entry) throw new Error('input worker session replaced');
@@ -186,7 +270,7 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
       for (const { sessionKey, type, f14 = false, selectionLimit = null, inputCandidates = false } of wanted) {
         if (typeof sessionKey !== "string" || sessionKey.length === 0 || sessions.has(sessionKey)) continue;
         const entry = createSessionEntry(sessionKey, type, f14 ? false : inputCandidates, f14 ? null : selectionLimit);
-        entry.resolver ??= createWorkerSession({ WorkerType, engine: type, selectionLimit: null, resolverOnly: true, onStart: entry.track });
+        entry.resolver ??= startResolver(entry);
         void entry.resolver.catch(() => {});
         // An entry the round never uses is closed like any idle one; the first use clears the timer.
         scheduleIdleClose(sessionKey, entry);
@@ -197,9 +281,14 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
 
     async closeSessions({ sessionKeys = null } = {}) {
       const keys = sessionKeys === null ? [...sessions.keys()] : [...sessionKeys];
+      if (sessionKeys === null) {
+        keptEpoch++;
+        for (const idle of idleWorkers.splice(0)) { clearTimeout(idle.timer); void idle.session.close(); }
+        for (const workerSession of [...resetting]) void workerSession.close();
+      }
       await Promise.all(keys.map(async (key) => {
         const entry = sessions.get(key);
-        if (entry !== undefined) await closeEntry(key, entry);
+        if (entry !== undefined) await closeEntry(key, entry, { keep: sessionKeys !== null });
       }));
     },
   });
@@ -228,6 +317,12 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
     // Workers still starting are stopped by closeEntry at once instead of waiting for their init reply.
     entry.cancels = new Set();
     entry.track = (cancel) => { entry.cancels.add(cancel); return () => entry.cancels.delete(cancel); };
+    const kept = takeIdleWorker(workerKey(engine, selectionLimit, false));
+    if (kept !== null) {
+      entry.workerSession = kept;
+      entry.initializing = Promise.resolve(kept);
+      return entry;
+    }
     entry.initializing = createWorkerSession({ WorkerType, engine, selectionLimit, threads, onStart: entry.track }).then(async workerSession => {
       initialized.workerSession = workerSession;
       if (sessions.get(sessionKey) !== initialized) {
@@ -240,40 +335,49 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
     return entry;
   }
 
-  async function closeEntry(sessionKey, entry) {
+  // `keep`: a round's close keeps the entry's started workers for the next round (keepWorker); a failure, an idle
+  // timeout or a replaced engine ends them.
+  async function closeEntry(sessionKey, entry, { keep = false } = {}) {
     if (sessions.get(sessionKey) !== entry) return;
     sessions.delete(sessionKey);
     clearIdleClose(entry);
     for (const cancel of [...(entry.cancels ?? [])]) cancel();
-    await entry.workerSession?.close();
-    await (await entry.resolver?.catch(() => null))?.close();
+    // Keeping does not wait for the reset (it follows any search still running in the worker).
+    const end = (workerSession, key) => (keep ? void keepWorker(key, workerSession) : workerSession.close());
+    if (entry.workerSession) await end(entry.workerSession, workerKey(entry.engine, entry.selectionLimit, false));
+    const resolver = await entry.resolver?.catch(() => null);
+    if (resolver) await end(resolver, workerKey(entry.engine, null, true));
   }
 }
 
-// Each import-free WASM is compiled once per page in the background, and once it is ready the module is handed to every
-// new worker: later rounds skip the fetch and the compile and run code the browser has already optimized. A worker never
-// waits for it: until the module is ready (or when the compile fails or has not finished in 15 s, after which a later
-// worker starts it again) the worker fetches and compiles the bytes itself, as before.
+// Each WASM is compiled once per page in the background, and once it is ready the module is handed to every new worker:
+// later rounds skip the fetch and the compile and run code the browser has already optimized. A worker never waits for
+// it: until the module is ready (or when the compile fails or has not finished in 15 s, after which a later worker
+// starts it again) the worker fetches and compiles the bytes itself, as before. The threaded build (`threaded`) also
+// keeps the limits of its imported shared memory, which the worker needs to instantiate it and cannot read from a module.
 const compiledWasmModules = new Map();
-function compiledWasmModuleIfReady(wasm) {
+function compiledWasmModuleIfReady(wasm, { threaded = false } = {}) {
   let entry = compiledWasmModules.get(wasm);
   if (entry === undefined && typeof fetch === "function") {
-    entry = { module: null };
+    entry = { module: null, memoryLimits: null };
     compiledWasmModules.set(wasm, entry);
     const abort = typeof AbortController === "function" ? new AbortController() : null;
     let timer = null;
     const timeout = new Promise((resolve) => { timer = setTimeout(() => { abort?.abort(); resolve(null); }, 15_000); timer?.unref?.(); });
     const compile = (async () => {
       const response = await fetch(new URL(wasm, import.meta.url), abort ? { signal: abort.signal } : undefined);
-      return response.ok ? WebAssembly.compile(await response.arrayBuffer()) : null;
+      if (!response.ok) return null;
+      const bytes = await response.arrayBuffer();
+      const memoryLimits = threaded ? importedMemoryLimits(bytes) : null;
+      return { module: await WebAssembly.compile(bytes), memoryLimits };
     })().catch(() => null);
-    void Promise.race([compile, timeout]).then((module) => {
+    void Promise.race([compile, timeout]).then((compiled) => {
       clearTimeout(timer);
-      if (module instanceof WebAssembly.Module) entry.module = module;
+      if (compiled?.module instanceof WebAssembly.Module) Object.assign(entry, compiled);
       else if (compiledWasmModules.get(wasm) === entry) compiledWasmModules.delete(wasm);
     });
   }
-  return entry?.module ?? null;
+  return entry?.module ? entry : null;
 }
 
 async function createWorkerSession({ WorkerType, engine, selectionLimit, resolverOnly = false, threads = "auto", onStart = null }) {
@@ -294,6 +398,7 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
     const waiter = pending.get(data.id);
     if (!waiter) return;
     pending.delete(data.id);
+    waiter.owner?.delete(data.id);
     if (data.ok) waiter.resolve(data.value);
     else waiter.reject(Object.assign(new Error(data.error), {
       suggestionReceived: data.suggestionReceived, moveInfo: data.moveInfo,
@@ -312,15 +417,17 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
     failPending(new Error("CC2 worker session is closed"));
     worker.terminate();
   }) ?? (() => {});
-  const request = (type, payload) => new Promise((resolve, reject) => {
+  // `owner`: the ids of one session handed out by `facade()` (see recycle below); null for the worker's own requests.
+  const request = (type, payload, owner = null) => new Promise((resolve, reject) => {
     if (closed || workerFailure !== null) {
       reject(workerFailure ?? new Error("CC2 worker session is closed"));
       return;
     }
     const id = nextId++;
-    pending.set(id, { resolve, reject });
+    pending.set(id, { resolve, reject, owner });
+    owner?.add(id);
     try { worker.postMessage({ id, type, payload }); }
-    catch (error) { pending.delete(id); reject(error); }
+    catch (error) { pending.delete(id); owner?.delete(id); reject(error); }
   });
   const configUrl = ["cc2-s2-champion", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-previous", "cc2-s2-champion-profile-b", "cc2-s2-champion-legacy"].includes(engine)
     ? "./cc2-s2-spawn-integrity-substrate-v2.json"
@@ -334,13 +441,16 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
   let initialized;
   try {
     const init = { engine, wasm, configUrl, selectionLimit, searchSeed: "5994928009864282113", ...(threadedWasm ? { threadedWasm } : {}) };
-    // The threaded build starts as before (its worker loads the single-thread build only as a fallback).
-    const wasmModule = resolverOnly || threadedWasm ? null : compiledWasmModuleIfReady(wasm);
+    // A threaded session gets the compiled threaded build, never the single-thread one (its worker loads that only as
+    // a fallback, by itself as before).
+    const ready = resolverOnly ? null : threadedWasm ? compiledWasmModuleIfReady(threadedWasm, { threaded: true }) : compiledWasmModuleIfReady(wasm);
+    const compiled = ready === null ? null : threadedWasm
+      ? { threadedWasmModule: ready.module, threadedMemoryLimits: ready.memoryLimits } : { wasmModule: ready.module };
     try {
-      initialized = await request("init", resolverOnly ? { engine, resolverOnly: true } : wasmModule !== null ? { ...init, wasmModule } : init);
+      initialized = await request("init", resolverOnly ? { engine, resolverOnly: true } : compiled !== null ? { ...init, ...compiled } : init);
     } catch (error) {
       // A browser that cannot pass the module to a worker: the worker fetches and compiles the bytes itself.
-      if (wasmModule === null || error?.name !== "DataCloneError") throw error;
+      if (compiled === null || error?.name !== "DataCloneError") throw error;
       initialized = await request("init", init);
     }
   } catch (error) {
@@ -350,26 +460,53 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
   }
   started = true;
   untrack();
-  return Object.freeze({
-    threaded: initialized?.threaded === true,
-    suggest: ({ state, thinkMs }) => request("suggest", { state, thinkMs }),
-    resolve: (payload) => request("resolve", payload),
-    decideF14: (payload) => request("decideF14", payload),
-    speculateInputF14: (payload) => request("speculateInputF14", payload),
-    rerankF14: (payload) => request("rerankF14", payload),
-    resolveInput: (payload) => request('resolveInput', payload),
-    async close() {
-      if (closed) return;
-      const canNotifyWorker = workerFailure === null;
-      closed = true;
-      failPending(new Error("CC2 worker session is closed"));
-      if (canNotifyWorker) {
-        try { worker.postMessage({ id: nextId++, type: "close", payload: {} }); }
-        catch { /* Termination below is the authoritative cleanup. */ }
-      }
-      worker.terminate();
-    },
-  });
+  async function close() {
+    if (closed) return;
+    const canNotifyWorker = workerFailure === null;
+    closed = true;
+    failPending(new Error("CC2 worker session is closed"));
+    if (canNotifyWorker) {
+      try { worker.postMessage({ id: nextId++, type: "close", payload: {} }); }
+      catch { /* Termination below is the authoritative cleanup. */ }
+    }
+    worker.terminate();
+  }
+  // One session over the worker. recycle() ends it (its waiting requests are rejected and their answers, which the
+  // worker still sends, find no waiter) and resets the worker; once the reset answers, the worker is clean and
+  // recycle resolves to a new session over it, or to null (the worker is then ended).
+  const facade = () => {
+    let open = true, recycled = false, handedOff = false;
+    const owned = new Set();
+    const call = (type, payload) => (open ? request(type, payload, owned) : Promise.reject(new Error("CC2 worker session is closed")));
+    return Object.freeze({
+      threaded: initialized?.threaded === true,
+      suggest: ({ state, thinkMs }) => call("suggest", { state, thinkMs }),
+      resolve: (payload) => call("resolve", payload),
+      decideF14: (payload) => call("decideF14", payload),
+      speculateInputF14: (payload) => call("speculateInputF14", payload),
+      rerankF14: (payload) => call("rerankF14", payload),
+      resolveInput: (payload) => call('resolveInput', payload),
+      alive: () => open && !closed && workerFailure === null,
+      async recycle() {
+        if (recycled) return null;
+        if (closed || workerFailure !== null) { await close(); return null; }
+        open = false;
+        recycled = true;
+        const ended = new Error("CC2 worker session is closed");
+        for (const id of owned) { pending.get(id)?.reject(ended); pending.delete(id); }
+        owned.clear();
+        try { await request("reset", {}); }
+        catch { await close(); return null; }
+        if (closed || workerFailure !== null) return null;
+        handedOff = true;
+        return facade();
+      },
+      // Once its reset has answered, a recycled session no longer owns the worker: closing it leaves the worker to the
+      // session that took it. Closing it while the reset is under way ends the worker (recycle then gives null).
+      async close() { if (handedOff) return; open = false; await close(); },
+    });
+  };
+  return facade();
 }
 
 /** RG (EXPERIMENTAL) on the page: each call starts a pool of three spike Web Workers (spike-worker.bundle.js) over the

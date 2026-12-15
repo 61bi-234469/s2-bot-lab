@@ -145,6 +145,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       if (method === "POST" && path === "/api/replay/import") return importReplay(String(body ?? ""));
       return fail(404, { error: "not-found" });
     },
+    // Ends what the INPUT matches keep between rounds (the RG spike pools); the Pages host calls it on pagehide.
+    dispose: () => inputMatches.dispose?.(),
   });
 
   async function startMatch(body) {

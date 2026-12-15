@@ -12,12 +12,20 @@ let threadWorkers = [];
 async function createThreadedSessionOrNull(payload, config) {
   if (!payload.threadedWasm || !threadedWasmSupported(self)) return null;
   try {
-    const response = await fetch(new URL(payload.threadedWasm, import.meta.url));
-    if (!response.ok) return null;
+    // The page compiles the threaded build once and passes the module with its memory limits (static-host.mjs);
+    // without them, fetch the bytes here.
+    let compiled = null;
+    if (payload.threadedWasmModule instanceof WebAssembly.Module && payload.threadedMemoryLimits) {
+      compiled = { wasmModule: payload.threadedWasmModule, memoryLimits: payload.threadedMemoryLimits };
+    } else {
+      const response = await fetch(new URL(payload.threadedWasm, import.meta.url));
+      if (!response.ok) return null;
+      compiled = { wasmBytes: await response.arrayBuffer() };
+    }
     const version = new URL(import.meta.url).searchParams.get("v");
     const threadUrl = new URL("./cc2-wasm-thread.bundle.js", import.meta.url);
     if (version) threadUrl.searchParams.set("v", version);
-    return await createCc2WasmThreadedSession({ ...payload, config, wasmBytes: await response.arrayBuffer(),
+    return await createCc2WasmThreadedSession({ ...payload, config, ...compiled,
       startThread: (message) => {
         const worker = new Worker(threadUrl, { type: "module" });
         threadWorkers.push(worker);
@@ -89,6 +97,10 @@ self.onmessage = async ({ data }) => {
     } else if (type === 'resolveInput') {
       if (engine === null || payload.request?.type !== engine || payload.request.engine?.engineId !== engine) throw new Error('input resolution identity mismatch');
       self.postMessage({ id, ok: true, value: resolveInputJob(payload) });
+    } else if (type === "reset") {
+      // A worker kept for another round: the WASM session drops what it kept (op "stop"); a resolver keeps nothing.
+      await session?.reset();
+      self.postMessage({ id, ok: true });
     } else if (type === "close") {
       await session?.close();
       session = null;

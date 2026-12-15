@@ -20,6 +20,8 @@ import {
   renderFieldRateStats,
   renderGarbageGauge,
   renderMatchField,
+  RATE_LEFT_WITH_PIECES,
+  RATE_RIGHT,
   renderMini,
   renderNextList,
   shownB2b,
@@ -512,16 +514,8 @@ function renderSide(side, player, visualOverride, confirmedIndex, frame) {
     garbageCleared: stats.garbageCleared,
     elapsedFrames: Math.floor(frame),
   });
-  renderFieldRateStats(elements[`replay-${side}-rate-left`], { ...metrics, pieces: stats.placed }, [
-    ["PCS", "pieces", 0],
-    ["PPS", "pps", 2],
-    ["APM", "apm", 2],
-    ["APP", "app", 3],
-  ]);
-  renderFieldRateStats(elements[`replay-${side}-rate-right`], metrics, [
-    ["VS", "vs", 2],
-    ["AREA", "area", 2],
-  ]);
+  renderFieldRateStats(elements[`replay-${side}-rate-left`], { ...metrics, pieces: stats.placed }, RATE_LEFT_WITH_PIECES);
+  renderFieldRateStats(elements[`replay-${side}-rate-right`], metrics, RATE_RIGHT);
   elements[`replay-${side}-score`].textContent = `PCS ${stats.placed} / ${player.locks.length}`;
   elements[`replay-${side}-clock`].textContent = formatFrameTime(frame);
   // The 17-row detail grid only changes when a placement settles, so it is not

@@ -110,6 +110,15 @@ export function canonicalGarbageToTriangleSnapshot(garbage) {
 
 export function triangleSnapshotToCanonical(snapshot, envelope) {
   return {
+    ...triangleSnapshotToCanonicalQueue(snapshot),
+    capState: structuredClone(envelope.capState),
+    fidelity: envelope.fidelity,
+  };
+}
+
+/** The `packets` and `generatorState` of `triangleSnapshotToCanonical`, without the envelope. */
+export function triangleSnapshotToCanonicalQueue(snapshot) {
+  return {
     packets: snapshot.queue.map((packet, order) => ({
       packetId: packet.cid,
       sourceGameId: packet.gameid,
@@ -127,8 +136,6 @@ export function triangleSnapshotToCanonical(snapshot, envelope) {
       holeChanged: snapshot.hasChangedColumn,
       receivedCountSinceReset: snapshot.lastReceivedCount,
     },
-    capState: structuredClone(envelope.capState),
-    fidelity: envelope.fidelity,
   };
 }
 

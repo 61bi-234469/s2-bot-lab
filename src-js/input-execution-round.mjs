@@ -25,7 +25,10 @@ export function createInputExecutionRound({ seed, ids = ['left', 'right'], handl
   const sessions = ids.map(id => createInputReplaySession({ id, replay: {
     frames: 0, events: [], options: inputExecutionOptions({ seed: seedById === null ? seed : seedById[id], handling: handlingById[id], timeProgression, naturalGravity }), results: { stats: { garbage: { sent: 0 } } },
   } }, { canonicalProfile: INPUT_EXECUTION_PROFILE.id, forgiveStallPenalty: id === stallPenaltyForgivenessId,
-    initialGarbageCells: initialGarbageById[id] ?? null }));
+    initialGarbageCells: initialGarbageById[id] ?? null,
+    // Live play keeps no ReplayIR viewer series: views, receipts and the .ttrm
+    // export read only locks, garbage events and the terminal state.
+    recordVisual: false }));
   let status = 'active';
   let terminal = null;
   let frame = 0;
@@ -63,10 +66,28 @@ export function createInputExecutionRound({ seed, ids = ['left', 'right'], handl
       if (index < 0) throw new Error('unknown input round player');
       return sessions[index].refereeLastLock();
     },
+    // Settled locks so far: a new one is the only time `refereeLastLock` changes.
+    lockCount(id) {
+      const index = ids.indexOf(id);
+      if (index < 0) throw new Error('unknown input round player');
+      return sessions[index].lockCount;
+    },
     publicState(id) {
       const index = ids.indexOf(id);
       if (index < 0 || status !== 'active') throw new Error('active input round player required');
       return sessions[index].publicState();
+    },
+    // `publicState(id).decision.incoming` alone, for per-frame change checks;
+    // with `atFrame`, as a lock at that later frame would count it.
+    publicIncoming(id, atFrame) {
+      const index = ids.indexOf(id);
+      if (index < 0 || status !== 'active') throw new Error('active input round player required');
+      return sessions[index].publicIncoming(atFrame);
+    },
+    publicB2b(id) {
+      const index = ids.indexOf(id);
+      if (index < 0 || status !== 'active') throw new Error('active input round player required');
+      return sessions[index].publicB2b();
     },
     plan(id, { moves, type = 'cc2-s2-f14', engineId = type }, budget) {
       const { decision, movement } = round.publicState(id);

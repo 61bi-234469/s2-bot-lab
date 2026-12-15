@@ -30,9 +30,11 @@ export function pieceCells(geometry, placement) {
   return blocks.map(([dx, dy]) => [placement.x + dx, placement.y + dy]);
 }
 
+/* A row the board does not carry is empty: the live INPUT referee view sends
+   rows from 23 up only while one of them holds a cell. */
 export function fits(board, cells) {
   return cells.every(([x, y]) =>
-    x >= 0 && x < BOARD_WIDTH && y >= 0 && y < BOARD_HEIGHT && board[y][x] === null);
+    x >= 0 && x < BOARD_WIDTH && y >= 0 && y < BOARD_HEIGHT && (board[y]?.[x] ?? null) === null);
 }
 
 export function isPlaceable(geometry, board, placement) {
