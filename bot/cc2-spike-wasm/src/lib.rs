@@ -14,7 +14,9 @@
 //! The hole RNG is an input: callers acting for the bot must pass a public value, never the referee's own.
 use cold_clear_2_s2::data::{Board, Piece};
 use cold_clear_2_s2::native_s2::Chain;
-use cold_clear_2_s2::spike_stress::{inject_spike, spike_stress_search, GarbageQueue, Multiplier, Packet, Position, Rng};
+use cold_clear_2_s2::spike_stress::{
+    inject_spike, spike_stress_search_with_objective, GarbageQueue, Multiplier, Objective, Packet, Position, Rng,
+};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 
@@ -78,14 +80,27 @@ fn search_results(v: &Value, mult: &mut Multiplier) -> R<Vec<Value>> {
         inject_spike(&mut position, spike);
     }
     let known = v["known_cap"].as_u64().unwrap_or(14) as usize;
+    let objective = match v["objective"].as_str().unwrap_or("defense") {
+        "defense" => Objective::Defense,
+        "balanced" => Objective::Balanced,
+        other => return Err(format!("bad objective {other}")),
+    };
     v["settings"].as_array().ok_or("settings")?.iter().map(|s| {
         let w = s[0].as_u64().ok_or("width")? as usize;
         let h = s[1].as_u64().ok_or("horizon")? as usize;
-        let o = spike_stress_search(&position, h, w, known, mult);
-        Ok(json!({ "width": w, "horizon": h, "F": o.reduced_height(), "survived": o.survived,
-            "finalHeight": o.final_height, "finalHoles": o.final_holes, "finalPending": o.final_pending,
-            "aliveDepth": o.alive_depth, "peak": o.peak, "sent": o.sent, "cancelled": o.cancelled, "attack": o.attack,
-            "expanded": o.expanded }))
+        let o = spike_stress_search_with_objective(&position, h, w, known, mult, objective);
+        if objective == Objective::Balanced {
+            Ok(json!({ "width": w, "horizon": h, "F": o.reduced_height(), "survived": o.survived,
+                "finalHeight": o.final_height, "finalHoles": o.final_holes, "finalPending": o.final_pending,
+                "aliveDepth": o.alive_depth, "peak": o.peak, "sent": o.sent, "cancelled": o.cancelled, "attack": o.attack,
+                "finalB2b": o.final_b2b, "balanceScore": o.balance_score,
+                "expanded": o.expanded }))
+        } else {
+            Ok(json!({ "width": w, "horizon": h, "F": o.reduced_height(), "survived": o.survived,
+                "finalHeight": o.final_height, "finalHoles": o.final_holes, "finalPending": o.final_pending,
+                "aliveDepth": o.alive_depth, "peak": o.peak, "sent": o.sent, "cancelled": o.cancelled, "attack": o.attack,
+                "expanded": o.expanded }))
+        }
     }).collect()
 }
 
@@ -165,5 +180,9 @@ mod tests {
         assert_eq!(invoke_json("{")["error"], "request-json");
         assert_eq!(invoke_json(r#"{"mode":"children"}"#)["error"], "bad mode children");
         assert_eq!(invoke_json(r#"{"mode":"search","id":1}"#)["ok"], false);
+        assert_eq!(
+            invoke_json(r#"{"mode":"search","id":2,"objective":"bogus","occupancy":[0,0,0,0,0,0,0,0,0,0],"g":[0,0,0,0,0,0,0,0,0,0],"current":"I","hold":null,"holdAvailable":true,"known":[],"combo":0,"b2b":0,"frame":0,"piecesPlaced":0,"packets":[],"rng":1,"lastColumn":-1,"hasChangedColumn":false,"sent":0,"received":0,"settings":[[4,2]]}"#)["error"],
+            "bad objective bogus"
+        );
     }
 }

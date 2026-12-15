@@ -112,12 +112,18 @@ test('arena reset restores the pre-match field including spawn rows', () => {
     renderMatchField(field, board, placed, overlay, { rows }) { field.rows = rows; },
     EMPTY_MATCH_METRICS: { apm: 0 },
     renderMatchMetrics(side, metrics, pieces) { elements[`match-${side}-metrics`].shown = { metrics, pieces }; },
+    inputExecutionTooltipKeys: { left: '{"plannedLocks":3}', right: undefined },
+    formatInputExecutionTooltip: () => 'stale',
   });
-  for (const name of ['clearMatchArena', 'renderIdleMatchName', 'renderEmptyMatchFields']) {
+  for (const name of ['clearMatchArena', 'renderIdleMatchName', 'renderEmptyMatchFields', 'renderInputExecutionTooltip']) {
     vm.runInContext(source.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, 'm'))[0], app);
   }
   elements['left-bot'].value = 'cc2-raw';
+  elements['match-left-stats'].title = 'last round diagnostics';
   app.clearMatchArena();
+  // The previous round's diagnostics tooltip goes with its cache key.
+  assert.equal(elements['match-left-stats'].title, '');
+  assert.equal(app.inputExecutionTooltipKeys.left, '');
   // The idle header names the selected bot, not a bare LEFT.
   assert.equal(elements['match-left-name'].textContent, 'LEFT · label:cc2-raw');
   assert.equal(elements['match-left-name'].title, 'label:cc2-raw');

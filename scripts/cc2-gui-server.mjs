@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, fstatSync, openSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { randomUUID, createHash } from "node:crypto";
 import { extname, normalize, resolve } from "node:path";
@@ -87,6 +87,12 @@ import {
 const root = resolve(fileURLToPath(new URL("../cc2-gui", import.meta.url)));
 const GUI_CC2_SEARCH_SEED = "5994928009864282113";
 const options = parseArguments(process.argv.slice(2));
+/* Artifact identity checks run at startup and again before every bot list, proposal, session and RG round. Each file
+   is read and hashed once, and again only after the stat of the file at that path (device, file id, size,
+   modification and change times) changes, so the checks no longer re-read unchanged executables and WASM. A rewrite
+   that kept all of those fields would go unseen (any ordinary write changes the change time), and so would a file
+   that stays in place but can no longer be read. */
+const fileHashes = new Map();
 const cc2Engines = Object.freeze({
   "cc2-raw": Object.freeze({
     botType: "cc2-raw",
@@ -309,7 +315,10 @@ const matchMutations = createLiveMatchMutationQueue();
 // final-placement route, read from `f14InputWasm` and bound to its startup hash.
 const inputChampionWasm = Object.freeze({ label: cc2Engines["cc2-s2-champion"].label,
   wasm: options.f14InputWasm, wasmSha256: fileSha256IfPresent(options.f14InputWasm) });
-const inputRuntime = createNativeInputRuntime({ engineFor: inputEngineFor, f14SessionFor: inputF14Session });
+// FT games and restarts reuse the champion's reset F14 worker while its WASM artifact still matches the startup hash
+// (src-js/native-input-runtime.mjs reuseIdleSessions).
+const inputRuntime = createNativeInputRuntime({ engineFor: inputEngineFor, f14SessionFor: inputF14Session,
+  reuseIdleSessions: () => fileSha256IfPresent(inputChampionWasm.wasm) === inputChampionWasm.wasmSha256 });
 async function inputF14Session(type) {
   if (!isF14CoreType(type)) throw new Error(`unsupported F14 INPUT bot ${type}`);
   if (inputChampionWasm.wasmSha256 === null) throw new Error(`${inputChampionWasm.label} WASM artifact not found: ${inputChampionWasm.wasm}`);
@@ -343,8 +352,9 @@ function inputUnavailableReason(type) {
   catch (error) { return error.message; }
 }
 // RG (EXPERIMENTAL): each round with the setting ON starts its own spike worker pool on worker_threads; the INPUT
-// handlers close it with the round. The WASM is read and hashed only when the first such round starts (nothing at
-// startup while the setting stays OFF), and every later round must read the same bytes.
+// handlers close it with the round. The WASM is read, hashed and compiled only when the first such round starts
+// (nothing at startup while the setting stays OFF); every later round reuses that module after checking that the
+// file still holds the same bytes (`verifyWasmArtifact`).
 let rgSpikeWasm = null;
 async function rgSpikePool() {
   rgSpikeWasm ??= Object.freeze({ label: "RG spike search", wasm: options.spikeWasm, wasmSha256: fileSha256IfPresent(options.spikeWasm) });
@@ -353,7 +363,7 @@ async function rgSpikePool() {
     rgSpikeWasm = null;
     throw new Error(`RG spike search WASM artifact not found: ${missing}`);
   }
-  return createNodeSpikePool({ wasm: readWasmBytesMatchingHash(rgSpikeWasm), workers: 3 });
+  return createNodeSpikePool({ wasm: await compiledWasmModule(rgSpikeWasm), workers: 3 });
 }
 const inputMatches = createGuiInputMatchHandlers({ runtime: inputRuntime, championRgSpikeFactory: rgSpikePool });
 const server = createServer(async (request, response) => {
@@ -1224,7 +1234,7 @@ function requireCc2Engine(botType) {
   if (engine === undefined) throw new Error(`unsupported CC2 engine ${botType}`);
   if (engine.f14WasmCompat) {
     if (engine.wasmSha256 === null) throw new Error(`${engine.label} WASM artifact not found: ${engine.wasm ?? "not configured"}`);
-    readWasmBytesMatchingHash(engine);
+    verifyWasmArtifact(engine);
     return engine;
   }
   if (!isFilePath(engine.binary)) throw new Error(`${engine.label} binary not found: ${engine.binary ?? "not configured"}`);
@@ -1235,9 +1245,27 @@ function isFilePath(path) {
   return typeof path === "string" && existsSync(path) && statSync(path).isFile();
 }
 
+/* The stat key of `fileHashes` (declared above the engine table, which hashes its artifacts at startup). */
+function fileStamp(stat) {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
 function fileSha256IfPresent(path) {
   if (!isFilePath(path)) return null;
-  return sha256Bytes(readFileSync(path));
+  const cached = fileHashes.get(path);
+  if (cached !== undefined && cached.stamp === fileStamp(statSync(path, { bigint: true }))) return cached.sha256;
+  // The stamp and the bytes come from one open file, so a path that is swapped while it is read cannot pair one file's
+  // stat with another's hash; a write that lands during the read changes the stamp and nothing is kept. Read errors
+  // reach the caller as before.
+  const fd = openSync(path, "r");
+  try {
+    const stamp = fileStamp(fstatSync(fd, { bigint: true }));
+    const sha256 = sha256Bytes(readFileSync(fd));
+    if (fileStamp(fstatSync(fd, { bigint: true })) === stamp) fileHashes.set(path, { stamp, sha256 });
+    return sha256;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 async function createF14WasmSession(engine) {
@@ -1248,17 +1276,25 @@ async function createF14WasmSession(engine) {
 }
 
 // One compiled module per WASM artifact: every session after the first skips the compile and runs code V8 has already
-// optimized. The bytes are still read and checked against the startup hash for every session, as before.
+// optimized. Every session still checks that the file holds the startup bytes; only the first compile reads them.
 const compiledWasm = new Map();
 function compiledWasmModule(engine) {
-  const wasmBytes = readWasmBytesMatchingHash(engine);
+  verifyWasmArtifact(engine);
   let module = compiledWasm.get(engine.wasmSha256);
   if (module === undefined) {
-    module = WebAssembly.compile(wasmBytes);
+    module = WebAssembly.compile(readWasmBytesMatchingHash(engine));
     compiledWasm.set(engine.wasmSha256, module);
     module.catch(() => { if (compiledWasm.get(engine.wasmSha256) === module) compiledWasm.delete(engine.wasmSha256); });
   }
   return module;
+}
+
+function verifyWasmArtifact(engine) {
+  const observedSha256 = fileSha256IfPresent(engine.wasm);
+  if (observedSha256 === null) throw new Error(`${engine.label} WASM artifact unavailable: ${engine.wasm}`);
+  if (observedSha256 !== engine.wasmSha256) {
+    throw new Error(`${engine.label} WASM artifact changed since startup: ${engine.wasm}`);
+  }
 }
 
 function readWasmBytesMatchingHash(engine) {

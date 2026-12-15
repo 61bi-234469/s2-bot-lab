@@ -17,6 +17,34 @@ export const RG_RULE = Object.freeze({ id: "spike-rerank-rg/1", delta: 2, maxCan
   settings: Object.freeze([Object.freeze({ width: 32, horizon: 12 })]),
   publicGarbage: Object.freeze({ holeSeed: 987654321, freshColumn: true }) });
 
+export const RG_CB_RULE = Object.freeze({ id: "spike-rerank-rg-cb/1", minScoreGain: 30,
+  settings: Object.freeze([Object.freeze({ width: 32, horizon: 12 })]) });
+
+/** Balanced counter-attack beam choice: among the other candidates off the top with F <= the selected move's F, the
+ * best S13 at least `minScoreGain` above the selected move's S13; null keeps the selected move. */
+export function expectedBalancedChoice(cbRows, selectedIdentity, minScoreGain = RG_CB_RULE.minScoreGain) {
+  const rankKey = (r) => (r.rank === undefined || r.rank < 0 ? 1e9 : r.rank);
+  const selRow = cbRows.find((r) => r.identity === selectedIdentity);
+  if (!selRow || selRow.F === null || selRow.S13 === null || selRow.S13 === undefined) return null;
+  const ok = cbRows.filter((r) => r.identity !== selRow.identity && r.top === false
+    && r.F !== null && r.F <= selRow.F
+    && r.S13 !== null && r.S13 !== undefined && r.S13 >= selRow.S13 + minScoreGain);
+  ok.sort((a, b) => b.S13 - a.S13 || a.F - b.F || b.value - a.value || rankKey(a) - rankKey(b) || (a.identity < b.identity ? -1 : 1));
+  return ok[0]?.identity ?? null;
+}
+
+// H1: the threat RG prepares for is set by
+// the opponent's current public B2B count (after its last lock at or before the request). Below `skipBelow` RG is
+// skipped (the core's move stays, no spike search); otherwise the virtual spike is that many rows instead of 20.
+// Everything else (candidates, guard, ties) is rule RG.
+export const RG_H1_RULE = Object.freeze({ id: "spike-rerank-rg-h1/1", skipBelow: 10 });
+
+/** H1's spike rows for an opponent B2B count: null = skip RG. Throws on anything but a non-negative integer. */
+export function rgH1SpikeRows(opponentB2b) {
+  if (!(Number.isSafeInteger(opponentB2b) && opponentB2b >= 0)) throw new Error(`H1 needs the opponent's B2B count, got ${JSON.stringify(opponentB2b)}`);
+  return opponentB2b < RG_H1_RULE.skipBelow ? null : opponentB2b;
+}
+
 export const isToppedOut = (state) => state.board.cells.slice(20 * state.board.width).split("").some((c) => c !== "_");
 
 /** The state with a `rows`-row packet due at the next lock (as the spike-stress search injects it). */
@@ -80,7 +108,12 @@ export function resolveIdentity(state, request, identity, reachable = null) {
   const appState = state.pieces.holdAvailable === undefined ? { ...state, pieces: { ...state.pieces, holdAvailable: request.selector.pieces.holdAvailable } } : state;
   const options = (reachable ?? listS2AmountOnlyPublicReachablePlacements(request.selector)).filter((c) => pose(c) === want);
   if (!options.length) { if (move.spin !== "none") return null; options.push(requested); }
-  const tr = (c) => applyTransition(appState, { kind: "placement", placement: c }, state.rulesetId);
+  // One transition per option: the choice below and the returned transition read the same result.
+  const transitions = new Map();
+  const tr = (c) => {
+    if (!transitions.has(c)) transitions.set(c, applyTransition(appState, { kind: "placement", placement: c }, state.rulesetId));
+    return transitions.get(c);
+  };
   const chosen = options.find((c) => c.rotationEvidence.lastInputWasRotation && (tr(c).lockResult?.spin ?? "none") !== "none")
     ?? options.find((c) => !c.rotationEvidence.lastInputWasRotation) ?? options[0];
   const transition = tr(chosen);
@@ -92,8 +125,11 @@ export function resolveIdentity(state, request, identity, reachable = null) {
  * Rule RG over a spike search. `ruleRG(state, request, response)` takes the champion's F14 response with
  * `diagnostics.rootChildValues` and returns `{ applicable, reason, choice, rows, resolvedChoice? }` (choice null =
  * keep the selected move). `onSearchRequest` (checks only) sees every search line.
+ * `h1` (default off): rule RG with H1 (RG_H1_RULE). `ruleRG` then takes a fourth argument `{ opponentB2b }` and its
+ * result carries `h1: { opponentB2b, rows }`; a skipped decision is `{ applicable: false, reason: "h1-skip" }`. Off,
+ * the fourth argument must be absent (a bot without H1 never receives the opponent's state).
  */
-export function createRgRule(spike, { onSearchRequest = null, settings = RG_RULE.settings, margin = RG_RULE.margin } = {}) {
+export function createRgRule(spike, { onSearchRequest = null, onCbSearchRequest = null, settings = RG_RULE.settings, margin = RG_RULE.margin, h1 = false, balanced = false, minScoreGain = RG_CB_RULE.minScoreGain } = {}) {
   if (typeof spike?.request !== "function") throw new Error("RG needs a spike search with request()");
   // `settings` / `margin` (checks only): one spike
   // search setting other than RG's width 32, horizon 12, and the rows a candidate's spike height must be below the
@@ -101,24 +137,30 @@ export function createRgRule(spike, { onSearchRequest = null, settings = RG_RULE
   if (!(Array.isArray(settings) && settings.length === 1 && Number.isSafeInteger(settings[0]?.width) && settings[0].width >= 1
     && Number.isSafeInteger(settings[0]?.horizon) && settings[0].horizon >= 1)) throw new Error("RG takes exactly one spike search setting { width, horizon }");
   if (!(Number.isFinite(margin) && margin > 0)) throw new Error("RG margin must be a positive number");
+  if (typeof h1 !== "boolean") throw new Error("RG h1 must be a boolean");
+  if (typeof balanced !== "boolean") throw new Error("RG balanced must be a boolean");
+  if (balanced && h1) throw new Error("RG-CB cannot be combined with H1");
+  if (!(Number.isFinite(minScoreGain) && minScoreGain >= 0)) throw new Error("RG-CB minScoreGain must be a non-negative number");
   let serial = 0;
-  const prepare = (state, placement) => {
-    const view = amountOnlyGarbage(state);
+  // `view`: amountOnlyGarbage(state), built once per decision; applyTransition does not write to its input state.
+  const prepare = (state, view, placement, spikeRows) => {
     const tr = applyTransition(view, { kind: "placement", placement }, state.rulesetId);
     if (tr.legality?.legal !== true || !tr.nextState) return null;
     const top = isToppedOut(tr.nextState);
     const next = tr.nextState; next.time.logicalFrame = state.time.logicalFrame + 60;
-    const line = toSearchRequest(serial++, injectSpike(next, RG_RULE.spike, RG_RULE.publicGarbage), settings);
+    const line = toSearchRequest(serial++, injectSpike(next, spikeRows, RG_RULE.publicGarbage), settings);
     onSearchRequest?.(line);
-    return { line, top, immediate: tr.attackStages?.outgoingBeforeCancel ?? 0 };
+    return { line, top, next, immediate: tr.attackStages?.outgoingBeforeCancel ?? 0 };
   };
   const finish = (p, r) => {
     const A13 = p.immediate + r.attack;
-    return { F: Number.isFinite(r.F) ? r.F : null, A13: Number.isFinite(A13) ? A13 : null, top: p.top };
+    return { F: Number.isFinite(r.F) ? r.F : null, A13: Number.isFinite(A13) ? A13 : null, top: p.top,
+      child: p.next, immediate: p.immediate };
   };
-  const none = () => ({ F: null, A13: null, top: null });
-  async function evaluateMany(state, placements) {
-    const prepared = placements.map((placement) => (placement === null ? null : prepare(state, placement)));
+  const none = () => ({ F: null, A13: null, top: null, child: null, immediate: 0 });
+  async function evaluateMany(state, placements, spikeRows) {
+    const view = placements.some((placement) => placement !== null) ? amountOnlyGarbage(state) : null;
+    const prepared = placements.map((placement) => (placement === null ? null : prepare(state, view, placement, spikeRows)));
     const lines = prepared.filter((p) => p !== null).map((p) => p.line);
     const reply = lines.length ? await spike.request({ id: `batch-${serial++}`, mode: "batch", requests: lines }) : { replies: [] };
     if (!Array.isArray(reply?.replies) || reply.replies.length !== lines.length || reply.replies.some((x, k) => x?.id !== lines[k].id))
@@ -126,31 +168,84 @@ export function createRgRule(spike, { onSearchRequest = null, settings = RG_RULE
     let k = 0;
     return prepared.map((p) => (p === null ? none() : finish(p, reply.replies[k++].results[0])));
   }
+  const noCb = (shadowChoice = null) => (balanced ? { shadowChoice, cbInvoked: false, cbTriggered: false, cbRows: [] } : {});
   const rankOf = (ranking, id) => { const i = ranking.indexOf(id); return i < 0 ? 1e9 : i; };
-  async function ruleRG(state, request, res) {
+  async function ruleRG(state, request, res, threat = undefined) {
+    if (!h1) {
+      if (threat !== undefined) throw new Error("RG without H1 takes no opponent state");
+      return ruleFor(state, request, res, RG_RULE.spike, {});
+    }
+    const opponentB2b = threat?.opponentB2b, rows = rgH1SpikeRows(opponentB2b), tag = { h1: { opponentB2b, rows } };
+    if (rows === null) return { applicable: false, reason: "h1-skip", choice: null, ...tag };
+    return ruleFor(state, request, res, rows, tag);
+  }
+  async function ruleFor(state, request, res, spikeRows, tag) {
     const ranking = res.ranking?.identities ?? [];
     const children = res.diagnostics?.rootChildValues?.children ?? [];
     const sel = children.find((c) => c.identity === res.selectedIdentity);
-    if (!sel) return { applicable: false, reason: "selected-not-in-root-children", choice: null };
+    if (!sel) return { applicable: false, reason: "selected-not-in-root-children", choice: null, ...noCb(), ...tag };
     const order = (a, b) => b.value - a.value || rankOf(ranking, a.identity) - rankOf(ranking, b.identity) || (a.identity < b.identity ? -1 : 1);
     let cands = children.filter((c) => c.value >= sel.value - RG_RULE.delta).sort(order).slice(0, RG_RULE.maxCandidates);
     if (!cands.includes(sel)) cands = [...cands.slice(0, RG_RULE.maxCandidates - 1), sel];
     if (cands.length === 1) {
       return { applicable: true, reason: "single-candidate", choice: null,
-        rows: [{ identity: sel.identity, value: sel.value, rank: ranking.indexOf(sel.identity), F: null, A13: null, top: null, resolved: null }] };
+        rows: [{ identity: sel.identity, value: sel.value, rank: ranking.indexOf(sel.identity), F: null, A13: null, top: null, resolved: null }], ...noCb(), ...tag };
     }
     const reachable = listS2AmountOnlyPublicReachablePlacements(request.selector);
     const resolved = cands.map((c) => resolveIdentity(state, request, c.identity, reachable));
-    const stresses = await evaluateMany(state, resolved.map((r) => r?.placement ?? null));
+    const stresses = await evaluateMany(state, resolved.map((r) => r?.placement ?? null), spikeRows);
     const rows = cands.map((c, k) => ({ identity: c.identity, value: c.value, rank: ranking.indexOf(c.identity),
       F: stresses[k].F, A13: stresses[k].A13, top: stresses[k].top, resolved: resolved[k] !== null }));
-    const selRow = rows.find((r) => r.identity === sel.identity);
-    if (selRow.F === null || selRow.A13 === null) return { applicable: false, reason: "selected-stress-unavailable", choice: null, rows };
+    const selIdx = rows.findIndex((r) => r.identity === sel.identity);
+    const selRow = rows[selIdx];
+    if (selRow.F === null || selRow.A13 === null) return { applicable: false, reason: "selected-stress-unavailable", choice: null, rows, ...noCb(), ...tag };
     const better = rows.filter((r) => r.F !== null && r.A13 !== null && r.top === false && r.F <= selRow.F - margin && r.A13 >= selRow.A13)
       .sort((a, b) => a.F - b.F || b.value - a.value || rankOf(ranking, a.identity) - rankOf(ranking, b.identity) || (a.identity < b.identity ? -1 : 1));
-    const choice = better[0]?.identity ?? null;
+    let choice = better[0]?.identity ?? null;
+    if (!balanced) {
+      const k = cands.findIndex((c) => c.identity === choice);
+      return { applicable: true, reason: null, choice, rows, ...(k < 0 ? {} : { resolvedChoice: resolved[k] }), ...tag };
+    }
+    const shadowChoice = choice;
+    let cbInvoked = false, cbTriggered = false, cbRows = [];
+    if (shadowChoice === null && stresses[selIdx]?.child) {
+      const eligibleIndices = [];
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (!stresses[i]?.child) continue;
+        if (i === selIdx || (r.top === false && r.F !== null && r.F <= selRow.F)) eligibleIndices.push(i);
+      }
+      if (eligibleIndices.length >= 2) {
+        cbInvoked = true;
+        const cbLines = eligibleIndices.map((i) => {
+          const line = toSearchRequest(serial++, stresses[i].child, settings);
+          line.spike = 0;
+          line.objective = "balanced";
+          onCbSearchRequest?.(line);
+          return line;
+        });
+        const reply = await spike.request({ id: `cb-batch-${serial++}`, mode: "batch", requests: cbLines });
+        if (!Array.isArray(reply?.replies) || reply.replies.length !== cbLines.length || reply.replies.some((x, idx) => x?.id !== cbLines[idx].id))
+          throw new Error("spike balanced batch reply does not answer its lines in order");
+        cbRows = eligibleIndices.map((i, idx) => {
+          const row = rows[i];
+          const o = reply.replies[idx].results[0];
+          const complete = o && o.aliveDepth === o.horizon && Number.isFinite(o.balanceScore);
+          const S13 = complete ? 10 * stresses[i].immediate + o.balanceScore : null;
+          return { identity: row.identity, value: row.value, rank: row.rank, F: row.F, top: row.top, S13,
+            att: complete ? stresses[i].immediate + o.attack : null, b2b: complete ? o.finalB2b : null,
+            h: complete ? o.finalHeight : null, holes: complete ? o.finalHoles : null };
+        });
+        const cbChoice = expectedBalancedChoice(cbRows, selRow.identity, minScoreGain);
+        if (cbChoice !== null) {
+          choice = cbChoice;
+          cbTriggered = true;
+        }
+      }
+    }
     const k = cands.findIndex((c) => c.identity === choice);
-    return { applicable: true, reason: null, choice, rows, ...(k < 0 ? {} : { resolvedChoice: resolved[k] }) };
+    return { applicable: true, reason: null, choice, rows, ...(k < 0 ? {} : { resolvedChoice: resolved[k] }),
+      shadowChoice, cbInvoked, cbTriggered, cbRows, ...tag };
   }
   return Object.freeze({ ruleRG });
 }

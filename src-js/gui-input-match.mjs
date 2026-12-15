@@ -1,4 +1,5 @@
 import { createInputExecutionRound, assertInputPlanLock } from './input-execution-round.mjs';
+import { lastSafeFrameBeforeNaturalLock } from './triangle/input-target-planner.mjs';
 import { decisionStateToSyntheticGui } from './s2-amount-only-decision-state.mjs';
 import { INPUT_QUEUE_DEPTH_MAXIMUM, INPUT_QUEUE_DEPTH_MINIMUM, isInputBotType } from './input-bot-contract.mjs';
 import { INPUT_EXECUTION_PROFILE } from './replay/engine-config.mjs';
@@ -9,7 +10,7 @@ import { realtimeCc2ThinkMs } from './bot-match-options.mjs';
 import { calculatePlayerMetrics } from '../cc2-gui/player-metrics.mjs';
 import { buildExecutedInputTtrm } from './replay/bot-match-ttrm-export.mjs';
 import { parseTtrm } from './replay/ttrm-parser.mjs';
-import { buildReplayIR } from './replay/ttrm-simulator.mjs';
+import { replayRoundSummary } from './replay/ttrm-simulator.mjs';
 import { canonicalize } from '../scripts/cs1.mjs';
 import { humanEngineHandling } from '../cc2-gui/human-controls.mjs';
 import { HANDICAP_GARBAGE_ID, handicapColumnHeights, handicapGarbageCells,
@@ -17,11 +18,14 @@ import { HANDICAP_GARBAGE_ID, handicapColumnHeights, handicapGarbageCells,
 import { normalizeTurnMatch } from './gui-turn-match.mjs';
 import { championInputMoves, createChampionInputRequest, predictChampionNextRequest } from './input-champion-decision.mjs';
 import { F14_CORE_BOT_TYPES, PROFILE_B_PROFILE_ID, assertChampionParameters, assertF14CoreResponse, championVisibleState, createChampionProfile, f14CoreBaseProfile } from './champion-parameters.mjs';
-import { createInputRg, normalizeRgWait, rgGuessIncoming, rgInputMoves } from './rg-input.mjs';
+import { createInputRg, normalizeRgWait, rgGuessIncoming, rgH1OpponentInput, rgInputMoves } from './rg-input.mjs';
+import { rgH1SpikeRows } from './rg-spike-rerank.mjs';
 
 const IDS = ['left', 'right'];
 const KEYS = new Set(['moveLeft', 'moveRight', 'softDrop', 'hardDrop', 'rotateCW', 'rotateCCW', 'rotate180', 'hold']);
 const equal = (a, b) => canonicalize(a) === canonicalize(b);
+// The decision's incoming amounts: two integers, compared as `equal` would compare them.
+const sameIncoming = (a, b) => a?.pendingRows === b?.pendingRows && a?.dueThisLockRows === b?.dueThisLockRows;
 export function isChampionInputSpeculationHit(speculation, request) {
   if (!speculation?.start || !request?.start || !equal(speculation.execution, request.execution)) return false;
   const unseen = speculation.queuePrefix;
@@ -59,8 +63,28 @@ export function lowPpsBoostedParameters(parameters, { turnMatch = false } = {}) 
   const { lowPpsBoostEnabled: _setting, ...rest } = parameters;
   const applies = !turnMatch && rest.ppsEnabled === true && rest.pps <= PRODUCT_LOW_PPS_BOOST.maxPps &&
     rest.selectionEnabled === true && rest.selectionLimit < PRODUCT_LOW_PPS_BOOST.selections &&
-    rest.multithreadEnabled !== true && rest.freshIncomingEnabled !== true && rest.rgEnabled !== true;
+    rest.multithreadEnabled !== true && rest.freshIncomingEnabled !== true && rest.rgEnabled !== true && rest.rgCbEnabled !== true;
   return Object.freeze(applies ? { ...rest, selectionLimit: PRODUCT_LOW_PPS_BOOST.selections } : rest);
+}
+// The product setting PPS BAND AUTO (`ppsBandAutoEnabled`, src-js/bot-parameters.mjs): the PPS LIMIT a round starts with picks the measured form,
+// FRESH INCOMING at 1 or below and LOW PPS BOOST above 1 up to 3. A side that already has one of those settings,
+// MULTITHREAD, RG or RG-CB on, a turn match, PPS OFF or a faster limit keeps its parameters.
+export const PRODUCT_PPS_BAND_AUTO = Object.freeze({ freshMaxPps: 1, boostMaxPps: PRODUCT_LOW_PPS_BOOST.maxPps });
+/** The parameters a side plays with under PPS BAND AUTO and the form it took ('fresh', 'boost' or 'none'): exactly the
+ * parameters of the same side with that product setting turned on instead. */
+export function ppsBandAutoParameters(type, parameters, { turnMatch = false } = {}) {
+  if (parameters?.ppsBandAutoEnabled !== true) return { parameters, band: null };
+  const { ppsBandAutoEnabled: _setting, ...rest } = parameters;
+  const free = !turnMatch && rest.ppsEnabled === true && rest.multithreadEnabled !== true && rest.freshIncomingEnabled !== true &&
+    rest.lowPpsBoostEnabled !== true && rest.rgEnabled !== true && rest.rgCbEnabled !== true;
+  if (free && rest.pps <= PRODUCT_PPS_BAND_AUTO.freshMaxPps) {
+    return { parameters: normalizeBotParameters(type, { ...rest, freshIncomingEnabled: true }), band: 'fresh' };
+  }
+  if (free && rest.pps <= PRODUCT_PPS_BAND_AUTO.boostMaxPps && rest.selectionEnabled === true &&
+      rest.selectionLimit < PRODUCT_LOW_PPS_BOOST.selections) {
+    return { parameters: lowPpsBoostedParameters(normalizeBotParameters(type, { ...rest, lowPpsBoostEnabled: true }), { turnMatch }), band: 'boost' };
+  }
+  return { parameters: normalizeBotParameters(type, rest), band: 'none' };
 }
 // The spike pools a round started for RG (EXPERIMENTAL); closing rejects their waiting requests.
 async function closeRgPools(session) {
@@ -86,6 +110,23 @@ const nativeInputStateWithoutIncoming = state => {
 // so a finished decision or plan stays executable when only they change. The
 // next piece decides on the new amounts.
 const withoutIncoming = state => ({ ...state, decision: { ...state.decision, incoming: null } });
+// The current champion's decision without FRESH INCOMING is made once, when
+// the piece is planned, but the piece is scheduled to lock at its pace
+// deadline. Rows already received that serve their garbage delay by that
+// deadline fall at it, so the decision counts them as due (row counts only,
+// as before); the public state, the plan's boundary, the former champions and
+// every other bot are unchanged. FRESH INCOMING (current champion only)
+// decides again just before the input starts on the amounts of that frame.
+function lockTimeDecision(session, id, initial, dueFrame) {
+  if (session.fresh[id] || session.types[id] !== 'cc2-s2-champion' || !session.lockDue[id]) return initial.decision;
+  const lockFrame = Math.min(dueFrame, initial.movement.frame + 120);
+  if (!(lockFrame > session.round.frame)) return initial.decision;
+  const incoming = session.round.publicIncoming(id, lockFrame);
+  if (sameIncoming(incoming, initial.decision.incoming)) return initial.decision;
+  const stats = session.diagnostics[id];
+  stats.lockTimeDueDecisions = (stats.lockTimeDueDecisions ?? 0) + 1;
+  return { ...initial.decision, incoming };
+}
 const RERANK_FALLBACK_REASONS = new Set(['rerank-mismatch', 'rerank-unavailable', 'f14-rerank-unsupported']);
 function isRerankFallback(value) {
   if (RERANK_FALLBACK_REASONS.has(value?.reason)) return true;
@@ -166,7 +207,12 @@ function lockCount(session, id) {
 // response, source }` with source "fresh", "rerank" or "speculation". It must not change its arguments.
 // `championRgSpikeFactory(id)` (async, returns a spike client with close()) serves the experimental GUI
 // setting RG (EXPERIMENTAL) (`rgEnabled`, src-js/bot-parameters.mjs): a side with it ON gets a pool started at
-// the round's start and closed when the round is replaced or closed. A host without one refuses the setting.
+// the round's start and closed when the round is replaced or closed. A host without one refuses the setting. A pool
+// that can lease (src-js/spike-wasm-client.mjs createSpikeWorkerPool) outlives its round: the round holds a lease, and
+// closing the round closes only the lease, so the next round with the setting ON on the same side (an FT game, a
+// restart) takes the same workers back instead of starting new ones. A pool is kept only once every line its lease had
+// sent has answered; an idle pool is closed after `rgPoolIdleMs` (and by `dispose()`), a failed one at once. The spike
+// search keeps nothing between lines, so a reused pool answers as a new one.
 // `championRgWait` (default "block"): "block" waits for RG on every decision as
 // before; "ready" or a number of ms (or a function of the side id returning one) uses RG only when its result is
 // already computed or arrives within that wait, else plays the core's move (src-js/rg-input.mjs createInputRg).
@@ -177,9 +223,14 @@ function lockCount(session, id) {
 // `championRgRule(id)` (default off; checks only)
 // gives a side's RG another spike search setting and margin: `{ settings: [{ width, horizon }], margin }`, null keeps
 // rule RG as it is. It needs RG on that side and does not apply to a learned rule.
+// `championRgH1(id)` (default off; checks only) turns H1 on for a side's RG (src-js/rg-input.mjs `h1`): the
+// side's RG then reads the opponent's public B2B count, taken from the round when the decision's request is made
+// (after the opponent's last lock at or before that frame) and when a speculative RG starts. Nothing else of the
+// opponent is read, and a side without it is unchanged. It needs RG on that side and does not apply to a learned rule.
 export function createGuiInputMatchHandlers({ runtime, now = () => performance.now(), championQueuePrefixSpeculation = true,
   championEarlySpeculation = true, championPublicBagState = true, championRgSpike = null, championRgAudit = null, championRgWait = 'block',
-  championRgSpikeFactory = null, championLearnedRuleFactory = null, championRgRule = null, championDecisionAudit = null, championProfileOverrides = null, freshIncoming = null, freshIncomingSides = null, rightSeedXor = null }) {
+  championRgSpikeFactory = null, championLearnedRuleFactory = null, championRgRule = null, championRgH1 = null, championDecisionAudit = null, championProfileOverrides = null, freshIncoming = null, freshIncomingSides = null, rightSeedXor = null,
+  lockTimeDueSides = null, rgPoolIdleMs = 60_000 }) {
   // Diagnostic opt-in (runner only):
   // an F14-core plan whose incoming rows changed is dropped and decided again while at least `leadFrames`
   // remain before its start, at most `maxPerPiece` times a piece. Adoption itself still ignores incoming,
@@ -189,6 +240,10 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   // Diagnostic opt-in (runner only): limits freshIncoming to the listed sides; null applies it to both.
   if (freshIncomingSides !== null && !(freshIncoming !== null && Array.isArray(freshIncomingSides) && freshIncomingSides.length >= 1 &&
     new Set(freshIncomingSides).size === freshIncomingSides.length && freshIncomingSides.every(id => id === 'left' || id === 'right'))) throw new Error('invalid freshIncomingSides');
+  // Diagnostic opt-in (runner only): limits the lock-time due count (`lockTimeDecision`) to the listed sides, so a
+  // side outside the list decides on the amounts of the current frame as before 2026-12-15; null is the product (both).
+  if (lockTimeDueSides !== null && !(Array.isArray(lockTimeDueSides) && new Set(lockTimeDueSides).size === lockTimeDueSides.length &&
+    lockTimeDueSides.every(id => id === 'left' || id === 'right'))) throw new Error('invalid lockTimeDueSides');
   // Diagnostic opt-in (runner only): the right side plays seed xor this value (distinct pieces); null keeps one seed for both.
   if (rightSeedXor !== null && !(Number.isSafeInteger(rightSeedXor) && rightSeedXor > 0 && rightSeedXor <= 0xffffffff)) throw new Error('invalid rightSeedXor');
   // The fresh-incoming option of one side: the runner opt-in above, else the product setting FRESH INCOMING
@@ -203,6 +258,11 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     ? championEarlySpeculation(id) === true : championEarlySpeculation !== false;
   const rgSpike = (id) => (typeof championRgSpike === 'function' ? championRgSpike(id) ?? null : null);
   const rgRule = (id) => (typeof championRgRule === 'function' ? championRgRule(id) ?? null : null);
+  const rgH1 = (id) => typeof championRgH1 === 'function' && championRgH1(id) === true;
+  // H1's input for a side (undefined without H1): the opponent's public B2B count now.
+  const opponentThreat = (session, id) => (session.rg[id]?.h1 !== true ? undefined
+    // The opponent's public B2B count is all the projection reads, so only that is built.
+    : rgH1OpponentInput({ decision: { chain: { b2b: session.round.publicB2b(IDS.find(other => other !== id)) } } }));
   // `championProfileOverrides(id)` (checks only): extra weightOverrides keys of that side's F14-core profile, in the
   // profile's sorted key order. The speculation and the re-rank take the same profile object.
   const withProfileOverrides = (id, profile) => {
@@ -216,7 +276,49 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   let current = null;
   let generation = 0;
   const ok = body => ({ status: 200, body });
+  // RG (EXPERIMENTAL) pools kept between rounds (see `championRgSpikeFactory` above): one per side, from that side's
+  // factory call. After dispose() no pool is kept: one whose lease drains later is closed.
+  const idleRgPools = { left: null, right: null };
+  let rgPoolsDisposed = false;
+  function parkRgPool(id, pool) {
+    if (rgPoolsDisposed || pool.isBroken()) { void pool.close(); return; }
+    const idle = { pool, timer: null };
+    idle.timer = setTimeout(() => {
+      if (idleRgPools[id] === idle) { idleRgPools[id] = null; void pool.close(); }
+    }, rgPoolIdleMs);
+    idle.timer.unref?.();
+    if (idleRgPools[id] !== null) { clearTimeout(idleRgPools[id].timer); void idleRgPools[id].pool.close(); }
+    idleRgPools[id] = idle;
+  }
+  // A side's spike client for one round: a lease on that side's kept pool or a new one, or the factory's client as it is.
+  async function roundRgPool(id) {
+    let pool = null;
+    const idle = idleRgPools[id];
+    idleRgPools[id] = null;
+    if (idle !== null) {
+      clearTimeout(idle.timer);
+      if (idle.pool.isBroken()) void idle.pool.close(); else pool = idle.pool;
+    }
+    pool ??= await championRgSpikeFactory(id);
+    if (typeof pool?.lease !== 'function' || typeof pool.isBroken !== 'function') return pool;
+    const lease = pool.lease();
+    let released = false;
+    return Object.freeze({ workers: lease.workers, request: lease.request,
+      // The round does not wait for the drain: the pool is kept when its sent lines have answered, or closed.
+      async close() {
+        if (released) return;
+        released = true;
+        void lease.close().then(() => parkRgPool(id, pool));
+      } });
+  }
   return {
+    /** Closes the RG pools kept between rounds, and from then on keeps none (a page that goes away, a check that ends). */
+    async dispose() {
+      rgPoolsDisposed = true;
+      const idle = IDS.map(id => idleRgPools[id]).filter(entry => entry !== null);
+      for (const id of IDS) idleRgPools[id] = null;
+      await Promise.allSettled(idle.map(entry => { clearTimeout(entry.timer); return entry.pool.close(); }));
+    },
     async handle({ method, path, body = {} }) {
       try {
         const queryAt = path.indexOf('?');
@@ -238,6 +340,15 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           // A turn match has no pace for a minimum-pace budget to measure, so
           // the pair is refused rather than silently resolved one way.
           if (turnMatch.enabled && stallPenalty.enabled) throw new Error('a turn match has no pace for STALL PENALTY');
+          // PPS BAND AUTO first: a side it turns to FRESH INCOMING keeps that key, one it turns to LOW PPS BOOST
+          // already plays the raised budget (no LOW PPS BOOST key left for the loop below).
+          const ppsBand = {};
+          for (const id of IDS) {
+            if (parameters[id].ppsBandAutoEnabled !== true) continue;
+            const played = ppsBandAutoParameters(types[id], parameters[id], { turnMatch: turnMatch.enabled });
+            ppsBand[id] = played.band;
+            parameters[id] = played.parameters;
+          }
           // LOW PPS BOOST: from here on a side's parameters are the ones it plays with.
           const lowPpsBoost = {};
           for (const id of IDS) {
@@ -286,18 +397,19 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 catch (error) { throw new Error(`the learned rule could not start: ${error instanceof Error ? error.message : String(error)}`); }
                 if (client != null) {
                   rgPools.push(client);
-                  if (hook !== null || parameters[id].rgEnabled === true) throw new Error('a learned rule cannot be combined with RG on the same side');
+                  if (hook !== null || parameters[id].rgEnabled === true || parameters[id].rgCbEnabled === true) throw new Error('a learned rule cannot be combined with RG on the same side');
                   spikes[id] = client;
                   continue;
                 }
               }
               if (hook !== null) { spikes[id] = hook; continue; }
-              if (parameters[id].rgEnabled !== true) continue;
+              if (parameters[id].rgEnabled !== true && parameters[id].rgCbEnabled !== true) continue;
+              const rgLabel = parameters[id].rgCbEnabled === true ? 'RG-CB (EXPERIMENTAL)' : 'RG (EXPERIMENTAL)';
               if (!F14_CORE_TYPES.has(types[id]) || f14CoreBaseProfile(types[id]).profileId === PROFILE_B_PROFILE_ID) throw new Error(`RG needs a gated F14-core bot, not ${types[id]}`);
-              if (typeof championRgSpikeFactory !== 'function') throw new Error('RG (EXPERIMENTAL) is unavailable on this host');
+              if (typeof championRgSpikeFactory !== 'function') throw new Error(`${rgLabel} is unavailable on this host`);
               let pool;
-              try { pool = await championRgSpikeFactory(id); }
-              catch (error) { throw new Error(`RG (EXPERIMENTAL) could not start: ${error instanceof Error ? error.message : String(error)}`); }
+              try { pool = await roundRgPool(id); }
+              catch (error) { throw new Error(`${rgLabel} could not start: ${error instanceof Error ? error.message : String(error)}`); }
               rgPools.push(pool);
               spikes[id] = pool;
             }
@@ -306,12 +418,13 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             const spike = spikes[id];
             if (spike === null) {
               if (rgRule(id) !== null) throw new Error('championRgRule needs RG on that side');
+              if (rgH1(id)) throw new Error('championRgH1 needs RG on that side');
               return [id, null];
             }
             if (!F14_CORE_TYPES.has(types[id]) || f14CoreBaseProfile(types[id]).profileId === PROFILE_B_PROFILE_ID) throw new Error(`RG needs a gated F14-core bot, not ${types[id]}`);
             return [id, createInputRg(spike, { onApply: championRgAudit ? (record) => championRgAudit(id, { kind: 'apply', ...record }) : null,
               onPrepare: championRgAudit ? (record) => championRgAudit(id, { kind: 'prepare', ...record }) : null, onFailure: rgFailed,
-              wait: rgWait(id), rule: rgRule(id) })];
+              wait: rgWait(id), rule: rgRule(id), ...(rgH1(id) ? { h1: true } : {}), ...(parameters[id].rgCbEnabled === true ? { balanced: true } : {}) })];
           }));
           const fresh = Object.fromEntries(IDS.map(id => [id, freshFor(parameters, id)]));
           current = { sessionId, keys: IDS.map(id => `${sessionId}/${id}`), types, parameters, turnMatch,
@@ -322,7 +435,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
               stallPenaltyForgivenessId: stallPenalty.enabled && stallPenalty.penalty === 'penalty-line' ? 'left' : null,
               initialGarbageById: handicapTerrain === null ? {} : { [humanSide]: handicapGarbageCells(handicapTerrain) },
               handlingById: types.left === 'human' ? { left: humanEngineHandling(body.humanControls) } : {} }), closed: false, failure: null,
-            rg, rgPools, fresh, jobs: {}, ready: {}, plans: {}, proposals: {}, speculations: {}, f14Requests: 0, pathWaits: {}, lastLock: {}, misses: {}, leadFrames: {}, paceDeadline: {}, saved: null, maxTurns: body.maxTurns ?? null,
+            rg, rgPools, fresh, lockDue: Object.fromEntries(IDS.map(id => [id, lockTimeDueSides === null || lockTimeDueSides.includes(id)])), h1Rows: {}, jobs: {}, ready: {}, plans: {}, proposals: {}, speculations: {}, f14Requests: 0, pathWaits: {}, naturalLockChecks: {}, lastLock: {}, lockCounts: {}, misses: {}, leadFrames: {}, paceDeadline: {}, saved: null, maxTurns: body.maxTurns ?? null,
             selections: {}, cachedPlans: {}, incomingObserved: {}, incomingWait: {}, freshRedecisions: {}, stallPenalty: { ...stallPenalty, rows: 0,
               forcedLockPending: false, dueFrame: stallPenalty.enabled ? 60 / stallPenalty.pps : null },
             diagnostics: Object.fromEntries(IDS.map(id => [id,
@@ -334,9 +447,12 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 ...(fresh[id] ? { incomingStaleDueAdoptions: 0, incomingRedecisions: 0 } : {}),
                 // LOW PPS BOOST (present only while ON): the selections it raised this side to, 0 when it does not apply.
                 ...(id in lowPpsBoost ? { lowPpsBoostSelections: lowPpsBoost[id] } : {}),
+                // PPS BAND AUTO (present only while ON): the form it took, 'fresh', 'boost' or 'none'.
+                ...(id in ppsBand ? { ppsBandAuto: ppsBand[id] } : {}),
                 resolutionOutcomes: { preferred: 0, fallback: 0, notFound: 0, stale: 0 },
                 fallbackReasons: {}, pacedLocks: 0, deadlineExceededLocks: 0, paceAlignAttempts: 0, paceAlignedStarts: 0,
                 ...(rg[id] ? { rg: { decisions: 0, applicable: 0, changed: 0, cached: 0, unplaced: 0, ms: 0, cachedMs: 0, reasons: {},
+                  ...(rg[id].balanced ? { mode: 'rg-cb', cbInvoked: 0, cbChanged: 0 } : {}),
                   ...(rg[id].wait === 'block' ? {} : { wait: rg[id].wait, ready: 0, notReady: 0, seen: {} }) } } : {}) }])),
             handicap: handicapTerrain === null
               ? { id: HANDICAP_GARBAGE_ID, enabled: false }
@@ -397,10 +513,22 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             const inputs = {};
             for (const id of IDS) {
               if (session.types[id] === 'human') continue;
-              const incoming = session.round.publicState(id).decision.incoming;
-              if (session.incomingObserved[id] && !equal(incoming, session.incomingObserved[id])) {
+              const incoming = session.round.publicIncoming(id);
+              const incomingChanged = session.incomingObserved[id] && !sameIncoming(incoming, session.incomingObserved[id]);
+              if (incomingChanged) {
                 session.diagnostics[id].incomingChanges++;
                 session.incomingWait[id] ??= frame;
+              }
+              // H1: the threat the next piece's speculative RG was prepared under follows the opponent's B2B.
+              let threatChanged = false;
+              if (session.rg[id]?.h1 === true) {
+                const rows = rgH1SpikeRows(opponentThreat(session, id).opponentB2b);
+                // Once the piece's decision is requested its speculative RG keeps the request's count (`h1Threat`), so a
+                // later opponent lock never reaches that decision, not even by evicting a queued computation.
+                threatChanged = id in session.h1Rows && session.h1Rows[id] !== rows && !session.speculations[id]?.h1Threat;
+                session.h1Rows[id] = rows;
+              }
+              if (incomingChanged || threatChanged) {
                 // The next piece's speculative RG guessed its incoming rows from this piece's: guess again.
                 const speculation = session.speculations[id];
                 if (session.rg[id] && speculation?.resolved && speculation.rgBasis?.currentRequest) {
@@ -449,6 +577,10 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             try {
               session.round.tick(inputs);
               for (const id of IDS) {
+                // Only a new settled lock can change the last one: read (and copy) it only then.
+                const locks = session.round.lockCount(id);
+                if (locks === session.lockCounts[id]) continue;
+                session.lockCounts[id] = locks;
                 const lock = session.round.refereeLastLock(id);
                 if (!lock || lock.pieceIndex === session.lastLock[id]) continue;
                 session.lastLock[id] = lock.pieceIndex;
@@ -467,7 +599,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                   // releases the next one, so no PPS deadline is claimed.
                   const interval = session.turnMatch.enabled || parameters.ppsEnabled === false ? 0 : 60 / parameters.pps;
                   const due = session.paceDeadline[id] ?? interval;
-                  session.paceDeadline[id] = (lock.frame > paceFrame(due) ? lock.frame : due) + interval;
+                  session.paceDeadline[id] = (lock.frame !== paceFrame(due) ? lock.frame : due) + interval;
                   const stats = session.diagnostics[id];
                   if (parameters.ppsEnabled !== false && !session.turnMatch.enabled) {
                     stats.pacedLocks++;
@@ -489,6 +621,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 delete session.proposals[id];
                 delete session.cachedPlans[id];
                 delete session.incomingWait[id];
+                delete session.naturalLockChecks[id];
               }
               if (session.maxTurns !== null && Object.values(session.lastLock).some(index => index + 1 >= session.maxTurns) && session.round.status === 'active') {
                 throw new Error('MAX TURNS reached before top-out; unfinished rounds cannot be exported as .ttrm');
@@ -525,10 +658,13 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
               replayDisabled });
           }
           if (!session.saved) {
+            // A receipt: the verified `.ttrm` and its ReplayIR header. The writer has replayed the file through the
+            // pinned Engine under the input profile and matched its locks, garbage, statistics and terminal state.
+            // The general ReplayIR import (another queue configuration, aggregate check only) is not repeated here:
+            // the browser keeps only `executedTtrm`, and the REPLAY tab imports that text when it opens it.
             const output = buildExecutedInputTtrm(session.round);
-            const ir = buildReplayIR(parseTtrm(output.text));
-            if (ir.rounds.some(round => round.status !== 'ok')) throw new Error('saved input replay failed import');
-            session.saved = { round: { ...ir.rounds[0], executedTtrm: output }, output };
+            session.saved = { round: { ...replayRoundSummary(parseTtrm(output.text).replay.rounds[0], 0),
+              players: [], status: 'ok', executedTtrm: output }, output };
           }
           return ok(path.endsWith('/round') ? session.saved.round : session.saved.output);
         }
@@ -566,7 +702,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   function dropStaleIncomingPlan(session, id, incoming, frame) {
     const ready = session.ready[id];
     if (!ready || ready.status !== 'planned' || !F14_CORE_TYPES.has(session.types[id]) ||
-        equal(incoming, ready.boundary.decision.incoming) || ready.startFrame - frame < session.fresh[id].leadFrames) return;
+        sameIncoming(incoming, ready.boundary.decision.incoming) || ready.startFrame - frame < session.fresh[id].leadFrames) return;
     const piece = session.round.publicState(id).decision.lockTime.piecesPlaced;
     const count = session.freshRedecisions[id]?.piece === piece ? session.freshRedecisions[id].count : 0;
     if (count >= session.fresh[id].maxPerPiece) return;
@@ -653,7 +789,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     const response = speculation.resolved;
     speculation.rgBasis = { ...speculation.rgBasis, currentRequest };
     session.rg[id].prepare(rgGuessIncoming(speculation.request, currentRequest, speculation.rgBasis.placement),
-      response, response.diagnostics?.rootChildValues ?? null);
+      response, response.diagnostics?.rootChildValues ?? null, ...(session.rg[id].h1 ? [speculation.h1Threat ?? opponentThreat(session, id)] : []));
   }
   function speculate(session, id, sessionKey, type, proposed) {
     const { request, queuePrefix } = proposed.next;
@@ -700,15 +836,35 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     const type = session.types[id];
     const parameters = session.parameters[id];
     const interval = session.turnMatch.enabled || parameters.ppsEnabled === false ? 0 : 60 / parameters.pps;
-    const dueFrame = session.turnMatch.enabled
+    let dueFrame = session.turnMatch.enabled
       ? session.round.frame
       : paceFrame(session.paceDeadline[id] ?? interval);
     // Forecast is bounded to 120 frames. Slow PPS limits wait without spending
-    // worker time repeatedly forecasting the same distant deadline.
-    if (dueFrame > session.round.frame + 120) return;
+    // worker time repeatedly forecasting the same distant deadline — unless
+    // natural gravity will lock the piece within the forecast window, in which
+    // case schedule now so the bot places it before gravity locks it idle.
+    if (dueFrame > session.round.frame + 120) {
+      if (!session.round.naturalGravity) return;
+      const horizon = session.round.frame + 120;
+      const pieceId = pieceIdentity(initial);
+      const cachedCheck = session.naturalLockChecks[id];
+      if (cachedCheck && equal(cachedCheck.identity, pieceId) && cachedCheck.safeFrame === null &&
+          session.round.frame < cachedCheck.checkedUntil - 60) return;
+      const safeFrame = lastSafeFrameBeforeNaturalLock(initial.decision, initial.movement, horizon,
+        { timeProgression: session.round.timeProgression, naturalGravity: true });
+      session.naturalLockChecks[id] = { identity: structuredClone(pieceId), checkedUntil: horizon, safeFrame };
+      if (safeFrame === null) return;
+      dueFrame = safeFrame;
+    }
     const sessionKey = session.keys[IDS.indexOf(id)];
-    const state = nativeInputState(initial.decision, parameters, type);
+    const decision = lockTimeDecision(session, id, initial, dueFrame);
+    const state = nativeInputState(decision, parameters, type);
     const identity = pieceIdentity(initial);
+    // H1: the opponent's B2B at this request (read now, at the frame of `initial`, before any await).
+    const threat = opponentThreat(session, id);
+    // The speculation that may serve this request keeps this count from now on (see the step loop).
+    const servedBy = session.speculations[id];
+    if (threat !== undefined && servedBy?.request?.selector?.time?.piecesPlaced === initial.decision.lockTime.piecesPlaced) servedBy.h1Threat = threat;
     const work = (async () => {
       // Reuse only the current piece's proposals for exactly the same native
       // input. Incoming row counts remain in the key; when only they change,
@@ -732,7 +888,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             : session.turnMatch.enabled || parameters.ppsEnabled === false ? parameters.thinkMs
               : realtimeCc2ThinkMs({ thinkMs: parameters.thinkMs, stepFrames: interval }) }, type));
           const payload = { sessionKey, type, engine: { botType: type, engineId: type },
-            request: withRgDiagnostics(session, id, createChampionInputRequest(championVisibleState(initial.decision, parameters.queueDepth),
+            request: withRgDiagnostics(session, id, createChampionInputRequest(championVisibleState(decision, parameters.queueDepth),
               { requestId: `f14-input-${++session.f14Requests}`, profile, queueDepth: parameters.queueDepth,
                 ...(publicBagState(id) ? { bagState: 'public-below-14', publicQueue: [initial.decision.pieces.current,
                   ...initial.decision.pieces.known].filter(piece => piece != null) } : {}) })),
@@ -778,13 +934,15 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             rootChildValues = !usedRerank ? decided.diagnostics?.rootChildValues ?? null
               : speculationHit ? (await speculated.response)?.diagnostics?.rootChildValues ?? null : previousRoot;
             const rgStarted = now();
-            rgResult = await session.rg[id].apply(payload.request, decided, rootChildValues);
+            rgResult = await session.rg[id].apply(payload.request, decided, rootChildValues, ...(threat === undefined ? [] : [threat]));
             const d = session.diagnostics[id].rg;
             const rgMs = Math.max(0, now() - rgStarted);
             d.decisions++; d.ms += rgMs;
             if (rgResult.cached) { d.cached++; d.cachedMs += rgMs; }
             if (rgResult.seen) { d.blockSeen ??= {}; d.blockSeen[rgResult.seen] = (d.blockSeen[rgResult.seen] ?? 0) + 1; }
             if (rgResult.applicable) d.applicable++;
+            if (rgResult.cbInvoked) d.cbInvoked++;
+            if (rgResult.cbTriggered) d.cbChanged++;
             if (rgResult.reason) d.reasons[rgResult.reason] = (d.reasons[rgResult.reason] ?? 0) + 1;
             if (rgResult.wait) { d[rgResult.ready ? 'ready' : 'notReady']++; d.seen[rgResult.wait.seen] = (d.seen[rgResult.wait.seen] ?? 0) + 1; }
             if (rgResult.choice !== null) rgNext = { ...decided, selectedPlacement: rgResult.resolvedChoice.placement };
@@ -808,7 +966,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
               // placement when RG moved another child first); the planner
               // reuses it instead of repeating the public reach search.
               preferredWitness: structuredClone(rgNext.selectedPlacement ?? null),
-              next: speculationRequest(session, id, initial.decision, payload, rgNext, parameters) };
+              next: speculationRequest(session, id, decision, payload, rgNext, parameters) };
         } else try { response = await runtime.propose({ sessionKey, engine: type, state,
           selectionLimit: parameters.selectionEnabled ? parameters.selectionLimit : null,
           thinkMs: !parameters.thinkTimeEnabled ? null : session.turnMatch.enabled || parameters.ppsEnabled === false ? parameters.thinkMs :
@@ -849,8 +1007,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
       // adopted plan does not pass it on to the next piece.
       const leadFrames = (session.leadFrames[id] ?? 2) + ((session.misses[id] ?? 0) > 0 ? 1 : 0);
       // Clamp after adding retry headroom, against the forecast's own boundary.
-      const startFrame = Math.min(latest.movement.frame + 120,
-        Math.max(session.round.frame + leadFrames, dueFrame));
+      const minStartFrame = Math.min(latest.movement.frame + 120, session.round.frame + leadFrames);
+      const startFrame = Math.min(latest.movement.frame + 120, Math.max(minStartFrame, dueFrame));
       // The next piece's search starts with this piece's plan: the planner
       // resolves on a worker of its own (local and Pages), so neither waits.
       // Only when the planner then adopts a lower-ranked move (rare) is this
@@ -859,7 +1017,9 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
       if (proposed.next && earlySpeculation(id)) speculate(session, id, sessionKey, type, proposed);
       const resolveStarted = now();
       const cached = session.cachedPlans[id];
+      const clampedAllowed = session.round.naturalGravity && minStartFrame < startFrame;
       const resolved = await runtime.resolveInput({ request, movement: latest.movement, startFrame,
+        ...(clampedAllowed ? { minStartFrame } : {}),
         reuse: cached && equal(cached.identity, identity) ? cached.reuse : null,
         preferredWitness: proposed.preferredWitness ?? null,
         timeProgression: session.round.timeProgression, naturalGravity: session.round.naturalGravity });
@@ -903,16 +1063,20 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
         }
         return;
       }
-      if (resolved.status === 'stale' || session.round.frame > startFrame) {
-        if (session.round.frame > startFrame) session.diagnostics[id].lateResponses++;
+      const plannedStart = resolved.boundary?.movement?.frame ?? startFrame;
+      const validStart = clampedAllowed
+        ? Number.isSafeInteger(plannedStart) && plannedStart >= minStartFrame && plannedStart <= startFrame
+        : plannedStart === startFrame;
+      if (resolved.status === 'stale' || (validStart && session.round.frame > plannedStart)) {
+        if (validStart && session.round.frame > plannedStart) session.diagnostics[id].lateResponses++;
         session.misses[id] = (session.misses[id] ?? 0) + 1;
         return;
       }
-      if (!['planned', 'not-found'].includes(resolved.status) || !resolved.boundary ||
-          (resolved.status === 'planned' && resolved.plan?.startedAtFrame !== startFrame)) {
+      if (!['planned', 'not-found'].includes(resolved.status) || !resolved.boundary || !validStart ||
+          (resolved.status === 'planned' && resolved.plan?.startedAtFrame !== plannedStart)) {
         throw new Error('invalid input resolution boundary');
       }
-      const pending = { ...resolved, startFrame };
+      const pending = { ...resolved, startFrame: plannedStart };
       session.ready[id] = pending;
       // PPS LIMIT bounds the lock, not the first input. A plan that needs
       // frames between its first input and its lock (a soft drop) starts that
@@ -926,7 +1090,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
       const span = resolved.status === 'planned' ? resolved.plan.lockedAtFrame - resolved.plan.startedAtFrame : 0;
       const earlier = Math.max(dueFrame - span,
         session.round.frame + (session.leadFrames[id] ?? 2) + ((session.misses[id] ?? 0) > 0 ? 1 : 0));
-      if (interval > 0 && !session.turnMatch.enabled && span > 0 && earlier < startFrame) {
+      if (interval > 0 && !session.turnMatch.enabled && plannedStart === startFrame && span > 0 && earlier < startFrame) {
         diagnostics.paceAlignAttempts++;
         const alignStarted = now();
         runtime.resolveInput({ request, movement: latest.movement, startFrame: earlier,

@@ -65,6 +65,18 @@ export const RG_PARAMETER = Object.freeze({
   omitDefault: true,
   description: "実験的な機能です。既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。毎手、評価の近い候補手の中から、仮に大きなせり上がりを受けたときの探索で高さが低く見積もられる手に選び直します（spike re-rank RG）。その探索で見積もった火力が下がる手には切り替えません。強くなることは確かめていません。判断の待ち時間が増えるため、PPS が速いと期待した効果が得られないことがあります。PPS の制限はありません。",
 });
+// RG-CB (EXPERIMENTAL): RG followed by the 12-lock Balanced counter-attack beam (spike 0, objective "balanced")
+// when RG does not intervene and at least one non-topping-out alternative has F <= sel.F. Off by default and left
+// out while off. Mutually exclusive with RG (EXPERIMENTAL) on the same side.
+export const RG_CB_PARAMETER = Object.freeze({
+  key: "rgCbEnabled",
+  label: "RG-CB (EXPERIMENTAL)",
+  group: "experimental",
+  type: "boolean",
+  defaultValue: false,
+  omitDefault: true,
+  description: "実験的な機能です。既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。RG が手を変えなかった局面で、20段せり上がり耐性が落ちない候補（F <= 基準手）を対象に、実戦の予告量（spike 0）で B2B と地形を保ちながら反撃火力を伸ばす 12 手ビーム探索（RG-CB）を行い、スコア差 +30 以上なら切り替えます。開発用の自己対戦では、1 PPS で RG なしの既定より強い結果でした。1 PPS より速いときと、RG (EXPERIMENTAL) との強さの比較はしていません。RG (EXPERIMENTAL) と同時には ON にできません。待ち時間が増えるため PPS が速いと遅延することがあります。",
+});
 // FRESH INCOMING (2026-11-12): in TTRM INPUT, a plan made before the incoming rows changed is decided again while
 // at least 8 frames remain before its start (src-js/gui-input-match.mjs PRODUCT_FRESH_INCOMING). Off by default and
 // left out of the parameters while off, as MULTITHREAD. Measured at 1 and 3 PPS: a gain at 1 PPS, no clear difference at 3; no strength comparison above 3 PPS.
@@ -87,9 +99,22 @@ export const LOW_PPS_BOOST_PARAMETER = Object.freeze({
   type: "boolean",
   defaultValue: false,
   omitDefault: true,
-  description: "既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。PPS が ON で PPS LIMIT が 3 以下のとき、SELECTION LIMIT が 4,096 より小さければ 4,096 に上げます（THINK TIME が ON なら、その時間で先に止まることがあります）。PPS LIMIT の設定は変わりませんが、探索が間に合わないと置くのが遅れることがあります。PPS LIMIT が 3 より大きいとき、PPS が OFF のとき、SELECTION が OFF のとき、MULTITHREAD・FRESH INCOMING・RG のどれかが ON のときは何もしません。1 PPS と 3 PPS の、時間を仮想的に進める自己対戦で確かめた設定です。",
+  description: "既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。PPS が ON で PPS LIMIT が 3 以下のとき、SELECTION LIMIT が 4,096 より小さければ 4,096 に上げます（THINK TIME が ON なら、その時間で先に止まることがあります）。PPS LIMIT の設定は変わりませんが、探索が間に合わないと置くのが遅れることがあります。PPS LIMIT が 3 より大きいとき、PPS が OFF のとき、SELECTION が OFF のとき、MULTITHREAD・FRESH INCOMING・RG・RG-CB のどれかが ON のときは何もしません。1 PPS と 3 PPS の、時間を仮想的に進める自己対戦で確かめた設定です。",
 });
-const CURRENT_CHAMPION_PARAMETERS = Object.freeze([...CHAMPION_PARAMETERS, FRESH_INCOMING_PARAMETER, LOW_PPS_BOOST_PARAMETER, RG_PARAMETER]);
+// PPS BAND AUTO (2026-12-06): in TTRM INPUT, a side with
+// none of FRESH INCOMING, LOW PPS BOOST, RG or MULTITHREAD on plays FRESH INCOMING at PPS LIMIT 1 or below and LOW PPS
+// BOOST above 1 up to 3 (src-js/gui-input-match.mjs `ppsBandAutoParameters`). Off by default and left out of the
+// parameters while off, as MULTITHREAD.
+export const PPS_BAND_AUTO_PARAMETER = Object.freeze({
+  key: "ppsBandAutoEnabled",
+  label: "PPS BAND AUTO",
+  group: "input",
+  type: "boolean",
+  defaultValue: false,
+  omitDefault: true,
+  description: "既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。対局の開始のときの PPS LIMIT で、使う形を選びます。PPS が ON で PPS LIMIT が 1 以下なら FRESH INCOMING を ON にしたときと同じ動き、1 より大きく 3 以下なら LOW PPS BOOST を ON にしたときと同じ動き（SELECTION LIMIT が 4,096 より小さければ 4,096）になります。PPS LIMIT が 3 より大きいとき、PPS が OFF のとき、FRESH INCOMING・LOW PPS BOOST・RG・RG-CB・MULTITHREAD のどれかが ON のときは何もしません。開発用の自己対戦で確かめたのは 1 PPS と 3 PPS だけです。",
+});
+const CURRENT_CHAMPION_PARAMETERS = Object.freeze([...CHAMPION_PARAMETERS, FRESH_INCOMING_PARAMETER, LOW_PPS_BOOST_PARAMETER, PPS_BAND_AUTO_PARAMETER, RG_PARAMETER, RG_CB_PARAMETER]);
 
 /* Each GUI bot's display name and settings introduction, shared by both hosts.
    The project bots run oldest to newest; names describe the design, and only
@@ -301,6 +326,9 @@ export function normalizeBotParameters(botType, input = {}) {
   if ("selectionEnabled" in normalized && !normalized.selectionEnabled && !normalized.thinkTimeEnabled) {
     throw new Error("SELECTION and THINK TIME cannot both be disabled");
   }
+  if (normalized.rgEnabled === true && normalized.rgCbEnabled === true) {
+    throw new Error("RG (EXPERIMENTAL) and RG-CB (EXPERIMENTAL) cannot both be enabled");
+  }
   return Object.freeze(normalized);
 }
 
@@ -313,15 +341,20 @@ export function fairComparisonBotParameters(botType, input = {}) {
   // FAIR keeps the single-thread search: MULTITHREAD changes how the search draws (batches of 8).
   const multithread = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === MULTITHREAD_PARAMETER.key)
     ? { [MULTITHREAD_PARAMETER.key]: false } : {};
-  // FAIR runs the plain search: RG (EXPERIMENTAL) is TTRM INPUT only.
+  // FAIR runs the plain search: RG (EXPERIMENTAL) and RG-CB (EXPERIMENTAL) are TTRM INPUT only.
   const rg = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === RG_PARAMETER.key)
     ? { [RG_PARAMETER.key]: false } : {};
+  const rgCb = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === RG_CB_PARAMETER.key)
+    ? { [RG_CB_PARAMETER.key]: false } : {};
   // FRESH INCOMING is TTRM INPUT only as well.
   const fresh = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === FRESH_INCOMING_PARAMETER.key)
     ? { [FRESH_INCOMING_PARAMETER.key]: false } : {};
   // LOW PPS BOOST is TTRM INPUT only as well.
   const boost = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === LOW_PPS_BOOST_PARAMETER.key)
     ? { [LOW_PPS_BOOST_PARAMETER.key]: false } : {};
+  // PPS BAND AUTO is TTRM INPUT only as well.
+  const band = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === PPS_BAND_AUTO_PARAMETER.key)
+    ? { [PPS_BAND_AUTO_PARAMETER.key]: false } : {};
   return normalizeBotParameters(botType, {
     ...input,
     ppsEnabled: false,
@@ -330,8 +363,10 @@ export function fairComparisonBotParameters(botType, input = {}) {
     thinkTimeEnabled: false,
     ...multithread,
     ...rg,
+    ...rgCb,
     ...fresh,
     ...boost,
+    ...band,
   });
 }
 

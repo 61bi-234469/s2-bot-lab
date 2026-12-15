@@ -23,9 +23,14 @@ import { clearStaleSpin } from "../triangle/input-rotation-observer.mjs";
 import { projectInputPublicMovement } from "../triangle/input-public-movement.mjs";
 import { triangleSnapshotToCanonical } from "../triangle/garbage-adapter.mjs";
 import { createS2AmountOnlyDecisionState } from "../s2-amount-only-decision-state.mjs";
+import { projectS2AmountOnlyIncomingSnapshot } from "../s2-amount-only-incoming-snapshot.mjs";
 import { PIECE, isMinoPiece, minoToPiece } from "./pieces.mjs";
-import { TtrmError, validateTtrmPlayerRound, MAX_TTRM_EVENTS_PER_PLAYER } from "./ttrm-parser.mjs";
+import { TtrmError, validateTtrmPlayerRound, MAX_TTRM_EVENTS_PER_PLAYER, MAX_TTRM_FRAMES_PER_PLAYER } from "./ttrm-parser.mjs";
 import { resolveTtrmOptions } from "./ttrm-options.mjs";
+
+// Rows of the live referee view: the 20-row field and the three buffer rows
+// (y = 20..22) the INPUT GUI draws (`renderInputMatchSide`, `rows: 23`).
+const REFEREE_VIEW_ROWS = 23;
 
 export function nowMs() {
   return typeof performance !== "undefined" && typeof performance.now === "function"
@@ -237,8 +242,12 @@ export function simulatePlayerRound(playerRound, options = {}) {
 export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, signal = null, now = nowMs, canonicalProfile = null,
   verifyCanonicalReplay = false,
   onRefereeObservation = null,
-  forgiveStallPenalty = false, initialGarbageCells = null } = {}) {
+  forgiveStallPenalty = false, initialGarbageCells = null,
+  // The ReplayIR viewer's change-point series. A live round reads views and the
+  // finished locks/events/terminal only, so it skips them (`visual: null`).
+  recordVisual = true } = {}) {
   validateTtrmPlayerRound(playerRound);
+  if (typeof recordVisual !== "boolean") throw new TtrmError("validate", "recordVisual must be boolean");
   if (!Number.isFinite(maxTimeMs) || maxTimeMs <= 0 || maxTimeMs > 10_000) {
     throw new TtrmError("budget", "replay time budget must be positive and at most 10000ms");
   }
@@ -335,6 +344,21 @@ export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, sign
     time: { logicalFrame: engine.frame, piecesPlaced: engine.stats.pieces, frameSemantics: 'engine-frame', fidelity: 'exact' },
     garbage: triangleSnapshotToCanonical(engine.garbageQueue.snapshot(), { capState: { consumedThisTick: 0 }, fidelity: 'exact' }),
   });
+  // The decision's incoming amounts alone (row-count scalars), without
+  // building the board string, queue or movement: the referee polls this every
+  // frame to see a change. It is the same projection `readDecision` applies.
+  // `atFrame` (never before now) counts the rows already received that will
+  // have served their garbage delay by that frame, as a lock there tanks them:
+  // still row counts only, never a row that has not arrived yet.
+  const readIncoming = (atFrame = engine.frame) => {
+    const incoming = projectS2AmountOnlyIncomingSnapshot({
+      rulesetId: INPUT_EXECUTION_PROFILE.rulesetId,
+      board: { width: 10, height: 40, visibleHeight: 20, fidelity: 'exact' },
+      time: { logicalFrame: Math.max(engine.frame, atFrame), piecesPlaced: engine.stats.pieces, frameSemantics: 'engine-frame', fidelity: 'exact' },
+      garbage: triangleSnapshotToCanonical(engine.garbageQueue.snapshot(), { capState: { consumedThisTick: 0 }, fidelity: 'exact' }),
+    });
+    return { pendingRows: incoming.pendingRows, dueThisLockRows: incoming.dueThisLockRows };
+  };
   const observe = (kind, extra = {}) => {
     if (onRefereeObservation === null) return;
     const decision = readDecision();
@@ -357,7 +381,7 @@ export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, sign
     });
   };
   const garbageEvents = [];
-  const visual = { active: [], boards: [], queues: [], garbage: [] };
+  const visual = recordVisual ? { active: [], boards: [], queues: [], garbage: [] } : null;
   const confirmSenderFrames = new Map();
   const countedConfirms = new Set();
   let receivedAtConfirm = 0;
@@ -366,17 +390,23 @@ export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, sign
   let prevAttack = 0;
   let prevGarbageCleared = 0;
 
+  // Each reader below is a pure read of Engine state, so skipping it changes
+  // nothing else the session records or returns.
   const recordActive = (frame) => {
+    if (visual === null) return;
     const active = readActiveFrame(engine, frame);
     if (active !== undefined) recordChange(visual.active, active, sameActive);
   };
   const recordBoard = (frame, board) => {
+    if (visual === null) return;
     recordChange(visual.boards, board !== undefined ? { frame, ...board } : readBoardFrame(engine, frame), sameBoard);
   };
   const recordQueue = (frame, queue) => {
+    if (visual === null) return;
     recordChange(visual.queues, queue ?? readQueueFrame(engine, frame), sameQueue);
   };
   const recordGarbage = (frame) => {
+    if (visual === null) return;
     recordChange(visual.garbage, readGarbageFrame(engine, frame), sameGarbage);
   };
 
@@ -612,14 +642,23 @@ export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, sign
     get initialGarbageCellCount() { return initialGarbageCellCount; },
     refereeLastLock() { return structuredClone(locks.at(-1) ?? null); },
     refereeView() {
-      return { board: engine.board.state.map(row => row.map(cell => cell === null ? null :
+      // The live view draws 23 rows (field + spawn buffer). Rows from 23 up
+      // are sent only while one of them holds a cell, so a reader that treats
+      // a missing row as empty (the INPUT ghost, LOCK_TRACE heights) sees the
+      // same board. Locks, `.ttrm` and ReplayIR keep the full Engine board.
+      const state = engine.board.state;
+      let viewRows = Math.min(REFEREE_VIEW_ROWS, state.length);
+      for (let y = viewRows; y < state.length; y++) {
+        if (state[y].some(cell => cell !== null)) { viewRows = state.length; break; }
+      }
+      return { board: state.slice(0, viewRows).map(row => row.map(cell => cell === null ? null :
         cell.stallPenalty === true ? 'P' : cell.mino.length === 1 ? cell.mino.toUpperCase() : 'G')),
         lastPlaced: engine.board.state.flatMap((row, y) => row.flatMap((cell, x) => lastPlacedBlocks.has(cell) ? [[x, y]] : [])),
         current: engine.falling.symbol.toUpperCase(), hold: engine.held?.toUpperCase() ?? null,
         next: Array.from(engine.queue).map(value => value.toUpperCase()),
         activeCells: engine.falling.absoluteBlocks.map(cell => [...cell]),
         holdAvailable: !engine.holdLocked, toppedOut: blockedOut || engine.toppedOut,
-        stats: structuredClone(engine.stats), lastLock: structuredClone(locks.at(-1) ?? null),
+        stats: structuredClone(engine.stats), lastLock: liveLockView(locks.at(-1)),
         // Display-only amounts/readiness. No packet identity, hole or RNG is exposed.
         // Readiness means arrival for a hard drop now; cap/FIFO/clear blocking
         // still determine how many rows actually rise. Natural locks use frame - 1.
@@ -632,6 +671,21 @@ export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, sign
     publicState() {
       if (canonicalProfile === null || status !== 'active') throw new TtrmError('profile', 'active input profile required');
       return { decision: readDecision(), movement: projectInputPublicMovement(engine) };
+    },
+    // `publicState().decision.incoming` without the rest of the public state;
+    // with `atFrame`, as a lock at that later frame would count it.
+    publicIncoming(atFrame) {
+      if (canonicalProfile === null || status !== 'active') throw new TtrmError('profile', 'active input profile required');
+      // At most 120 frames ahead, the INPUT forecast window: unconfirmed rows
+      // (held at the far future frame) never become due.
+      if (atFrame !== undefined && !(Number.isSafeInteger(atFrame) && atFrame <= engine.frame + 120)) {
+        throw new TtrmError('profile', 'incoming frame must be a safe integer at most 120 frames ahead');
+      }
+      return readIncoming(atFrame);
+    },
+    publicB2b() {
+      if (canonicalProfile === null || status !== 'active') throw new TtrmError('profile', 'active input profile required');
+      return Math.max(0, engine.stats.b2b + 1);
     },
     executedEvents() { return structuredClone(executedEvents); },
     // Against MAX_TTRM_EVENTS_PER_PLAYER (measurement runners record the headroom).
@@ -678,23 +732,31 @@ export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, sign
       const startedAt = now();
       try {
         checkBudget();
-        validateTtrmPlayerRound({ id: playerRound.id, replay: {
-          frames: engine.frame, events, options: {}, results: { stats: {} },
-        } });
-        if (events.some(event => event.frame !== engine.frame)) {
-          throw new TtrmError("execute", "input event does not belong to the current frame");
+        // Most frames carry no input. For an empty array the validator below
+        // can only reject the frame count, and the copy, confirm-frame scan and
+        // tick wrappers are all empty, so that frame skips straight to the tick.
+        const empty = Array.isArray(events) && events.length === 0 && engine.frame <= MAX_TTRM_FRAMES_PER_PLAYER;
+        if (!empty) {
+          validateTtrmPlayerRound({ id: playerRound.id, replay: {
+            frames: engine.frame, events, options: {}, results: { stats: {} },
+          } });
+          if (events.some(event => event.frame !== engine.frame)) {
+            throw new TtrmError("execute", "input event does not belong to the current frame");
+          }
+          if (executedEvents.length + events.length > MAX_TTRM_EVENTS_PER_PLAYER) {
+            throw new TtrmError("size", "input session event budget exceeded");
+          }
         }
-        if (executedEvents.length + events.length > MAX_TTRM_EVENTS_PER_PLAYER) {
-          throw new TtrmError("size", "input session event budget exceeded");
-        }
-        const consumed = structuredClone(events);
-        for (const [key, frames] of rawConfirmSenderFrames({ replay: { events: consumed } })) {
-          const pendingFrames = confirmSenderFrames.get(key) ?? [];
-          pendingFrames.push(...frames);
-          confirmSenderFrames.set(key, pendingFrames);
+        const consumed = empty ? [] : structuredClone(events);
+        if (!empty) {
+          for (const [key, frames] of rawConfirmSenderFrames({ replay: { events: consumed } })) {
+            const pendingFrames = confirmSenderFrames.get(key) ?? [];
+            pendingFrames.push(...frames);
+            confirmSenderFrames.set(key, pendingFrames);
+          }
         }
         if (!externallyMutated) conformance?.beforeTick(consumed);
-        tickInput = consumed.map((event, index) => ({ ...event,
+        tickInput = empty ? [] : consumed.map((event, index) => ({ ...event,
           data: event.data !== null && typeof event.data === "object" ? { ...event.data } : event.data,
           get type() { tickIndex = index; return event.type; } }));
         try { engine.tick(tickInput); } finally { tickInput = null; tickIndex = -1; }
@@ -773,17 +835,29 @@ export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, sign
 }
 
 
-function buildRound(round, index) {
+// A live view's latest lock without its four field snapshots (1,200 cells):
+// nothing reading a view uses them, and the full lock stays in the recording.
+function liveLockView(lock) {
+  if (lock === undefined) return null;
+  const { fieldBefore, fullFieldBefore, fieldAfter, fullFieldAfter, ...rest } = lock;
+  return structuredClone(rest);
+}
+
+/** A parsed round's ReplayIR header (index, frame range, result), read from the file without replaying it. */
+export function replayRoundSummary(round, index) {
   const reasons = {};
   for (const player of round) reasons[player.id] = player.replay.results.gameoverreason;
   const winner = round.find((player) => player.replay.results.gameoverreason === "winner");
-
-  const base = {
+  return {
     index,
     startFrame: 0,
     endFrame: Math.max(...round.map((player) => player.replay.frames)),
     result: { reasons, winnerId: winner ? winner.id : null },
   };
+}
+
+function buildRound(round, index) {
+  const base = replayRoundSummary(round, index);
 
   try {
     const players = round.map(simulatePlayerRound);

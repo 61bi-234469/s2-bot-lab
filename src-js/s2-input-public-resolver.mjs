@@ -71,9 +71,18 @@ function resolveInputSubmissionWithCandidates(request, movement, { ranked, first
   const startedAt = performance.now();
   let nodes = 0;
   const attempts = [];
+  // Set when the shared host-clock deadline, not the node pool, left
+  // candidates untried. Diagnostic only: no caller decides on it, but a
+  // virtual-time runner must see that host time shaped this answer
+  // (and can ask such answers again).
+  let untried = null;
   for (const [adoptionRank, candidate] of candidates.entries()) {
     const remainingTime = maxTimeMs - (performance.now() - startedAt);
-    if (nodes >= maxNodes || remainingTime <= 0) break;
+    if (nodes >= maxNodes) break;
+    if (remainingTime <= 0) {
+      untried = { reason: 'time-budget', candidates: candidates.length - adoptionRank };
+      break;
+    }
     // Keep a real search for the preferred target, but leave each fallback
     // room for a direct route (initial pose, rotation, drop). A fixed 12-node
     // minimum used to exhaust the pool before later candidates were visited.
@@ -92,8 +101,12 @@ function resolveInputSubmissionWithCandidates(request, movement, { ranked, first
     const fallback = fallbackDiagnostic(first, attempts);
     if (plan.status === 'planned') {
       const placement = { ...structuredClone(candidate.placement), rotationEvidence: structuredClone(plan.lock.evidence) };
-      const actualProjection = projectS2AmountOnlyPublicLock(ranked.state, placement, request.decision.incoming);
-      if (canonicalize(actualProjection) !== canonicalize(candidate.projection)) {
+      // Every candidate's projection is projectS2AmountOnlyPublicLock(ranked.state, candidate.placement, incoming).
+      // When the planned lock's evidence agrees with the candidate's on every field that projection reads, the
+      // re-projection equals candidate.projection; only an equivalent spin witness needs the check.
+      if (!sameProjectedEvidence(plan.lock.evidence, candidate.placement.rotationEvidence) &&
+          canonicalize(projectS2AmountOnlyPublicLock(ranked.state, placement, request.decision.incoming)) !==
+            canonicalize(candidate.projection)) {
         throw new Error('input rotation witness changed the selected public lock projection');
       }
       return {
@@ -106,7 +119,16 @@ function resolveInputSubmissionWithCandidates(request, movement, { ranked, first
     }
   }
   return { status: 'not-found', decisionFingerprint, movementFingerprint, controller: INPUT_TARGET_CONTROLLER,
-    attempts, nodes, fallback: fallbackDiagnostic(first, attempts) };
+    attempts, nodes, fallback: fallbackDiagnostic(first, attempts), ...(untried === null ? {} : { untried }) };
+}
+
+/** The rotation evidence fields a public lock projection reads (its spin test: whether the last input was a
+ * rotation, and the kick id and offset that mark a fin/TST kick). */
+function sameProjectedEvidence(left, right) {
+  const [leftX, leftY] = left.kickOffset ?? [];
+  const [rightX, rightY] = right.kickOffset ?? [];
+  return left.lastInputWasRotation === right.lastInputWasRotation && left.kickId === right.kickId &&
+    leftX === rightX && leftY === rightY;
 }
 
 /** Keep diagnostics at the reviewed public boundary: a candidate's placement

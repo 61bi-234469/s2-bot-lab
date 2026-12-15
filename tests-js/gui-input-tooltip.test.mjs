@@ -80,6 +80,40 @@ test("input execution tooltip remains useful before fallback evidence exists", (
   assert.doesNotMatch(tooltip, /直近の代替理由/);
 });
 
+test("input execution tooltip names the form PPS BAND AUTO took, only while it is on", () => {
+  const base = { plannedLocks: 1, fallbackLocks: 0, naturalLocks: 0, lastFallback: null };
+  assert.match(formatInputExecutionTooltip({ ...base, ppsBandAuto: "fresh" }), /PPS BAND AUTO: PPS LIMIT 1 以下 → FRESH INCOMING の動き/);
+  assert.match(formatInputExecutionTooltip({ ...base, ppsBandAuto: "boost" }), /PPS BAND AUTO: PPS LIMIT 3 以下 → SELECTION LIMIT 4,096 selections/);
+  assert.match(formatInputExecutionTooltip({ ...base, ppsBandAuto: "none" }), /PPS BAND AUTO: この設定では働きません/);
+  assert.doesNotMatch(formatInputExecutionTooltip(base), /PPS BAND AUTO/);
+});
+
 test("renderMatch uses the input execution formatter for the ATK readout tooltip", () => {
-  assert.match(app, /formatInputExecutionTooltip\(bot\.inputExecution\)/);
+  // The title is rebuilt from the view's diagnostics whenever they differ from the ones it was built from.
+  assert.match(app, /renderInputExecutionTooltip\(side, bot\.inputExecution && bot\.type !== "human" \? bot\.inputExecution : null\);/);
+  assert.match(app, /node\.title = source === null \? "" : formatInputExecutionTooltip\(source\);/);
+});
+
+test("RESET clears the previous round's diagnostics tooltip and its cache key", () => {
+  // clearMatchArena (run by RESET) drops each side's title through the cached renderer.
+  const arena = app.match(/function clearMatchArena\(\) \{\n([\s\S]*?)\n\}\n/)?.[1];
+  assert.ok(arena, "clearMatchArena not found");
+  assert.match(arena, /for \(const side of BOT_SIDES\) \{[\s\S]*renderInputExecutionTooltip\(side, null\);/);
+
+  // The renderer must forget the old key, so identical diagnostics in the next round repaint the title.
+  const source = app.match(/function renderInputExecutionTooltip\(side, source\) \{[\s\S]*?\n\}\n/)?.[0];
+  assert.ok(source, "renderInputExecutionTooltip not found");
+  const node = { title: "" };
+  const keys = { left: undefined, right: undefined };
+  const render = new Function("elements", "inputExecutionTooltipKeys", "formatInputExecutionTooltip", `${source}\nreturn renderInputExecutionTooltip;`)(
+    { "match-left-stats": node }, keys, formatInputExecutionTooltip,
+  );
+  const diagnostics = { plannedLocks: 3, fallbackLocks: 0, naturalLocks: 0, lastFallback: null };
+  render("left", diagnostics);
+  assert.match(node.title, /計画 3手/);
+  render("left", null);
+  assert.equal(node.title, "");
+  assert.equal(keys.left, "");
+  render("left", diagnostics);
+  assert.match(node.title, /計画 3手/);
 });

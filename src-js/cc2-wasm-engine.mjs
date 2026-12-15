@@ -2,6 +2,12 @@ import { instantiateThreadedWasm } from "./cc2-wasm-threads.mjs";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+// Selection-budget `work` units. The import-free build takes the largest request
+// bot/cold-clear-2-s2/src/wasm.rs admits. The threaded (WASI) build keeps 64: it
+// reads a real clock, and its selection profile's `maxMillis` deadline still ends a
+// search, so fewer round trips could finish a search the 64 unit stops at that deadline.
+const SELECTION_BUDGET_WORK_UNIT = 1024;
+const THREADED_SELECTION_BUDGET_WORK_UNIT = 64;
 
 /**
  * `wasmModule` (a compiled WebAssembly.Module of the same bytes) may replace `wasmBytes`: a host that compiles each WASM
@@ -17,7 +23,8 @@ export async function createCc2WasmSession({ wasmBytes, wasmModule = null, confi
   const imports = WebAssembly.Module.imports(module);
   if (imports.length !== 0) throw new Error(`CC2 WASM must be import-free; found ${imports.length}`);
   const { exports } = await WebAssembly.instantiate(module, {});
-  return createSessionOn({ module, imports, exports, memory: exports.memory, config, normalizedSelectionLimit, searchSeed });
+  return createSessionOn({ module, imports, exports, memory: exports.memory, config, normalizedSelectionLimit, searchSeed,
+    selectionWorkUnit: SELECTION_BUDGET_WORK_UNIT });
 }
 
 /**
@@ -25,16 +32,17 @@ export async function createCc2WasmSession({ wasmBytes, wasmModule = null, confi
  * `startThread({ module, memory, tid, startArg })` starts one helper thread in a new worker. Responses are the same
  * as the import-free build's; only `search_threads` decides how many helpers the search uses.
  */
-export async function createCc2WasmThreadedSession({ wasmBytes, startThread, config = null, selectionLimit, searchSeed }) {
-  if (!(wasmBytes instanceof ArrayBuffer) && !ArrayBuffer.isView(wasmBytes)) throw new TypeError("wasmBytes is required");
+export async function createCc2WasmThreadedSession({ wasmBytes = null, wasmModule = null, memoryLimits = null, startThread, config = null, selectionLimit, searchSeed }) {
+  if (wasmModule === null && !(wasmBytes instanceof ArrayBuffer) && !ArrayBuffer.isView(wasmBytes)) throw new TypeError("wasmBytes is required");
   if (typeof startThread !== "function") throw new TypeError("startThread is required");
   const normalizedSelectionLimit = normalizeSelectionLimit(selectionLimit);
-  const { module, memory, exports, threadsStarted } = await instantiateThreadedWasm({ wasmBytes, startThread });
-  const session = createSessionOn({ module, imports: WebAssembly.Module.imports(module), exports, memory, config, normalizedSelectionLimit, searchSeed });
+  const { module, memory, exports, threadsStarted } = await instantiateThreadedWasm({ wasmBytes, wasmModule, memoryLimits, startThread });
+  const session = createSessionOn({ module, imports: WebAssembly.Module.imports(module), exports, memory, config, normalizedSelectionLimit, searchSeed,
+    selectionWorkUnit: THREADED_SELECTION_BUDGET_WORK_UNIT });
   return Object.freeze({ ...session, threaded: true, threadsStarted });
 }
 
-function createSessionOn({ module, imports, exports, memory, config, normalizedSelectionLimit, searchSeed }) {
+function createSessionOn({ module, imports, exports, memory, config, normalizedSelectionLimit, searchSeed, selectionWorkUnit }) {
   for (const name of ["cc2_alloc", "cc2_invoke", "cc2_dealloc"]) {
     if (!(name in exports)) throw new Error(`CC2 WASM export missing: ${name}`);
   }
@@ -120,6 +128,11 @@ function createSessionOn({ module, imports, exports, memory, config, normalizedS
       const response = invoke({ op: "f14_rerank", request });
       return validateF14Response(response);
     },
+    // `op: "stop"` drops the search and everything kept for the next request (RETAINED_TREE, RETAINED_F14): the
+    // session then answers as a new one, so a host can hand it to another round instead of starting a new one.
+    async reset() {
+      invoke({ op: "stop" });
+    },
     async close() {
       if (!closed) invoke({ op: "stop" });
       closed = true;
@@ -137,8 +150,10 @@ function createSessionOn({ module, imports, exports, memory, config, normalizedS
       // The 8-selection unit bounds how far past the deadline one unit can run
       // (plus up to K - 1 draws under `search_batch_size` K, whose batches
       // follow the request's selection count, not the unit).
-      // A selection budget has no deadline, so it takes larger units: the
-      // search result is the same, and each unit is one JSON round trip.
+      // A selection budget has no host deadline, so it takes larger units
+      // (`selectionWorkUnit`): the search result is the same, since every unit
+      // works on the whole remaining budget and only decides when control
+      // returns here, and each unit is one JSON round trip.
       if (profile?.budget?.mode === "time") {
         let progress = invoke({ op: "work", selections: 8 });
         const deadline = startedAt + profile.budget.maxMillis;
@@ -146,8 +161,8 @@ function createSessionOn({ module, imports, exports, memory, config, normalizedS
         const response = invoke({ op: progress.complete ? "f14_finish" : "f14_finish_early" });
         return validateF14Response(response);
       }
-      let progress = invoke({ op: "work", selections: 64 });
-      while (!progress.complete) progress = invoke({ op: "work", selections: 64 });
+      let progress = invoke({ op: "work", selections: selectionWorkUnit });
+      while (!progress.complete) progress = invoke({ op: "work", selections: selectionWorkUnit });
       const response = invoke({ op: progress.complete ? "f14_finish" : "f14_finish_early" });
       return validateF14Response(response);
   }

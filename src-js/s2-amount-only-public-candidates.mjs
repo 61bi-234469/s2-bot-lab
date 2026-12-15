@@ -96,22 +96,58 @@ export function projectS2AmountOnlyPublicCandidates(decision, moves, {
     throw new Error("amount-only public selector prefix contains duplicate identities");
   }
   const witnesses = createPublicSpinWitnesses(state);
+  const requested = cc2MoveToPublicPlacement(state, prefix[0]);
+  return nativeOrderCandidates(state, decision.incoming, prefix, identities,
+    witnesses.get(finalPoseKey(requested)) ?? requested, () => witnesses);
+}
+
+/**
+ * The native-order candidate list. The first move takes `preferredPlacement` and is projected now; a later move is
+ * kept when its requested pose is legal, and its witness placement and projection are built only when read
+ * (fallback planning). A spin witness has the requested final pose, and the lock projection is null exactly when
+ * that pose is not a legal resting lock (`publicPoseLegal`), so the list, its order and every value read are those
+ * of projecting each move in turn.
+ */
+function nativeOrderCandidates(state, incoming, prefix, identities, preferredPlacement, witnessesFor) {
+  let occupancy = null;
   const candidates = [];
   for (const [cc2Rank, move] of prefix.entries()) {
+    if (cc2Rank === 0) {
+      const projection = projectS2AmountOnlyPublicLock(state, preferredPlacement, incoming);
+      if (projection === null) continue;
+      candidates.push({ cc2Rank, identity: identities[cc2Rank], move, placement: preferredPlacement, projection });
+      continue;
+    }
     const requested = cc2MoveToPublicPlacement(state, move);
-    const placement = witnesses.get(finalPoseKey(requested)) ?? requested;
-    const projection = projectS2AmountOnlyPublicLock(state, placement, decision.incoming);
-    if (projection === null) continue;
+    if (!publicPoseLegal(state, requested, occupancy ??= occupancyFromCells(state.board))) continue;
+    let resolved = null;
+    const resolve = () => {
+      if (resolved === null) {
+        const placement = witnessesFor().get(finalPoseKey(requested)) ?? requested;
+        resolved = { placement, projection: projectS2AmountOnlyPublicLock(state, placement, incoming) };
+      }
+      return resolved;
+    };
     candidates.push({
       cc2Rank,
       identity: identities[cc2Rank],
       move,
-      placement,
-      projection,
+      get placement() { return resolve().placement; },
+      get projection() { return resolve().projection; },
     });
   }
   if (candidates.length === 0) throw new Error("amount-only public selector has no legal candidate");
   return Object.freeze({ state, candidates: Object.freeze(candidates) });
+}
+
+/** Whether lockPublicPlacement would lock `placement` (it returns null exactly when this is false): the piece is
+ * the one this placement plays, HOLD is open when used, and the pose fits and rests on the stack or floor. The
+ * occupancy table answers as the engine's legal() on boardFromCells (see PIECE_BLOCKS). */
+function publicPoseLegal(state, placement, occupancy) {
+  const available = placement.usedHold ? (state.pieces.hold ?? state.pieces.known[0] ?? null) : state.pieces.current;
+  if (placement.piece !== available || (placement.usedHold && !state.pieces.holdAvailable) || !(placement.rotation in ROTATIONS)) return false;
+  const shape = pieceShape(placement);
+  return legalShapeAt(occupancy, shape, placement.x, placement.y) && !legalShapeAt(occupancy, shape, placement.x, placement.y - 1);
 }
 
 /**
@@ -143,37 +179,8 @@ export function projectS2AmountOnlyPublicCandidatesWithPreferredWitness(decision
     throw new Error("amount-only public selector prefix contains duplicate identities");
   }
   let witnesses = null;
-  const witnessesFor = () => (witnesses ??= createPublicSpinWitnesses(state));
-  const candidates = [];
-  for (const [cc2Rank, move] of prefix.entries()) {
-    if (cc2Rank === 0) {
-      const projection = projectS2AmountOnlyPublicLock(state, witness, decision.incoming);
-      if (projection === null) continue;
-      candidates.push({ cc2Rank, identity: identities[cc2Rank], move, placement: witness, projection });
-      continue;
-    }
-    const requested = cc2MoveToPublicPlacement(state, move);
-    const requestedProjection = projectS2AmountOnlyPublicLock(state, requested, decision.incoming);
-    if (requestedProjection === null) continue;
-    let resolved = null;
-    const resolve = () => {
-      if (resolved === null) {
-        const placement = witnessesFor().get(finalPoseKey(requested)) ?? requested;
-        resolved = { placement, projection: placement === requested
-          ? requestedProjection : projectS2AmountOnlyPublicLock(state, placement, decision.incoming) };
-      }
-      return resolved;
-    };
-    candidates.push({
-      cc2Rank,
-      identity: identities[cc2Rank],
-      move,
-      get placement() { return resolve().placement; },
-      get projection() { return resolve().projection; },
-    });
-  }
-  if (candidates.length === 0) throw new Error("amount-only public selector has no legal candidate");
-  return Object.freeze({ state, candidates: Object.freeze(candidates) });
+  return nativeOrderCandidates(state, decision.incoming, prefix, identities, witness,
+    () => (witnesses ??= createPublicSpinWitnesses(state)));
 }
 
 /** Rebuilds a core-reported placement in the exact shape the JS reach search
@@ -301,18 +308,57 @@ function createPublicSpinWitnesses(state) {
   return new Map([...witnesses].map(([key, candidate]) => [key, withoutSpin(candidate)]));
 }
 
+/**
+ * The reach listing depends only on the board cells and size, the current piece, the hold source when hold is
+ * available, and the rules' kick table and 180 setting. Repeated listings of the same inputs (the public compat
+ * witness check and the RG rule list the same selector in one decision) return copies of one search.
+ */
+const REACH_CACHE_LIMIT = 32;
+const reachCache = new Map();
+
 export function listS2AmountOnlyPublicReachablePlacements(state, rules = resolveS2AmountOnlyPublicRules(state.rulesetId)) {
-  return [...generatePublicReachablePlacements(state, rules)];
+  const key = reachCacheKey(state, rules);
+  if (key !== null) {
+    const cached = reachCache.get(key);
+    if (cached !== undefined) {
+      reachCache.delete(key);
+      reachCache.set(key, cached);
+      return cached.map(copyReachPlacement);
+    }
+  }
+  const listing = [...generatePublicReachablePlacements(state, rules)];
+  if (key !== null) {
+    reachCache.set(key, listing.map(copyReachPlacement));
+    if (reachCache.size > REACH_CACHE_LIMIT) reachCache.delete(reachCache.keys().next().value);
+  }
+  return listing;
+}
+
+function reachCacheKey(state, rules) {
+  const board = state?.board, pieces = state?.pieces;
+  if (typeof board?.cells !== "string" || !Number.isSafeInteger(board.width) || !Number.isSafeInteger(board.height)
+      || typeof rules?.kickTable !== "string" || !(pieces?.current in PIECE_BLOCKS)) return null;
+  const holdPiece = pieces.holdAvailable ? pieces.hold ?? pieces.known?.[0] ?? null : null;
+  if (holdPiece !== null && !(holdPiece in PIECE_BLOCKS)) return null;
+  return `${rules.kickTable}|${rules.allow180 === false ? 0 : 1}|${board.width}|${board.height}|${pieces.current}|`
+    + `${pieces.holdAvailable ? 1 : 0}|${holdPiece ?? "-"}|${board.cells}`;
+}
+
+function copyReachPlacement(placement) {
+  const evidence = placement.rotationEvidence;
+  return { ...placement, rotationEvidence: evidence === HARD_DROP ? HARD_DROP
+    : { ...evidence, kickOffset: evidence.kickOffset === null ? null : [...evidence.kickOffset] } };
 }
 
 function* generatePublicReachablePlacements(state, rules) {
-  const board = boardFromCells(state.board);
+  const board = occupancyFromCells(state.board);
   const kickTable = kickData[rules.kickTable];
   if (kickTable === undefined) throw new Error(`unknown public kick table ${rules.kickTable}`);
   const sources = [{ usedHold: false, piece: state.pieces.current }];
   if (state.pieces.holdAvailable) sources.push({ usedHold: true, piece: state.pieces.hold ?? state.pieces.known[0] ?? null });
   for (const source of sources) {
     if (source.piece === null) continue;
+    if (!(source.piece in PIECE_BLOCKS)) throw new Error(`unknown public piece ${source.piece}`);
     const queue = [];
     const seen = new Set();
     for (const rotation of ROTATION_NAMES) for (let x = -4; x < state.board.width + 4; x += 1) {
@@ -320,37 +366,46 @@ function* generatePublicReachablePlacements(state, rules) {
       const topY = highestInBoundsY(board, seed);
       if (topY !== null && legalAt(board, seed, topY)) enqueue(queue, seen, { ...seed, y: topY });
     }
+    // Moves are tested on coordinates first and a pose object is built only when it is legal; every built pose has
+    // the same fields, key order and values as the former spread-then-test version.
+    const amounts = rules.allow180 === false ? [1, -1] : [1, -1, 2];
+    const kicks = kickTable[`${source.piece.toLowerCase()}_kicks`] ?? kickTable.kicks;
     for (let index = 0; index < queue.length; index += 1) {
       const current = queue[index];
-      if (!legalAt(board, current, current.y - 1)) yield current;
+      const shape = pieceShape(current);
+      if (!legalShapeAt(board, shape, current.x, current.y - 1)) yield current;
       for (const dx of [-1, 1]) {
-        const next = { ...current, x: current.x + dx, rotationEvidence: HARD_DROP };
-        if (legalAt(board, next, next.y)) enqueue(queue, seen, next);
+        if (legalShapeAt(board, shape, current.x + dx, current.y)) enqueueShift(queue, seen, current, current.x + dx, current.y);
       }
-      const down = { ...current, y: current.y - 1, rotationEvidence: HARD_DROP };
-      if (legalAt(board, down, down.y)) enqueue(queue, seen, down);
-      for (const amount of rules.allow180 === false ? [1, -1] : [1, -1, 2]) {
-        const rotated = rotatePublicWithKicks(board, current, amount, kickTable);
+      if (legalShapeAt(board, shape, current.x, current.y - 1)) enqueueShift(queue, seen, current, current.x, current.y - 1);
+      for (const amount of amounts) {
+        const rotated = rotatePublicWithKicks(board, current, amount, kicks);
         if (rotated !== null) enqueue(queue, seen, rotated);
       }
     }
   }
 }
 
-function rotatePublicWithKicks(board, current, amount, table) {
+const KICK_IDS = Object.freeze([0, 1, 2, 3].map((from) => Object.freeze([0, 1, 2, 3].map((to) => `${from}${to}`))));
+
+function rotatePublicWithKicks(board, current, amount, kicks) {
   const from = ROTATIONS[current.rotation];
   const to = ((from + amount) % 4 + 4) % 4;
   const rotation = ROTATION_NAMES[to];
-  const direct = { ...current, rotation, rotationEvidence: { lastInputWasRotation: true, kickIndex: 0, kickId: "00", kickOffset: [0, 0] } };
-  if (legalAt(board, direct, direct.y)) return direct;
-  const kickId = `${from}${to}`;
-  const tests = (table[`${current.piece.toLowerCase()}_kicks`] ?? table.kicks)?.[kickId];
+  const shape = pieceShape({ piece: current.piece, rotation });
+  if (legalShapeAt(board, shape, current.x, current.y)) {
+    return { piece: current.piece, rotation, x: current.x, y: current.y, usedHold: current.usedHold,
+      rotationEvidence: { lastInputWasRotation: true, kickIndex: 0, kickId: "00", kickOffset: [0, 0] } };
+  }
+  const kickId = KICK_IDS[from][to];
+  const tests = kicks?.[kickId];
   if (!Array.isArray(tests)) return null;
   for (let index = 0; index < tests.length; index += 1) {
     const [dx, dy] = tests[index];
-    const kicked = { ...current, rotation, x: current.x + dx, y: current.y - dy,
-      rotationEvidence: { lastInputWasRotation: true, kickIndex: index, kickId, kickOffset: [dx, -dy] } };
-    if (legalAt(board, kicked, kicked.y)) return kicked;
+    if (legalShapeAt(board, shape, current.x + dx, current.y - dy)) {
+      return { piece: current.piece, rotation, x: current.x + dx, y: current.y - dy, usedHold: current.usedHold,
+        rotationEvidence: { lastInputWasRotation: true, kickIndex: index, kickId, kickOffset: [dx, -dy] } };
+    }
   }
   return null;
 }
@@ -376,8 +431,10 @@ function publicNextTsdWitness(projection, rulesetId, time) {
   if (!(state.pieces.current === "T" || (state.pieces.holdAvailable && state.pieces.hold === "T"))) return false;
   let scanned = 0;
   const rules = resolveS2AmountOnlyPublicRules(rulesetId);
+  // The first 64 T placements decide; the lazy generator stops there (same answer as scanning the rest and skipping them).
   for (const placement of generatePublicReachablePlacements(state, rules)) {
-    if (placement.piece !== "T" || ++scanned > 64) continue;
+    if (placement.piece !== "T") continue;
+    if (++scanned > 64) break;
     const locked = lockPublicPlacement(state, placement, rules);
     if (locked?.spin === "normal" && locked.lines === 2) return true;
   }
@@ -418,14 +475,57 @@ function placedTetromino(board, placement) {
   const piece = new Tetromino({ symbol: CELL_TO_MINO[placement.piece], initialRotation: ROTATIONS[placement.rotation], boardHeight: board.height, boardWidth: board.width });
   piece.x = placement.x; piece.y = placement.y + (placement.piece === "I" ? 3 : placement.piece === "O" ? 1 : 2); return piece;
 }
-function legalAt(board, placement, y) {
-  const blocks = placedTetromino(board, { ...placement, y }).absoluteBlocks;
-  return !blocks.some(([x, by]) => x < 0 || by < 0 || x >= board.width || by >= board.fullHeight) && legal(blocks, board.state);
+// The reach search's collision test, as a table: for each piece and rotation, the cell offsets from (x, y) that
+// placedTetromino(...).absoluteBlocks gives (block [bx, by] lands at [x + bx, y + yOffset - by]), read once from the
+// engine's own Tetromino. `occupancyFromCells` is the occupancy boardFromCells builds (buffer 0), so legalAt and
+// highestInBoundsY answer exactly as the Tetromino/legal() versions they replace.
+const PIECE_BLOCKS = (() => {
+  const table = Object.create(null);
+  for (const piece of ["I", "J", "L", "O", "S", "T", "Z"]) {
+    const yOffset = piece === "I" ? 3 : piece === "O" ? 1 : 2;
+    table[piece] = Object.freeze(Object.fromEntries(ROTATION_NAMES.map((rotation) => {
+      const blocks = new Tetromino({ symbol: CELL_TO_MINO[piece], initialRotation: ROTATIONS[rotation], boardHeight: 40, boardWidth: 10 }).blocks;
+      const offsets = Int8Array.from(blocks.flatMap(([bx, by]) => [bx, yOffset - by]));
+      const ys = blocks.map(([, by]) => yOffset - by);
+      return [rotation, Object.freeze({ offsets, high: Math.max(...ys), low: Math.min(...ys) })];
+    })));
+  }
+  return Object.freeze(table);
+})();
+function occupancyFromCells(canonical) {
+  const width = canonical.width, fullHeight = canonical.height, cells = canonical.cells;
+  const occupied = new Uint8Array(width * fullHeight);
+  const n = Math.min(cells.length, occupied.length);
+  for (let i = 0; i < n; i += 1) if (cells[i] !== "_") occupied[i] = 1;
+  return { width, fullHeight, occupied };
 }
+function pieceShape(placement) {
+  const shape = PIECE_BLOCKS[placement.piece]?.[placement.rotation];
+  if (shape === undefined) throw new Error(`unknown public piece pose ${placement.piece} ${placement.rotation}`);
+  return shape;
+}
+function legalShapeAt(board, { offsets }, px, py) {
+  const { width, fullHeight, occupied } = board;
+  for (let i = 0; i < offsets.length; i += 2) {
+    const x = px + offsets[i], by = py + offsets[i + 1];
+    if (x < 0 || by < 0 || x >= width || by >= fullHeight || occupied[by * width + x] !== 0) return false;
+  }
+  return true;
+}
+function legalAt(board, placement, y) { return legalShapeAt(board, pieceShape(placement), placement.x, y); }
 function highestInBoundsY(board, placement) {
-  const blocks = placedTetromino(board, { ...placement, y: 0 }).absoluteBlocks;
-  const high = Math.max(...blocks.map(([, y]) => y)); const low = Math.min(...blocks.map(([, y]) => y));
+  const { high, low } = pieceShape(placement);
   const top = board.fullHeight - 1 - high; return top + low < 0 ? null : top;
+}
+// A hard-drop move of `current` to (x, y): the key enqueue() would give that pose, and the pose itself only when unseen.
+function enqueueShift(queue, seen, current, x, y) {
+  const id = Number.isInteger(x) && x >= -3 && x <= 9 && Number.isInteger(y) && y >= -3 && y <= 39
+    ? (((y + 4) * 16 + x + 4) * 4 + ROTATIONS[current.rotation]) * 4
+    : `${x}:${y}:${current.rotation}:0:0`;
+  if (!seen.has(id)) {
+    seen.add(id);
+    queue.push({ piece: current.piece, rotation: current.rotation, x, y, usedHold: current.usedHold, rotationEvidence: HARD_DROP });
+  }
 }
 function enqueue(queue, seen, placement) {
   const evidence = placement.rotationEvidence;

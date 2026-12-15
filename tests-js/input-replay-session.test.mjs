@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createInputReplaySession, simulatePlayerRound } from '../src-js/replay/ttrm-simulator.mjs';
-import { inputExecutionOptions, INPUT_EXECUTION_PROFILE } from '../src-js/replay/engine-config.mjs';
+import { buildEngineConfig, inputExecutionOptions, INPUT_EXECUTION_PROFILE } from '../src-js/replay/engine-config.mjs';
+import { createInputLockConformance } from '../src-js/triangle/input-lock-conformance.mjs';
+import { createInputExecutionRound, completedInputRoundRecording } from '../src-js/input-execution-round.mjs';
+import { timeProgressionRulesetId } from '../src-js/ruleset-profiles.mjs';
+import { Engine } from '@haelp/teto/engine';
 import { evaluatePlacement } from '../src-js/triangle/placement-adapter.mjs';
 import attackFixture from '../fixtures/input-execution/two-attacks.json' with { type: 'json' };
 
@@ -157,6 +161,39 @@ test('display chunks survive partial double cancellation and stay separate from 
   assert.equal(run.refereeView().pendingRows, 0);
   const tanks = run.finish().garbageEvents.filter(event => event.kind === 'tank');
   assert.deepEqual(tanks.map(event => [event.iid, event.amount]), [[1, 2], [2, 2]]);
+});
+
+test('a session without the viewer series records and returns everything else unchanged', () => {
+  assert.throws(() => createInputReplaySession(source(), { recordVisual: 0 }), /recordVisual must be boolean/);
+  const recorded = session();
+  const live = createInputReplaySession(source(), { canonicalProfile: INPUT_EXECUTION_PROFILE.id, recordVisual: false });
+  for (let frame = 0; frame <= 60; frame++) {
+    const name = attackFixture.inputs[frame];
+    const events = frame > 28 && frame !== 49 ? [] : [key(frame, name ?? 'hardDrop'), key(frame, name ?? 'hardDrop', 'keyup')];
+    if (frame === 28) events.unshift(receive(frame, 4, 1), receive(frame, 2, 2), confirm(frame, 1), confirm(frame, 2));
+    for (const run of [recorded, live]) run.tick(events);
+    assert.deepEqual(live.refereeView(), recorded.refereeView());
+    assert.deepEqual(live.publicState(), recorded.publicState());
+  }
+  const { visual, ...expected } = recorded.finish();
+  assert.ok(Object.values(visual).every(series => series.length > 0));
+  assert.deepEqual(live.finish(), { ...expected, visual: null });
+  // A live round skips the series; its recording and .ttrm source are otherwise the same.
+  const round = createInputExecutionRound({ seed: 42 });
+  while (round.status === 'active') round.tick({ left: [key(round.frame, 'hardDrop'), key(round.frame, 'hardDrop', 'keyup')] });
+  assert.deepEqual(completedInputRoundRecording(round).players.map(player => player.observed.visual), [null, null]);
+});
+
+test('referee garbage conformance still rejects a queue changed outside its receive and confirm hooks', () => {
+  for (const [field, tamper] of [['packets', queue => { queue.queue[0].amount += 1; }],
+    ['generatorState', queue => { queue.lastTankTime += 1; }]]) {
+    const engine = new Engine(buildEngineConfig(inputExecutionOptions({ seed: 42 }), [2]));
+    const conformance = createInputLockConformance(engine, timeProgressionRulesetId(true));
+    engine.receiveGarbage({ frame: 0, amount: 3, size: 1, cid: 1, gameid: 2, confirmed: false });
+    conformance.checkBoundary();
+    tamper(engine.garbageQueue);
+    assert.throws(() => conformance.checkBoundary(), new RegExp(`invalid input garbage queue at frame 0: ${field}$`));
+  }
 });
 
 test('shared production runtime distinguishes natural-lock eligibility from hard drop at the same lock frame', () => {

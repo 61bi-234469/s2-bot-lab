@@ -400,9 +400,7 @@ function poseGraphRoute(decision, target, targetRotation, start, targetCells, sp
   return null;
 }
 
-/** Predict only idle movement to a future input boundary. A natural lock stops
- * before merge; no private garbage or future queue result can enter this job. */
-export function forecastInputBoundary(request, movement, frame, { timeProgression = true, naturalGravity = true } = {}) {
+function validateForecastBoundary(request, movement, frame, timeProgression, naturalGravity) {
   if (typeof timeProgression !== 'boolean') throw new Error('invalid input forecast time progression option');
   if (typeof naturalGravity !== 'boolean') throw new Error('invalid input forecast natural gravity option');
   assertInputDecisionRequest(request);
@@ -415,12 +413,94 @@ export function forecastInputBoundary(request, movement, frame, { timeProgressio
       !Array.isArray(pieces.known) || pieces.known.length > INPUT_EXECUTION_PROFILE.publicNextMaximum || pieces.known.some(value => !/^[IJLOSTZ]$/.test(value)) ||
       pieces.current?.toLowerCase() !== movement.falling.symbol ||
       JSON.stringify(movement.handling) !== JSON.stringify(INPUT_EXECUTION_PROFILE.handling)) throw new Error('invalid input forecast profile');
-  const engine = neutralEngine(request.decision, movement, timeProgression, naturalGravity);
-  engine.board.add = () => { throw new Error('input forecast crosses a natural lock'); };
-  while (engine.frame < frame) engine.tick([]);
+}
+
+function forecastBoundaryResult(request, engine, frame) {
   const decision = structuredClone(request.decision);
   decision.lockTime.logicalFrame = frame;
   return { request: { ...request, decision }, movement: projectInputPublicMovement(engine) };
+}
+
+/** Predict only idle movement to a future input boundary. A natural lock stops
+ * before merge; no private garbage or future queue result can enter this job. */
+export function forecastInputBoundary(request, movement, frame, { timeProgression = true, naturalGravity = true } = {}) {
+  validateForecastBoundary(request, movement, frame, timeProgression, naturalGravity);
+  const engine = neutralEngine(request.decision, movement, timeProgression, naturalGravity);
+  engine.board.add = () => { throw new Error('input forecast crosses a natural lock'); };
+  while (engine.frame < frame) engine.tick([]);
+  return forecastBoundaryResult(request, engine, frame);
+}
+
+/** Predict idle movement to `frame`, clamping to the last safe frame before an
+ * idle natural lock when that frame is at or after `minFrame`. Returns null if
+ * idle movement locks naturally at or before `minFrame`. */
+export function forecastInputBoundaryBeforeNaturalLock(request, movement, frame, {
+  minFrame = movement.frame, timeProgression = true, naturalGravity = true,
+} = {}) {
+  validateForecastBoundary(request, movement, frame, timeProgression, naturalGravity);
+  if (!Number.isSafeInteger(minFrame) || minFrame < movement.frame || minFrame > frame) {
+    throw new Error('invalid input forecast minimum frame');
+  }
+  const engine = neutralEngine(request.decision, movement, timeProgression, naturalGravity);
+  const naturalLock = {};
+  engine.board.add = () => { throw naturalLock; };
+  let prevFrame = engine.frame;
+  try {
+    while (engine.frame < frame) {
+      prevFrame = engine.frame;
+      engine.tick([]);
+    }
+    return { ...forecastBoundaryResult(request, engine, frame), clamped: false };
+  } catch (error) {
+    if (error !== naturalLock) throw error;
+    if (prevFrame < minFrame) return null;
+    return { ...forecastInputBoundary(request, movement, prevFrame, { timeProgression, naturalGravity }), clamped: true };
+  }
+}
+
+/** Last safe frame before an idle natural lock at or before `frame`, or null if
+ * idle movement stays unlocked through `frame`. Fast-paths away from the Engine
+ * when gravity cannot reach the stack and complete lock delay in the window. */
+export function lastSafeFrameBeforeNaturalLock(decision, movement, frame, {
+  timeProgression = true, naturalGravity = true,
+} = {}) {
+  if (typeof timeProgression !== 'boolean') throw new Error('invalid input forecast time progression option');
+  if (typeof naturalGravity !== 'boolean') throw new Error('invalid input forecast natural gravity option');
+  validateInputPublicMovement(movement);
+  if (!Number.isSafeInteger(movement.frame) || movement.frame < 0 || !Number.isSafeInteger(frame) ||
+      frame < movement.frame || frame > movement.frame + 120 || frame > MAX_TTRM_FRAMES_PER_PLAYER) {
+    throw new Error('invalid input forecast frame');
+  }
+  if (!naturalGravity || frame <= movement.frame) return null;
+  const options = inputExecutionOptions({ seed: 0, timeProgression, naturalGravity });
+  if (movement.falling.locking === 0 && movement.glock === 0) {
+    const cells = decision.board.cells;
+    let maxH = 0;
+    for (let y = 39; y >= 0; y--) {
+      const row = y * 10;
+      for (let x = 0; x < 10; x++) {
+        if (cells[row + x] !== '_') { maxH = y + 1; break; }
+      }
+      if (maxH > 0) break;
+    }
+    const maxG = dynamicValue({ base: options.g, increase: options.gincrease, marginFrames: options.gmargin }, frame);
+    const fallFrames = Math.max(0, (frame - movement.frame) - options.locktime);
+    if (movement.falling.location[1] - 4 - maxH > maxG * fallFrames + 1) return null;
+  }
+  const engine = neutralEngine(decision, movement, timeProgression, naturalGravity);
+  const naturalLock = {};
+  engine.board.add = () => { throw naturalLock; };
+  let prevFrame = engine.frame;
+  try {
+    while (engine.frame < frame) {
+      prevFrame = engine.frame;
+      engine.tick([]);
+    }
+    return null;
+  } catch (error) {
+    if (error !== naturalLock) throw error;
+    return prevFrame;
+  }
 }
 
 /* The round's own gravity rule enters here: a neutral Engine that kept the
@@ -428,14 +508,33 @@ export function forecastInputBoundary(request, movement, frame, { timeProgressio
    observed descent while the round had switched natural gravity off, would
    search routes under a different descent speed than the one the referee
    executes. */
+// The Engine's own properties a planner trial replaces: its HOLD and hard-drop
+// wrappers, and the rotation observer's rotate wrappers and `falling` accessor.
+const TRIAL_WRAPPED = ['falling', 'hold', 'hardDrop', 'rotateCW', 'rotateCCW', 'rotate180'];
+
 function neutralEngine(decision, movement, timeProgression = true, naturalGravity = true, prepared = {}) {
   const options = inputExecutionOptions({ seed: 0, timeProgression, naturalGravity });
-  const engine = new Engine(buildEngineConfig(options, []));
+  // `prepared` lives for one planInputTarget call (same decision, movement and
+  // options), and its trials run one after another, so they share one Engine.
+  // Each trial first puts back the properties the previous trial wrapped
+  // (no wrapper or observer survives; trials add no event listener) and then
+  // restores the snapshot, which rewrites every field play changes.
+  let engine = prepared.engine;
+  if (engine === undefined) {
+    engine = new Engine(buildEngineConfig(options, []));
+    prepared.engine = engine;
+    prepared.engineKeys = new Set(Object.keys(engine));
+    prepared.boardKeys = new Set(Object.keys(engine.board));
+    prepared.wrapped = TRIAL_WRAPPED.map(name => [name, Object.getOwnPropertyDescriptor(engine, name)]);
+  } else {
+    for (const [name, descriptor] of prepared.wrapped) Object.defineProperty(engine, name, descriptor);
+    for (const name of Object.keys(engine)) if (!prepared.engineKeys.has(name)) delete engine[name];
+    for (const name of Object.keys(engine.board)) if (!prepared.boardKeys.has(name)) delete engine.board[name];
+  }
   // This snapshot originates here with constant seeds and an empty queue of
   // garbage. It is never a referee snapshot or a public cache identity.
-  // `prepared` lives for one planInputTarget call (same decision, movement and
-  // options). Engine.fromSnapshot copies every field this neutral snapshot
-  // carries (IGE players are empty here), so later trials never see edits.
+  // Engine.fromSnapshot copies every field this neutral snapshot carries
+  // (IGE players are empty here), so later trials never see edits.
   if (!prepared.snapshot) {
     const snapshot = engine.snapshot();
     snapshot.board = Array.from({ length: 40 }, (_, y) => Array.from({ length: 10 }, (_, x) => {

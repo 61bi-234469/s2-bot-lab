@@ -59,6 +59,9 @@ import {
   renderFieldRateStats,
   renderGarbageGauge,
   formatInputExecutionTooltip,
+  RATE_LEFT,
+  RATE_LEFT_WITH_PIECES,
+  RATE_RIGHT,
   renderMatchField,
   renderMini,
   renderNextList,
@@ -197,6 +200,9 @@ let matchClock = createMatchClock(performance.now());
 let matchGeneration = 0;
 let lastRenderedMatchClock = "";
 let lastRenderedMatchElapsedMs = 0;
+let idleMatchClockPainted = null;
+// The diagnostics each ATK title was built from ("" for none); undefined before the first paint.
+const inputExecutionTooltipKeys = { left: undefined, right: undefined };
 let matchPlaybackDeadlineMs = 0;
 let matchPlaybackElapsedMs = 0;
 let matchComputeRatio = 1;
@@ -732,6 +738,13 @@ function syncBotSettingsForm(capability) {
   for (const parameter of capability.parameters) {
     if (parameter.type !== "boolean") continue;
     form.elements.namedItem(parameter.key)?.addEventListener("change", sync);
+  }
+  // RG (EXPERIMENTAL) and RG-CB (EXPERIMENTAL) are mutually exclusive on the same side.
+  const rgToggle = form.elements.namedItem("rgEnabled");
+  const rgCbToggle = form.elements.namedItem("rgCbEnabled");
+  if (rgToggle instanceof HTMLInputElement && rgCbToggle instanceof HTMLInputElement) {
+    rgToggle.addEventListener("change", () => { if (rgToggle.checked) rgCbToggle.checked = false; });
+    rgCbToggle.addEventListener("change", () => { if (rgCbToggle.checked) rgToggle.checked = false; });
   }
   sync();
 }
@@ -2982,6 +2995,9 @@ function clearMatchArena() {
   for (const side of BOT_SIDES) {
     renderIdleMatchName(side);
     elements[`match-${side}-stats`].textContent = "0 ATK · 0 LINES";
+    // Drop the last round's diagnostics tooltip and its cache key together, so the
+    // next round's first diagnostics repaint the title even if they match the old ones.
+    renderInputExecutionTooltip(side, null);
     elements[`match-${side}-score`].textContent = "—";
     renderClearInfo(`match-${side}`, 0, 0, "");
     renderGarbageGauge(elements[`match-${side}-gauge`], [], `${side} bot`);
@@ -3794,9 +3810,7 @@ function paintMatchView(view) {
     // The header keeps to one line and clips a long name, so the full one rides on the title.
     elements[`match-${side}-name`].title = botLabel;
     elements[`match-${side}-stats`].textContent = `${bot.stats.attack} ATK · ${bot.stats.garbageCancelled} CNL · ${bot.stats.garbageSent} SENT · ${bot.stats.garbageReceived} RECV`;
-    elements[`match-${side}-stats`].title = bot.inputExecution && bot.type !== "human"
-      ? formatInputExecutionTooltip(bot.inputExecution)
-      : "";
+    renderInputExecutionTooltip(side, bot.inputExecution && bot.type !== "human" ? bot.inputExecution : null);
     const clear = bot.lastClear;
     renderClearInfo(`match-${side}`, bot.b2b, bot.combo, clear === null
       ? ""
@@ -3833,8 +3847,25 @@ function renderInputMatchSide(bot) {
 }
 
 function renderRealtimeMatchClock(nowMs) {
-  paintMatchClock(nowMs);
+  // A stopped clock reads the same until it is replaced, and every change to it
+  // (start, stop, sync, reset) replaces the object: painting it again changes nothing.
+  if (matchClock.running || matchClock !== idleMatchClockPainted) {
+    paintMatchClock(nowMs);
+    idleMatchClockPainted = matchClock.running ? null : matchClock;
+  }
   requestAnimationFrame(renderRealtimeMatchClock);
+}
+
+/* The diagnostics tooltip on the ATK readout is a dozen formatted lines, and a
+   view arrives for every painted frame (up to 120 a second) while its counters
+   change only with a decision or a lock. The title is rebuilt only when the
+   diagnostics differ from the ones it was built from, so it stays current. */
+function renderInputExecutionTooltip(side, source) {
+  const node = elements[`match-${side}-stats`];
+  const key = source === null ? "" : JSON.stringify(source);
+  if (key === inputExecutionTooltipKeys[side]) return;
+  inputExecutionTooltipKeys[side] = key;
+  node.title = source === null ? "" : formatInputExecutionTooltip(source);
 }
 
 function paintMatchClock(nowMs) {
@@ -3850,16 +3881,8 @@ function paintMatchClock(nowMs) {
 // The placement count leads the field-edge column so the rate figures below it
 // can be read against the number of pieces they were computed from.
 function renderMatchMetrics(side, metrics, pieces) {
-  renderFieldRateStats(elements[`match-${side}-rate-left`], { ...metrics, pieces }, [
-    ["PCS", "pieces", 0],
-    ["PPS", "pps", 2],
-    ["APM", "apm", 2],
-    ["APP", "app", 3],
-  ]);
-  renderFieldRateStats(elements[`match-${side}-rate-right`], metrics, [
-    ["VS", "vs", 2],
-    ["AREA", "area", 2],
-  ]);
+  renderFieldRateStats(elements[`match-${side}-rate-left`], { ...metrics, pieces }, RATE_LEFT_WITH_PIECES);
+  renderFieldRateStats(elements[`match-${side}-rate-right`], metrics, RATE_RIGHT);
 
   renderDetailMetrics(elements[`match-${side}-metrics`], metrics);
 }
@@ -3909,15 +3932,8 @@ function renderGameMetrics() {
     elapsedFrames: gameMetricElapsedMs * 60 / 1000,
   });
   elements["game-clock"].textContent = formatGameClock(metrics.seconds);
-  renderFieldRateStats(elements["field-rate-left"], metrics, [
-    ["PPS", "pps", 2],
-    ["APM", "apm", 2],
-    ["APP", "app", 3],
-  ]);
-  renderFieldRateStats(elements["field-rate-right"], metrics, [
-    ["VS", "vs", 2],
-    ["AREA", "area", 2],
-  ]);
+  renderFieldRateStats(elements["field-rate-left"], metrics, RATE_LEFT);
+  renderFieldRateStats(elements["field-rate-right"], metrics, RATE_RIGHT);
 }
 
 function renderField() {

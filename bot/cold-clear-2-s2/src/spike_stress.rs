@@ -397,12 +397,38 @@ fn witness_key(w: &NativeS2Move) -> (u8, u8, i8, i8, u8, Option<(u8, i8, i8)>, O
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Objective {
+    Defense,
+    Balanced,
+}
+
+/// First-principles S2 balanced score (10 points = 1 attack row):
+/// rewards pre-cancel attack and preserved B2B chain (10 pts/chain, preventing zero-value early breaks)
+/// while penalizing holes (-20/hole), end height+pending (-10/row, extra -15/row above 12), and peak above 16 (-10/row).
+fn balance_score(n: &Node) -> i32 {
+    let att = (n.attack as i32) * 10;
+    let b2b = (n.state.chain.b2b as i32) * 10;
+    let holes = (n.m.holes as i32) * 20;
+    let danger = (n.danger as i32) * 10;
+    let high = (n.danger.saturating_sub(12) as i32) * 15;
+    let peak = (n.peak.saturating_sub(16) as i32) * 10;
+    att + b2b - holes - danger - high - peak
+}
+
 fn better(a: &Node, b: &Node) -> std::cmp::Ordering {
     a.danger
         .cmp(&b.danger)
         .then(a.m.holes.cmp(&b.m.holes))
         .then(a.peak.cmp(&b.peak))
         .then(b.sent.cmp(&a.sent))
+}
+
+fn better_for(a: &Node, b: &Node, objective: Objective) -> std::cmp::Ordering {
+    match objective {
+        Objective::Defense => better(a, b),
+        Objective::Balanced => balance_score(b).cmp(&balance_score(a)).then_with(|| better(a, b)),
+    }
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -452,6 +478,8 @@ pub struct Outcome {
     pub cancelled: u32,
     /// Attack before cancelling along the returned plan (not used to rank nodes).
     pub attack: u32,
+    pub final_b2b: u32,
+    pub balance_score: i32,
     pub expanded: usize,
 }
 impl Outcome {
@@ -570,6 +598,17 @@ fn root_node(position: &Position, known: usize) -> Node {
 }
 
 pub fn spike_stress_search(position: &Position, horizon: usize, width: usize, known: usize, mult: &mut Multiplier) -> Outcome {
+    spike_stress_search_with_objective(position, horizon, width, known, mult, Objective::Defense)
+}
+
+pub fn spike_stress_search_with_objective(
+    position: &Position,
+    horizon: usize,
+    width: usize,
+    known: usize,
+    mult: &mut Multiplier,
+    objective: Objective,
+) -> Outcome {
     let known = known.min(position.known.len());
     let root = root_node(position, known);
     let max_depth = horizon.min(known);
@@ -598,7 +637,7 @@ pub fn spike_stress_search(position: &Position, horizon: usize, width: usize, kn
                 };
                 match index.get(&key) {
                     Some(&i) => {
-                        if better(&c, &order[i]).is_lt() {
+                        if better_for(&c, &order[i], objective).is_lt() {
                             order[i] = c;
                         }
                     }
@@ -612,7 +651,7 @@ pub fn spike_stress_search(position: &Position, horizon: usize, width: usize, kn
         // Stable sort keeps first-seen order among ties, as the JS Map does. The indices are sorted, not the
         // nodes, which gives the same order without moving every node.
         let mut ranked: Vec<usize> = (0..order.len()).collect();
-        ranked.sort_by(|&a, &b| better(&order[a], &order[b]));
+        ranked.sort_by(|&a, &b| better_for(&order[a], &order[b], objective));
         let mut order: Vec<Option<Node>> = order.into_iter().map(Some).collect();
         let mut alive = Vec::new();
         for i in ranked {
@@ -634,8 +673,11 @@ pub fn spike_stress_search(position: &Position, horizon: usize, width: usize, kn
         depth_reached = depth;
     }
     let resolved: Vec<&Node> = if depth_reached == max_depth { beam.iter().filter(|n| n.m.pending == 0).collect() } else { Vec::new() };
-    let pool: Vec<&Node> = if resolved.is_empty() { beam.iter().collect() } else { resolved.clone() };
-    let best = pool.iter().copied().min_by(|a, b| better(a, b)).unwrap();
+    let pool: Vec<&Node> = match objective {
+        Objective::Defense => if resolved.is_empty() { beam.iter().collect() } else { resolved.clone() },
+        Objective::Balanced => beam.iter().collect(),
+    };
+    let best = pool.iter().copied().min_by(|a, b| better_for(a, b, objective)).unwrap();
     Outcome {
         survived: !resolved.is_empty(),
         alive_depth: depth_reached,
@@ -647,6 +689,8 @@ pub fn spike_stress_search(position: &Position, horizon: usize, width: usize, kn
         sent: best.sent,
         cancelled: best.cancelled,
         attack: best.attack,
+        final_b2b: best.state.chain.b2b,
+        balance_score: balance_score(best),
         expanded,
     }
 }
@@ -708,5 +752,29 @@ mod tests {
             }
         }
         assert!(boards == 21_000 && moves > 100_000, "{boards} boards, {moves} moves");
+    }
+
+    #[test]
+    fn balanced_objective_rewards_attack_and_b2b_and_penalizes_holes_and_height() {
+        let pos = Position {
+            board: Board { cols: [0; 10] },
+            materialized_g: Board { cols: [0; 10] },
+            current: Piece::T,
+            hold: Some(Piece::I),
+            hold_available: true,
+            known: vec![Piece::O, Piece::L, Piece::J, Piece::S, Piece::Z, Piece::T, Piece::I, Piece::O, Piece::L, Piece::J, Piece::S, Piece::Z],
+            chain: Chain { combo: 0, b2b: 4 },
+            garbage: GarbageQueue { packets: Vec::new(), rng: Rng::new(987654321), last_column: None, has_changed_column: false, sent: 0, received: 0 },
+            frame: 600,
+            pieces_placed: 10,
+        };
+        let mut m1 = Multiplier::new();
+        let mut m2 = Multiplier::new();
+        let d1 = spike_stress_search(&pos, 6, 16, 12, &mut m1);
+        let d2 = spike_stress_search_with_objective(&pos, 6, 16, 12, &mut m2, Objective::Defense);
+        assert_eq!(d1, d2);
+        let b = spike_stress_search_with_objective(&pos, 6, 16, 12, &mut Multiplier::new(), Objective::Balanced);
+        assert_eq!(b.alive_depth, 6);
+        assert!(b.balance_score >= d1.balance_score);
     }
 }

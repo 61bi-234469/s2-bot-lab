@@ -15,7 +15,7 @@ export { VISIBLE_ROWS };
 export const GAUGE_ROWS = VISIBLE_ROWS;
 
 /** The detail grid under a field: label, metric key, and decimal places. */
-export const DETAIL_METRICS = Object.freeze([
+export const DETAIL_METRICS = metricDefinitions([
   ["APM", "apm", 2],
   ["PPS", "pps", 2],
   ["VS", "vs", 2],
@@ -35,11 +35,39 @@ export const DETAIL_METRICS = Object.freeze([
   ["Inf DS", "infDs", 2],
 ]);
 
+/* The rate columns beside a field. The live match and the replay lead with
+   the placement count; the single-player analysis field has no PCS column. */
+export const RATE_LEFT_WITH_PIECES = metricDefinitions([
+  ["PCS", "pieces", 0],
+  ["PPS", "pps", 2],
+  ["APM", "apm", 2],
+  ["APP", "app", 3],
+]);
+export const RATE_LEFT = metricDefinitions([
+  ["PPS", "pps", 2],
+  ["APM", "apm", 2],
+  ["APP", "app", 3],
+]);
+export const RATE_RIGHT = metricDefinitions([
+  ["VS", "vs", 2],
+  ["AREA", "area", 2],
+]);
+
+/* A fixed metric definition list, frozen through its rows, so a renderer can
+   key its row structure on the list's identity instead of re-serialising it on
+   every frame. Lists that are not frozen this way are compared by content. */
+export function metricDefinitions(definitions) {
+  return Object.freeze(definitions.map((definition) => Object.freeze([...definition])));
+}
+
 const fieldCache = new WeakMap();
 const miniCache = new WeakMap();
 const nextCache = new WeakMap();
 const detailCache = new WeakMap();
 const rateCache = new WeakMap();
+const gaugeCache = new WeakMap();
+const miniSpecs = new Map();
+const frozenSignatures = new WeakMap();
 
 export function renderDetailMetrics(container, metrics) {
   renderMetricRows(container, metrics, DETAIL_METRICS, detailCache, {
@@ -144,7 +172,7 @@ export function inputPieceOverlay(board, cells, piece, showGhost = true) {
 }
 
 export function renderMini(container, piece) {
-  const spec = miniSpec(piece);
+  const spec = cachedMiniSpec(piece);
   let cached = miniCache.get(container);
   if (cached?.piece !== piece || !validMiniCache(container, cached, spec.cells.length)) {
     const grid = document.createElement("div");
@@ -165,6 +193,17 @@ export function renderMini(container, piece) {
       cached.cells[index].className = spec.cells[index];
     }
   }
+}
+
+/* The spec is a pure function of the piece, and HOLD and NEXT draw five or six
+   of them on every frame; only the handful of distinct pieces is ever built. */
+function cachedMiniSpec(piece) {
+  let spec = miniSpecs.get(piece);
+  if (spec === undefined) {
+    spec = miniSpec(piece);
+    miniSpecs.set(piece, spec);
+  }
+  return spec;
 }
 
 function miniSpec(piece) {
@@ -221,29 +260,46 @@ export function outerEdges(cells, x, y) {
 export function renderGarbageGauge(container, packets, owner) {
   const pending = packets.reduce((total, packet) => total + packet.amount, 0);
   const tankable = packets.reduce((total, packet) => total + (packet.ready === false ? 0 : packet.amount), 0);
-  const segments = [];
+  const specs = [];
   let stacked = 0;
   for (const packet of packets) {
     const rows = Math.min(packet.amount, GAUGE_ROWS - stacked);
     if (rows <= 0) break;
-    const segment = document.createElement("div");
-    // A packet is tankable as a whole: Triangle's queue never exposes a
-    // partly mature packet. Older callers only provide `amount`, so preserve
-    // their solid gauge by treating an omitted readiness flag as ready.
-    segment.className = `gauge-segment${packet.ready === false ? " not-ready" : ""}`;
-    // Row 1 is the top of the track, so a segment sitting on `stacked` rows of
-    // earlier garbage ends that many rows above the bottom.
-    segment.style.gridRow = `${GAUGE_ROWS + 1 - stacked - rows} / span ${rows}`;
-    segments.push(segment);
+    specs.push({
+      // A packet is tankable as a whole: Triangle's queue never exposes a
+      // partly mature packet. Older callers only provide `amount`, so preserve
+      // their solid gauge by treating an omitted readiness flag as ready.
+      className: `gauge-segment${packet.ready === false ? " not-ready" : ""}`,
+      // Row 1 is the top of the track, so a segment sitting on `stacked` rows of
+      // earlier garbage ends that many rows above the bottom.
+      gridRow: `${GAUGE_ROWS + 1 - stacked - rows} / span ${rows}`,
+    });
     stacked += rows;
   }
-  container.replaceChildren(...segments);
-  container.dataset.pending = String(pending);
-  container.dataset.tankable = String(tankable);
-  container.setAttribute(
-    "aria-label",
-    `${owner} incoming garbage: ${pending} rows in ${packets.length} attacks, ${tankable} active now`,
-  );
+  // The gauge changes only when an attack arrives, matures, cancels or rises;
+  // the same segments still in place are left alone instead of rebuilt.
+  const cached = gaugeCache.get(container);
+  if (!validGaugeCache(container, cached, specs)) {
+    const segments = specs.map(({ className, gridRow }) => {
+      const segment = document.createElement("div");
+      segment.className = className;
+      segment.style.gridRow = gridRow;
+      return segment;
+    });
+    container.replaceChildren(...segments);
+    gaugeCache.set(container, { segments });
+  }
+  const label = `${owner} incoming garbage: ${pending} rows in ${packets.length} attacks, ${tankable} active now`;
+  if (container.dataset.pending !== String(pending)) container.dataset.pending = String(pending);
+  if (container.dataset.tankable !== String(tankable)) container.dataset.tankable = String(tankable);
+  if (container.getAttribute?.("aria-label") !== label) container.setAttribute("aria-label", label);
+}
+
+function validGaugeCache(container, cached, specs) {
+  return cached?.segments.length === specs.length
+    && validDirectChildren(container, cached.segments, "div")
+    && cached.segments.every((segment, index) => segment.className === specs[index].className
+      && segment.style.gridRow === specs[index].gridRow);
 }
 
 export function renderFieldRateStats(container, metrics, definitions) {
@@ -302,7 +358,13 @@ function setStyleProperty(element, name, value) {
 }
 
 function metricSignature(definitions) {
-  return JSON.stringify(definitions);
+  if (!Object.isFrozen(definitions) || !definitions.every(Object.isFrozen)) return JSON.stringify(definitions);
+  let signature = frozenSignatures.get(definitions);
+  if (signature === undefined) {
+    signature = JSON.stringify(definitions);
+    frozenSignatures.set(definitions, signature);
+  }
+  return signature;
 }
 
 function validMetricCache(container, cached, options) {
@@ -405,12 +467,22 @@ export function formatInputExecutionTooltip(inputExecution) {
       ? `LOW PPS BOOST: SELECTION LIMIT ${inputExecution.lowPpsBoostSelections.toLocaleString('en-US')} selections`
       : 'LOW PPS BOOST: この設定では働きません');
   }
-  // RG (EXPERIMENTAL): how often the spike re-rank changed the core's move, and the time it added.
+  // PPS BAND AUTO (present only while ON): the form the round's PPS LIMIT picked.
+  if (typeof inputExecution.ppsBandAuto === "string") {
+    lines.push(inputExecution.ppsBandAuto === "fresh" ? "PPS BAND AUTO: PPS LIMIT 1 以下 → FRESH INCOMING の動き"
+      : inputExecution.ppsBandAuto === "boost" ? "PPS BAND AUTO: PPS LIMIT 3 以下 → SELECTION LIMIT 4,096 selections"
+        : "PPS BAND AUTO: この設定では働きません");
+  }
+  // RG / RG-CB (EXPERIMENTAL): how often the spike re-rank changed the core's move, and the time it added.
   const rg = inputExecution.rg;
   if (rg && typeof rg === "object" && Number.isFinite(rg.decisions)) {
     const share = rg.decisions > 0 ? ` (${(100 * rg.changed / rg.decisions).toFixed(1)}%)` : "";
     const wait = rg.decisions > 0 ? `${(rg.ms / rg.decisions).toFixed(1)}ms` : "—";
-    lines.push(`RG（実験的）: 判断 ${rg.decisions}回 / 手を変えた ${rg.changed}回${share} / 待ち 平均 ${wait} / 計算結果の再利用 ${rg.cached}回`);
+    if (rg.mode === "rg-cb") {
+      lines.push(`RG-CB（実験的）: 判断 ${rg.decisions}回 / 手を変えた ${rg.changed}回${share}（うち CB ${rg.cbChanged ?? 0}回 / CB 発動 ${rg.cbInvoked ?? 0}回） / 待ち 平均 ${wait} / 計算結果の再利用 ${rg.cached}回`);
+    } else {
+      lines.push(`RG（実験的）: 判断 ${rg.decisions}回 / 手を変えた ${rg.changed}回${share} / 待ち 平均 ${wait} / 計算結果の再利用 ${rg.cached}回`);
+    }
   }
   if (fallback === null || typeof fallback !== "object") return lines.join("\n");
 
