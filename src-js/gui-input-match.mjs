@@ -114,11 +114,14 @@ const withoutIncoming = state => ({ ...state, decision: { ...state.decision, inc
 // the piece is planned, but the piece is scheduled to lock at its pace
 // deadline. Rows already received that serve their garbage delay by that
 // deadline fall at it, so the decision counts them as due (row counts only,
-// as before); the public state, the plan's boundary, the former champions and
-// every other bot are unchanged. FRESH INCOMING (current champion only)
-// decides again just before the input starts on the amounts of that frame.
+// as before); the public state, the plan's boundary, the older former
+// champions and every other bot are unchanged. Sold Slear 1.4 (the champion
+// when this came, 2026-12-15) keeps it as a former champion. FRESH INCOMING
+// (current champion only) decides again just before the input starts on the
+// amounts of that frame.
+const LOCK_TIME_DUE_TYPES = new Set(['cc2-s2-champion', 'cc2-s2-champion-spsa-v11']);
 function lockTimeDecision(session, id, initial, dueFrame) {
-  if (session.fresh[id] || session.types[id] !== 'cc2-s2-champion' || !session.lockDue[id]) return initial.decision;
+  if (session.fresh[id] || !LOCK_TIME_DUE_TYPES.has(session.types[id]) || !session.lockDue[id]) return initial.decision;
   const lockFrame = Math.min(dueFrame, initial.movement.frame + 120);
   if (!(lockFrame > session.round.frame)) return initial.decision;
   const incoming = session.round.publicIncoming(id, lockFrame);
@@ -230,7 +233,7 @@ function lockCount(session, id) {
 export function createGuiInputMatchHandlers({ runtime, now = () => performance.now(), championQueuePrefixSpeculation = true,
   championEarlySpeculation = true, championPublicBagState = true, championRgSpike = null, championRgAudit = null, championRgWait = 'block',
   championRgSpikeFactory = null, championLearnedRuleFactory = null, championRgRule = null, championRgH1 = null, championDecisionAudit = null, championProfileOverrides = null, freshIncoming = null, freshIncomingSides = null, rightSeedXor = null,
-  lockTimeDueSides = null, rgPoolIdleMs = 60_000 }) {
+  lockTimeDueSides = null, championClearSpeculationSide = null, championExternalDecision = null, rgPoolIdleMs = 60_000 }) {
   // Diagnostic opt-in (runner only):
   // an F14-core plan whose incoming rows changed is dropped and decided again while at least `leadFrames`
   // remain before its start, at most `maxPerPiece` times a piece. Adoption itself still ignores incoming,
@@ -244,6 +247,10 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   // side outside the list decides on the amounts of the current frame as before 2026-12-15; null is the product (both).
   if (lockTimeDueSides !== null && !(Array.isArray(lockTimeDueSides) && new Set(lockTimeDueSides).size === lockTimeDueSides.length &&
     lockTimeDueSides.every(id => id === 'left' || id === 'right'))) throw new Error('invalid lockTimeDueSides');
+  // Clear speculation (Sold Slear 1.5, the current champion only): the next search also starts early when garbage is
+  // due at this lock and the chosen placement clears lines, so no row rises. Diagnostic opt-in (runner only):
+  // `championClearSpeculationSide` limits it to that side; null is the product (every current-champion side).
+  if (championClearSpeculationSide !== null && championClearSpeculationSide !== 'left' && championClearSpeculationSide !== 'right') throw new Error('invalid championClearSpeculationSide');
   // Diagnostic opt-in (runner only): the right side plays seed xor this value (distinct pieces); null keeps one seed for both.
   if (rightSeedXor !== null && !(Number.isSafeInteger(rightSeedXor) && rightSeedXor > 0 && rightSeedXor <= 0xffffffff)) throw new Error('invalid rightSeedXor');
   // The fresh-incoming option of one side: the runner opt-in above, else the product setting FRESH INCOMING
@@ -257,6 +264,12 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   const earlySpeculation = (id) => typeof championEarlySpeculation === 'function'
     ? championEarlySpeculation(id) === true : championEarlySpeculation !== false;
   const rgSpike = (id) => (typeof championRgSpike === 'function' ? championRgSpike(id) ?? null : null);
+  // Diagnostic opt-in (runner only): `championExternalDecision(id)` returns null or an async function that decides
+  // that F14-core side instead of the core: given { decision, queueDepth, opponentB2b } (the amount-only decision
+  // state at lock time and the opponent's public B2B count) it answers { moves } in CC2 move form,
+  // the preferred move first; no moves is no controller input. Such a side never asks or speculates on the core; its
+  // core session is still opened, since INPUT planning runs on that session's resolution worker.
+  const externalDecision = (id) => (typeof championExternalDecision === 'function' ? championExternalDecision(id) ?? null : null);
   const rgRule = (id) => (typeof championRgRule === 'function' ? championRgRule(id) ?? null : null);
   const rgH1 = (id) => typeof championRgH1 === 'function' && championRgH1(id) === true;
   // H1's input for a side (undefined without H1): the opponent's public B2B count now.
@@ -427,6 +440,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
               wait: rgWait(id), rule: rgRule(id), ...(rgH1(id) ? { h1: true } : {}), ...(parameters[id].rgCbEnabled === true ? { balanced: true } : {}) })];
           }));
           const fresh = Object.fromEntries(IDS.map(id => [id, freshFor(parameters, id)]));
+          const clearSpeculation = Object.fromEntries(IDS.map(id => [id,
+            types[id] === 'cc2-s2-champion' && (championClearSpeculationSide === null || championClearSpeculationSide === id)]));
           current = { sessionId, keys: IDS.map(id => `${sessionId}/${id}`), types, parameters, turnMatch,
             // A turn match removes natural gravity: the piece then waits where
             // the player leaves it and only a hard drop locks it, which is the
@@ -435,7 +450,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
               stallPenaltyForgivenessId: stallPenalty.enabled && stallPenalty.penalty === 'penalty-line' ? 'left' : null,
               initialGarbageById: handicapTerrain === null ? {} : { [humanSide]: handicapGarbageCells(handicapTerrain) },
               handlingById: types.left === 'human' ? { left: humanEngineHandling(body.humanControls) } : {} }), closed: false, failure: null,
-            rg, rgPools, fresh, lockDue: Object.fromEntries(IDS.map(id => [id, lockTimeDueSides === null || lockTimeDueSides.includes(id)])), h1Rows: {}, jobs: {}, ready: {}, plans: {}, proposals: {}, speculations: {}, f14Requests: 0, pathWaits: {}, naturalLockChecks: {}, lastLock: {}, lockCounts: {}, misses: {}, leadFrames: {}, paceDeadline: {}, saved: null, maxTurns: body.maxTurns ?? null,
+            rg, rgPools, fresh, lockDue: Object.fromEntries(IDS.map(id => [id, lockTimeDueSides === null || lockTimeDueSides.includes(id)])),
+            clearSpeculation, h1Rows: {}, jobs: {}, ready: {}, plans: {}, proposals: {}, speculations: {}, f14Requests: 0, pathWaits: {}, naturalLockChecks: {}, lastLock: {}, lockCounts: {}, misses: {}, leadFrames: {}, paceDeadline: {}, saved: null, maxTurns: body.maxTurns ?? null,
             selections: {}, cachedPlans: {}, incomingObserved: {}, incomingWait: {}, freshRedecisions: {}, stallPenalty: { ...stallPenalty, rows: 0,
               forcedLockPending: false, dueFrame: stallPenalty.enabled ? 60 / stallPenalty.pps : null },
             diagnostics: Object.fromEntries(IDS.map(id => [id,
@@ -445,6 +461,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 inputPlanReuses: 0, decisionMs: 0, planningMs: 0,
                 incomingChanges: 0, incomingWaitSamples: 0, incomingWaitFrames: 0, incomingWaitMaxFrames: 0, incomingStaleAdoptions: 0,
                 ...(fresh[id] ? { incomingStaleDueAdoptions: 0, incomingRedecisions: 0 } : {}),
+                // Clear speculation (present only on its side): speculations past arrived rows, and those that served the next piece.
+                ...(clearSpeculation[id] ? { championClearSpeculations: 0, championClearSpeculationHits: 0 } : {}),
                 // LOW PPS BOOST (present only while ON): the selections it raised this side to, 0 when it does not apply.
                 ...(id in lowPpsBoost ? { lowPpsBoostSelections: lowPpsBoost[id] } : {}),
                 // PPS BAND AUTO (present only while ON): the form it took, 'fresh', 'boost' or 'none'.
@@ -767,9 +785,11 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
         queueRefillsByBag: INPUT_EXECUTION_PROFILE.id === 's2-input-execution/2',
         // The queue-prefix rerank came after profile-B and is not offered to it.
         queuePrefixSpeculation: queuePrefixSpeculation(id) && payload.profile.profileId !== PROFILE_B_PROFILE_ID,
+        clearSpeculation: session.clearSpeculation[id] === true && payload.profile.profileId !== PROFILE_B_PROFILE_ID,
         publicBagState: publicBagState(id),
       });
-      return next && session.rg[id] ? { ...next, request: withRgDiagnostics(session, id, next.request) } : next;
+      const marked = next && decision.incoming.dueThisLockRows > 0 ? { ...next, dueClear: true } : next;
+      return marked && session.rg[id] ? { ...marked, request: withRgDiagnostics(session, id, marked.request) } : marked;
     } catch {
       return null;
     }
@@ -792,12 +812,13 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
       response, response.diagnostics?.rootChildValues ?? null, ...(session.rg[id].h1 ? [speculation.h1Threat ?? opponentThreat(session, id)] : []));
   }
   function speculate(session, id, sessionKey, type, proposed) {
-    const { request, queuePrefix } = proposed.next;
+    const { request, queuePrefix, dueClear = false } = proposed.next;
     proposed.next = null;
-    const speculation = { start: request.start, execution: request.execution, queuePrefix,
+    const speculation = { start: request.start, execution: request.execution, queuePrefix, dueClear,
       ...(session.rg[id] && proposed.rgBasis ? { request, rgBasis: { placement: proposed.rgBasis.placement } } : {}) };
     session.speculations[id] = speculation;
     session.diagnostics[id].championSpeculations++;
+    if (dueClear) session.diagnostics[id].championClearSpeculations++;
     // The learned rule's listing for the predicted next piece (only a
     // learned-rule client created with `prelist` has it). This piece's RG decision is already made.
     if (session.rg[id]) session.rg[id].prelist(request.selector);
@@ -881,7 +902,17 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
         const decisionStarted = now();
         const savedState = structuredClone(state);
         let response;
-        if (F14_CORE_TYPES.has(type)) {
+        const external = externalDecision(id);
+        if (external !== null) {
+          // The session INPUT planning resolves on (prepareSessions skips a key that is already open).
+          await runtime.prepareSessions({ sessions: [{ sessionKey, type, f14: true }] });
+          if (!live(session)) return;
+          const answer = await external({ decision: structuredClone(decision), queueDepth: parameters.queueDepth,
+            opponentB2b: session.round.publicB2b(IDS.find(other => other !== id)) });
+          if (!Array.isArray(answer?.moves)) throw new Error('external INPUT decision returned no move list');
+          proposed = answer.moves.length === 0 ? { identity, state: savedState, status: 'no-input', evidence: structuredClone(answer.evidence ?? null) }
+            : { identity, state: savedState, moves: structuredClone(answer.moves) };
+        } else if (F14_CORE_TYPES.has(type)) {
           // The same SELECTION / THINK TIME / QUEUE DEPTH the other CC2 bots
           // take here; THINK TIME is fitted to the pace like theirs.
           const profile = withProfileOverrides(id, createChampionProfile({ ...parameters, thinkMs: !parameters.thinkTimeEnabled ? parameters.thinkMs
@@ -917,8 +948,10 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
               if (!isRerankFallback(error)) throw error;
             }
           }
-          if (usedRerank) session.diagnostics[id][speculationHit ? 'championSpeculationHits' : 'championReranks']++;
-          else {
+          if (usedRerank) {
+            session.diagnostics[id][speculationHit ? 'championSpeculationHits' : 'championReranks']++;
+            if (speculationHit && speculated.dueClear) session.diagnostics[id].championClearSpeculationHits++;
+          } else {
             // A fresh search replaces what the core retains.
             delete session.speculations[id];
             decided = await runtime.decideF14(payload);

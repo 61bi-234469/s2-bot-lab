@@ -121,8 +121,11 @@ const START_COUNTDOWN_STEP_MS = 300;
 // A finished 1P game keeps its final board and its WIN / LOSE / DRAW result on
 // screen this long before the next game's countdown. No key shortens it, so a
 // stray press right after the end cannot carry play into the next game.
-const ROUND_RESULT_HOLD_MS = 3000;
+const ROUND_RESULT_HOLD_MS = 4000;
 const ROUND_RESULT_TICK_MS = 100;
+// Halfway through the hold the next game is opened behind the result, so its
+// fields, queues and HUD replace the finished game's before the countdown.
+const ROUND_RESULT_PREPARE_MS = ROUND_RESULT_HOLD_MS / 2;
 const INPUT_ACTION_KEYS = Object.freeze({
   MoveLeft: "moveLeft",
   MoveRight: "moveRight",
@@ -233,6 +236,9 @@ let startCountdown = null;
 /* The result a finished 1P game shows before the next one opens, or null. Its
    `then` opens that next game; a hold that is cancelled never calls it. */
 let roundResultHold = null;
+// The next game opened during a result hold and not yet launched:
+// { generation, promise, game, settled }.
+let preparedSeriesGame = null;
 /* Game actions held during the start countdown. Keyup removes an action, so
    only keys that are physically still down at GO become frame-zero input. */
 const countdownHeldActions = new Set();
@@ -1501,6 +1507,7 @@ async function performStartMatch({ excludedRandomSeed = null } = {}) {
   matchAutoplay = false;
   matchRunning = false;
   matchSeries = null;
+  preparedSeriesGame = null;
   renderMatchSaveButton();
   matchGeneration += 1;
   cancelInputPump();
@@ -2015,7 +2022,9 @@ function handleHumanKeyUp(event) {
     return;
   }
   if (inputHumanActive()) {
-    handleInputAction(action, "keyup");
+    // A game opened behind the result hold is not running yet; a release then
+    // has no press in that game to end.
+    if (matchRunning) handleInputAction(action, "keyup");
   } else if (action !== null) pieceRepeat.end(action);
 }
 
@@ -2075,6 +2084,48 @@ function createMatchSeries({ excludedRandomSeed = null } = {}) {
 async function startSeriesGame() {
   if (matchRoundFinalization !== null || matchSeries === null || matchSeriesWinner() !== null) return;
   cancelRoundResultHold();
+  const prepared = preparedSeriesGame;
+  preparedSeriesGame = null;
+  let game = null;
+  if (prepared !== null && prepared.generation === matchGeneration) game = await prepared.promise;
+  else game = await openSeriesGame();
+  if (game === null) return;
+  await launchSeriesGame(game);
+}
+
+/* Opens the next game halfway through a result hold. Its boards, queues and
+   HUD are painted, but matchRunning stays false and the clock stays stopped, so
+   keys, the opponent and the stall budget all still wait for the hold to end
+   and the countdown to run. With no next game nothing is opened. */
+function prepareSeriesGame() {
+  if (preparedSeriesGame !== null || matchRoundFinalization !== null || matchSeries === null ||
+      matchSeriesWinner() !== null) return;
+  const prepared = { generation: null, promise: null, game: null, settled: false };
+  preparedSeriesGame = prepared;
+  const opening = openSeriesGame();
+  prepared.generation = matchGeneration;
+  renderMatchRunButton();
+  prepared.promise = opening.then((game) => {
+    prepared.game = game;
+    return game;
+  }).finally(() => {
+    prepared.settled = true;
+    if (preparedSeriesGame === prepared) renderMatchRunButton();
+  });
+  prepared.promise.catch((error) => {
+    if (preparedSeriesGame !== prepared) return;
+    preparedSeriesGame = null;
+    if (prepared.generation === matchGeneration) handleMatchError(error);
+  });
+}
+
+function seriesGamePreparing() {
+  return preparedSeriesGame !== null && !preparedSeriesGame.settled;
+}
+
+/* Starts the game's server session and paints its first position. Play itself
+   begins in launchSeriesGame(). Returns null when a RESET superseded it. */
+async function openSeriesGame() {
   // Every server session owns a generation. A previous round's late `/step`
   // reply is ignored without delaying this start or sharing its in-flight gate.
   const generation = ++matchGeneration;
@@ -2111,7 +2162,7 @@ async function startSeriesGame() {
     if (inputMode && typeof body.sessionId === "string") void fetch(`${INPUT_MATCH_ENDPOINT}/close`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: body.sessionId }),
     }).catch(() => {});
-    return;
+    return null;
   }
   if (matchSeries.replayMeta === null && body.replayMeta !== null && body.replayMeta !== undefined) {
     matchSeries.replayMeta = structuredClone(body.replayMeta);
@@ -2123,13 +2174,6 @@ async function startSeriesGame() {
   matchPlaybackElapsedMs = body.metricElapsedMs;
   matchComputeRatio = 1;
   matchComputeLimited = false;
-  matchRunning = true;
-  // A round a person is on opens behind a countdown, which is the one stretch of
-  // a started round where nothing may advance yet.
-  // The countdown exists so a real-time round starts on GO rather than on the
-  // moment the server answered. A turn match has no clock to start, and its
-  // first turn waits for whoever owns it.
-  const opensWithCountdown = body.humanSide !== null && matchAutoplay && !turnMatchActive();
   if (inputMode) {
     inputMatchState = {
       sessionId: body.sessionId,
@@ -2145,12 +2189,31 @@ async function startSeriesGame() {
       pumpRequested: false,
     };
     inputEventSequence = 0;
-    elements["match-step"].disabled = opensWithCountdown;
-  } else {
-    elements["match-step"].disabled = body.humanSide !== null;
-    if (body.humanSide !== null) startHumanGame(body);
+  } else if (body.humanSide !== null) {
+    startHumanGame(body);
   }
+  elements["match-step"].disabled = true;
   renderMatch(body);
+  return { generation, body, inputMode };
+}
+
+async function launchSeriesGame({ generation, body, inputMode }) {
+  if (generation !== matchGeneration) return;
+  // An opened game may have waited out the rest of a result hold or a pause,
+  // so its clock and playback deadline start from now, still stopped.
+  matchClock = createMatchClock(performance.now());
+  matchPlaybackDeadlineMs = performance.now();
+  matchRunning = true;
+  // A game opened behind the hold may have been painted while paused.
+  renderMatchStatus();
+  renderTurnIndicator();
+  // A round a person is on opens behind a countdown, which is the one stretch of
+  // a started round where nothing may advance yet.
+  // The countdown exists so a real-time round starts on GO rather than on the
+  // moment the server answered. A turn match has no clock to start, and its
+  // first turn waits for whoever owns it.
+  const opensWithCountdown = body.humanSide !== null && matchAutoplay && !turnMatchActive();
+  elements["match-step"].disabled = inputMode ? opensWithCountdown : body.humanSide !== null;
   if (opensWithCountdown) {
     // The board is already painted and the clock is still stopped, so the round
     // simply waits here. A RESET taken during the countdown releases it and is
@@ -2246,8 +2309,8 @@ function applyCountdownInputs() {
 
 /* Shows a finished 1P game's result over its final board. The next game opens
    when the hold runs out; RESET, PAUSE, a mode switch and a new start cancel it
-   instead. */
-function holdRoundResult(summaryOrLabel, then) {
+   instead. `prepare`, when given, runs once halfway through the hold. */
+function holdRoundResult(summaryOrLabel, then, prepare = null) {
   cancelRoundResultHold();
   const summary = typeof summaryOrLabel === "string"
     ? { label: summaryOrLabel, leftWins: 0, rightWins: 0, firstTo: 1, draws: 0, humanSide: "left", winnerSide: null, seriesOver: false }
@@ -2255,6 +2318,7 @@ function holdRoundResult(summaryOrLabel, then) {
   const hold = {
     timer: null,
     tickTimer: null,
+    prepareTimer: null,
     then,
     summary,
     expiresAt: performance.now() + ROUND_RESULT_HOLD_MS,
@@ -2263,6 +2327,11 @@ function holdRoundResult(summaryOrLabel, then) {
   renderRoundResult(summary, ROUND_RESULT_HOLD_MS);
   hold.timer = setTimeout(() => endRoundResultHold(hold), ROUND_RESULT_HOLD_MS);
   if (!summary.seriesOver) scheduleRoundResultTick(hold);
+  if (prepare !== null) {
+    hold.prepareTimer = setTimeout(() => {
+      if (roundResultHold === hold) prepare();
+    }, ROUND_RESULT_PREPARE_MS);
+  }
 }
 
 function scheduleRoundResultTick(hold) {
@@ -2286,6 +2355,7 @@ function cancelRoundResultHold() {
   roundResultHold = null;
   clearTimeout(hold.timer);
   if (hold.tickTimer !== null) clearTimeout(hold.tickTimer);
+  if (hold.prepareTimer !== null) clearTimeout(hold.prepareTimer);
   renderRoundResult(null);
 }
 
@@ -2358,6 +2428,11 @@ function renderRoundResult(summary, remainingMs = 0) {
   }
   container.hidden = false;
   if (container.dataset) container.dataset.result = summary.label.toLowerCase();
+  // The band covers exactly the field headers. Their height depends on the
+  // viewport (they wrap to two lines on narrow screens), and every tick of the
+  // hold re-reads it.
+  const header = container.parentElement?.querySelector?.(".match-player header");
+  if (header && container.style) container.style.height = `${header.offsetHeight}px`;
   if (elements["match-round-result-label"]) {
     elements["match-round-result-label"].textContent = summary.label;
   }
@@ -2748,11 +2823,16 @@ async function finishSeriesGame(view) {
     }
     renderMatchRunButton();
     if (!matchAutoplay) return;
+    // Once the next game has been opened behind the hold, the generation is its own.
     const openNextGame = () => {
-      if (matchAutoplay && generation === matchGeneration) beginSeriesGame().catch(handleMatchError);
+      const current = generation === matchGeneration || preparedSeriesGame?.generation === matchGeneration;
+      if (matchAutoplay && current) beginSeriesGame().catch(handleMatchError);
+    };
+    const prepareNextGame = () => {
+      if (matchAutoplay && generation === matchGeneration) prepareSeriesGame();
     };
     if (resultSummary === null) setTimeout(openNextGame, 0);
-    else holdRoundResult(resultSummary, openNextGame);
+    else holdRoundResult(resultSummary, openNextGame, prepareNextGame);
   }).catch((error) => {
     if (generation === matchGeneration) handleMatchError(error);
   }).finally(() => {
@@ -2842,6 +2922,7 @@ function handleMatchError(error) {
   matchAutoplay = false;
   matchRunning = false;
   matchStarting = false;
+  preparedSeriesGame = null;
   matchSeries = completedInputSeries;
   if (matchSeries) matchSeries.failed = true;
   cancelHumanMatchBotStep();
@@ -2886,6 +2967,7 @@ async function resetMatch({ restartCurrentGame = false, rerollRandomSeed = false
   const inputSessionId = inputMatchState?.sessionId ?? lastMatchView?.sessionId ?? null;
   matchRunning = false;
   matchStarting = restartCurrentGame;
+  preparedSeriesGame = null;
   matchSeries = preservedSeries;
   matchRoundStatus = "";
   renderMatchSaveButton();
@@ -3032,7 +3114,7 @@ function matchSeriesActive() {
 /* One button covers the whole match lifecycle: start, pause, resume. An
    in-flight step is left to finish; it simply does not schedule a successor. */
 function toggleMatchRun() {
-  if (matchStarting || matchRoundFinalization !== null) return;
+  if (matchStarting || matchRoundFinalization !== null || seriesGamePreparing()) return;
   if (!matchSeriesActive()) {
     startMatch();
     return;
@@ -3077,7 +3159,7 @@ function renderMatchRunButton() {
   button.dataset.state = state;
   button.textContent = { start: "START MATCH", running: "PAUSE", paused: "RESUME" }[state];
   button.setAttribute("aria-pressed", String(state === "running"));
-  button.disabled = matchStarting || matchRoundFinalization !== null;
+  button.disabled = matchStarting || matchRoundFinalization !== null || seriesGamePreparing();
   renderTurnIndicator();
 }
 

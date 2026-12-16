@@ -7,7 +7,7 @@ import { guiStateToCanonical } from "./gui-state.mjs";
 import { fullStateKey } from "./state-keys.mjs";
 import { applyTransition } from "./transition.mjs";
 import { createF14LeafConversionGatedProfile } from "./s2-f14-compat-browser.mjs";
-import { BACKUP_CONSISTENCY_CHAMPION_PROFILE_ARGS, CHAMPION_PROFILE_ARGS, SPSA_V7_CHAMPION_PROFILE_ARGS, SPSA_V10_CHAMPION_PROFILE_ARGS, TREE_REUSE_CHAMPION_PROFILE_ARGS, PREVIOUS_CHAMPION_PROFILE_ARGS, REN_GAIN_CHAMPION_PROFILE_ARGS, SPSA_V1_CHAMPION_PROFILE_ARGS, SPSA_V2_CHAMPION_PROFILE_ARGS } from "./champion-identity.mjs";
+import { BACKUP_CONSISTENCY_CHAMPION_PROFILE_ARGS, CHAMPION_PROFILE_ARGS, SPSA_V7_CHAMPION_PROFILE_ARGS, SPSA_V10_CHAMPION_PROFILE_ARGS, SPSA_V11_CHAMPION_PROFILE_ARGS, TREE_REUSE_CHAMPION_PROFILE_ARGS, PREVIOUS_CHAMPION_PROFILE_ARGS, REN_GAIN_CHAMPION_PROFILE_ARGS, SPSA_V1_CHAMPION_PROFILE_ARGS, SPSA_V2_CHAMPION_PROFILE_ARGS } from "./champion-identity.mjs";
 import { EVALUATION_SCORE_SEMANTICS, evaluatorModelIdentity, extractEvaluationFeatures, scoreEvaluationFeatures } from "./evaluation.mjs";
 
 export { CHAMPION_PROFILE_ARGS, createChampionBaseProfile } from "./champion-identity.mjs";
@@ -25,8 +25,10 @@ export const CHAMPION_QUEUE_MAXIMUM = 28;
  * SPSA v1 tuned profile (2026-09-26), the SPSA v2 tuned profile (2026-09-26..27)
  * the REN attack gain profile (2026-09-27..30), Legacy backup consistency
  * (2026-09-30..10-03, Sold Slear), 2,048 selections with tree reuse
- * (2026-10-03..10), the SPSA v7 weights (2026-10-10..20) and the SPSA v10
- * weights (native development champion 2026-10-19..20). */
+ * (2026-10-03..10), the SPSA v7 weights (2026-10-10..20), the SPSA v10
+ * weights (native development champion 2026-10-19..20) and the SPSA v11
+ * weights (Sold Slear 1.4, 2026-10-20..12-16). The current champion (Sold
+ * Slear 1.5) runs the SPSA v11 profile; it differs only in TTRM INPUT. */
 const F14_CORE_BASE_PROFILES = Object.freeze({
   "cc2-s2-champion-profile-b": () => createPublicCompatProfile(),
   "cc2-s2-champion-previous": () => createF14LeafConversionGatedProfile(PREVIOUS_CHAMPION_PROFILE_ARGS),
@@ -37,6 +39,7 @@ const F14_CORE_BASE_PROFILES = Object.freeze({
   "cc2-s2-champion-tree-reuse": () => createF14LeafConversionGatedProfile(TREE_REUSE_CHAMPION_PROFILE_ARGS),
   "cc2-s2-champion-spsa-v7": () => createF14LeafConversionGatedProfile(SPSA_V7_CHAMPION_PROFILE_ARGS),
   "cc2-s2-champion-spsa-v10": () => createF14LeafConversionGatedProfile(SPSA_V10_CHAMPION_PROFILE_ARGS),
+  "cc2-s2-champion-spsa-v11": () => createF14LeafConversionGatedProfile(SPSA_V11_CHAMPION_PROFILE_ARGS),
   "cc2-s2-champion": () => createF14LeafConversionGatedProfile(CHAMPION_PROFILE_ARGS),
 });
 export const F14_CORE_BOT_TYPES = Object.freeze(Object.keys(F14_CORE_BASE_PROFILES));

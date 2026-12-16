@@ -142,12 +142,16 @@ export function championInputMoves(response, { current = null, holdAvailable = t
  * next queue needs a piece that is not visible yet.
  */
 export function predictChampionNextRequest(decision, request, response, { profile, queueDepth,
-  queueRefillsByBag = false, queuePrefixSpeculation = false, publicBagState = false } = {}) {
+  queueRefillsByBag = false, queuePrefixSpeculation = false, publicBagState = false, clearSpeculation = false } = {}) {
   if (response?.status !== "move" || response.selectedPlacement == null) return null;
-  if (decision.incoming.dueThisLockRows > 0) return null;
+  const due = decision.incoming.dueThisLockRows > 0;
+  if (due && clearSpeculation !== true) return null;
   const state = { ...guiStateToCanonical(decisionStateToSyntheticGui(decision)), rulesetId: decision.rulesetId };
   const transition = applyTransition(state, { kind: "placement", placement: response.selectedPlacement }, decision.rulesetId);
   if (transition.legality?.legal !== true || transition.nextState?.pieces?.current == null) return null;
+  // The synthetic state has no garbage packets. Only a clear guarantees that
+  // no due rows materialize. The real request still supplies rerank amounts.
+  if (due && !(transition.lockResult?.lines > 0)) return null;
   const next = createS2AmountOnlyDecisionState(transition.nextState);
   const publicQueue = [next.pieces.current, ...next.pieces.known].filter((piece) => piece != null);
   const predicted = createChampionInputRequest(championVisibleState(next, queueDepth),

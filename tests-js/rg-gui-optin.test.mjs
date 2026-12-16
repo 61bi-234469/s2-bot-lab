@@ -19,7 +19,7 @@ test("RG (EXPERIMENTAL): only the current champion offers it, off by default and
   assert.equal(normalizeBotParameters("cc2-s2-champion", { rgEnabled: true }).rgEnabled, true);
   assert.equal(Object.hasOwn(fairComparisonBotParameters("cc2-s2-champion", { rgEnabled: true }), "rgEnabled"), false);
   assert.ok(botParameterCapability("cc2-s2-champion").parameters.some((p) => p.key === "rgEnabled"));
-  for (const former of ["cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-profile-b"]) {
+  for (const former of ["cc2-s2-champion-spsa-v11", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-profile-b"]) {
     assert.throws(() => normalizeBotParameters(former, { rgEnabled: true }), /unsupported .* parameter rgEnabled/);
   }
 });
@@ -108,7 +108,7 @@ test("FRESH INCOMING: only the current champion offers it, off by default and le
   assert.equal(normalizeBotParameters("cc2-s2-champion", { freshIncomingEnabled: true }).freshIncomingEnabled, true);
   assert.equal(Object.hasOwn(fairComparisonBotParameters("cc2-s2-champion", { freshIncomingEnabled: true }), "freshIncomingEnabled"), false);
   assert.ok(botParameterCapability("cc2-s2-champion").parameters.some((p) => p.key === "freshIncomingEnabled"));
-  for (const former of ["cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-profile-b"]) {
+  for (const former of ["cc2-s2-champion-spsa-v11", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-profile-b"]) {
     assert.throws(() => normalizeBotParameters(former, { freshIncomingEnabled: true }), /unsupported .* parameter freshIncomingEnabled/);
   }
 });
@@ -123,7 +123,7 @@ test("RG-CB (EXPERIMENTAL): only the current champion offers it, off by default,
   assert.throws(() => normalizeBotParameters("cc2-s2-champion", { rgEnabled: true, rgCbEnabled: true }), /cannot both be enabled/);
   assert.equal(Object.hasOwn(fairComparisonBotParameters("cc2-s2-champion", { rgCbEnabled: true }), "rgCbEnabled"), false);
   assert.ok(botParameterCapability("cc2-s2-champion").parameters.some((p) => p.key === "rgCbEnabled"));
-  for (const former of ["cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-profile-b"]) {
+  for (const former of ["cc2-s2-champion-spsa-v11", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-profile-b"]) {
     assert.throws(() => normalizeBotParameters(former, { rgCbEnabled: true }), /unsupported .* parameter rgCbEnabled/);
   }
   const boostParams = normalizeBotParameters("cc2-s2-champion", { ppsEnabled: true, pps: 3, selectionEnabled: true, selectionLimit: 2048, lowPpsBoostEnabled: true, rgCbEnabled: true });

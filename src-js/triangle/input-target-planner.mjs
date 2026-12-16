@@ -512,35 +512,86 @@ export function lastSafeFrameBeforeNaturalLock(decision, movement, frame, {
 // wrappers, and the rotation observer's rotate wrappers and `falling` accessor.
 const TRIAL_WRAPPED = ['falling', 'hold', 'hardDrop', 'rotateCW', 'rotateCCW', 'rotate180'];
 
-function neutralEngine(decision, movement, timeProgression = true, naturalGravity = true, prepared = {}) {
-  const options = inputExecutionOptions({ seed: 0, timeProgression, naturalGravity });
-  // `prepared` lives for one planInputTarget call (same decision, movement and
-  // options), and its trials run one after another, so they share one Engine.
-  // Each trial first puts back the properties the previous trial wrapped
-  // (no wrapper or observer survives; trials add no event listener) and then
-  // restores the snapshot, which rewrites every field play changes.
-  let engine = prepared.engine;
-  if (engine === undefined) {
-    engine = new Engine(buildEngineConfig(options, []));
-    prepared.engine = engine;
-    prepared.engineKeys = new Set(Object.keys(engine));
-    prepared.boardKeys = new Set(Object.keys(engine.board));
-    prepared.wrapped = TRIAL_WRAPPED.map(name => [name, Object.getOwnPropertyDescriptor(engine, name)]);
-  } else {
-    for (const [name, descriptor] of prepared.wrapped) Object.defineProperty(engine, name, descriptor);
-    for (const name of Object.keys(engine)) if (!prepared.engineKeys.has(name)) delete engine[name];
-    for (const name of Object.keys(engine.board)) if (!prepared.boardKeys.has(name)) delete engine.board[name];
+// The neutral Engine's options depend only on the two gravity flags (seed 0,
+// default profile and handling), and neutralEngine only reads them:
+// buildEngineConfig copies scalars, so no Engine keeps a reference. Each of the
+// four combinations is built once and shared frozen. A non-boolean flag is
+// never cached and still gets inputExecutionOptions' own validation error.
+const neutralOptionsCache = new Map();
+
+function neutralOptions(timeProgression, naturalGravity) {
+  if (typeof timeProgression !== 'boolean' || typeof naturalGravity !== 'boolean') {
+    return inputExecutionOptions({ seed: 0, timeProgression, naturalGravity });
   }
+  const cacheKey = Number(timeProgression) * 2 + Number(naturalGravity);
+  let options = neutralOptionsCache.get(cacheKey);
+  if (!options) {
+    options = inputExecutionOptions({ seed: 0, timeProgression, naturalGravity });
+    Object.freeze(options.handling);
+    neutralOptionsCache.set(cacheKey, Object.freeze(options));
+  }
+  return options;
+}
+
+// One neutral Engine per gravity-flag pair serves every forecast and planner
+// trial of this module instance. They run one after another and synchronously
+// (no trial starts while another one runs), and none keeps the Engine or a
+// reference into it after it returns: forecasts copy the movement out
+// (projectInputPublicMovement) and trials copy their poses, events and lock.
+// Each use first puts back the properties the previous use wrapped (no
+// wrapper or observer survives; uses add no event listener), drops own keys
+// added since construction (board.add), then restores a snapshot, which
+// rewrites every field play changes. `template` is the Engine's snapshot taken
+// right after construction, without its board: each call starts from a copy
+// of it, as it used to start from a newly built Engine's snapshot.
+const neutralEngines = new Map();
+
+function neutralEngineSlot(timeProgression, naturalGravity, options) {
+  const slotKey = Number(timeProgression) * 2 + Number(naturalGravity);
+  let slot = neutralEngines.get(slotKey);
+  if (slot === undefined) {
+    const engine = new Engine(buildEngineConfig(options, []));
+    const { board: _emptyBoard, ...template } = engine.snapshot();
+    slot = { engine, template, engineKeys: new Set(Object.keys(engine)), boardKeys: new Set(Object.keys(engine.board)),
+      wrapped: TRIAL_WRAPPED.map(name => [name, Object.getOwnPropertyDescriptor(engine, name)]) };
+    neutralEngines.set(slotKey, slot);
+    return slot;
+  }
+  const { engine } = slot;
+  for (const [name, descriptor] of slot.wrapped) Object.defineProperty(engine, name, descriptor);
+  for (const name of Object.keys(engine)) if (!slot.engineKeys.has(name)) delete engine[name];
+  for (const name of Object.keys(engine.board)) if (!slot.boardKeys.has(name)) delete engine.board[name];
+  return slot;
+}
+
+// The public board as Engine board rows. Engine.fromSnapshot deep-copies the
+// rows and nothing else reads or writes them, so the rows of the last board
+// seen are shared by the next snapshot of the same board (the forecast and the
+// plan of one job, and repeated jobs for one piece).
+let lastSnapshotBoard = { cells: null, rows: null };
+
+function snapshotBoardRows(cells) {
+  if (lastSnapshotBoard.cells !== cells) {
+    lastSnapshotBoard = { cells, rows: Array.from({ length: 40 }, (_, y) => Array.from({ length: 10 }, (_, x) => {
+      const symbol = cells[y * 10 + x];
+      return symbol === '_' ? null : { mino: symbol === 'G' ? 'gb' : symbol.toLowerCase() };
+    })) };
+  }
+  return lastSnapshotBoard.rows;
+}
+
+function neutralEngine(decision, movement, timeProgression = true, naturalGravity = true, prepared = {}) {
+  const options = neutralOptions(timeProgression, naturalGravity);
+  // `prepared` lives for one planInputTarget call (same decision, movement and
+  // options); its trials share the slot's Engine and one snapshot.
+  const { engine, template } = neutralEngineSlot(timeProgression, naturalGravity, options);
   // This snapshot originates here with constant seeds and an empty queue of
   // garbage. It is never a referee snapshot or a public cache identity.
   // Engine.fromSnapshot copies every field this neutral snapshot carries
   // (IGE players are empty here), so later trials never see edits.
   if (!prepared.snapshot) {
-    const snapshot = engine.snapshot();
-    snapshot.board = Array.from({ length: 40 }, (_, y) => Array.from({ length: 10 }, (_, x) => {
-      const symbol = decision.board.cells[y * 10 + x];
-      return symbol === '_' ? null : { mino: symbol === 'G' ? 'gb' : symbol.toLowerCase() };
-    }));
+    const snapshot = structuredClone(template);
+    snapshot.board = snapshotBoardRows(decision.board.cells);
     snapshot.falling = structuredClone(movement.falling);
     snapshot.input = structuredClone(movement.input);
     for (const field of ['subframe', 'hold', 'holdLocked', 'lastSpin', 'lastWasClear', 'glock', 'state']) snapshot[field] = movement[field];

@@ -275,23 +275,27 @@ input[type="number"]:disabled { border-color: var(--line-dim); color: #4a504a; c
    gauges stay readable around it, which is the point of holding the round. */
 .match-countdown { position: absolute; left: 50%; top: 50%; z-index: 3; transform: translate(-50%, -50%); min-width: 1.5em; padding: 10px 22px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: clamp(52px, 9vw, 96px); font-weight: 700; line-height: 1; text-align: center; pointer-events: none; }
 .match-countdown[data-step="go"] { border-color: var(--accent); color: var(--accent); }
-/* 1P round settlement card: compact, colour-coded, and carries both the
-   series progress and the next-round timer so the middle score is not simply
-   hidden without replacement. */
-.match-round-result { position: absolute; left: 50%; top: 50%; z-index: 3; transform: translate(-50%, -50%); display: grid; gap: 6px; justify-items: center; min-width: 196px; max-width: min(260px, 84vw); padding: 10px 14px; border: 1px solid var(--line); background: var(--panel); color: var(--text); text-align: center; pointer-events: none; }
+/* 1P round settlement band: one strip over the two field headers, so both
+   boards, HOLD and NEXT stay in view under it. It carries the series progress
+   and the next-round timer, and its height is set to the header's own. */
+.match-round-result { position: absolute; left: 0; right: 0; top: 0; z-index: 3; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; align-content: center; justify-content: center; gap: 2px 12px; min-height: 22px; padding: 0 10px; overflow: hidden; border: 1px solid var(--line); background: var(--panel); color: var(--text); white-space: nowrap; pointer-events: none; }
 .match-round-result[hidden] { display: none; }
 .match-round-result[data-result="win"] { border-color: var(--green); background: #0c1711; }
 .match-round-result[data-result="lose"] { border-color: var(--red); background: #180d0d; }
 .match-round-result[data-result="draw"] { border-color: var(--accent); background: #17130a; }
-.match-round-result-label { font-size: clamp(28px, 4.5vw, 44px); font-weight: 700; line-height: 1; letter-spacing: .08em; }
+.match-round-result-label { font-size: 13px; font-weight: 700; line-height: 1; letter-spacing: .12em; }
 .match-round-result[data-result="win"] .match-round-result-label { color: var(--green); }
 .match-round-result[data-result="lose"] .match-round-result-label { color: var(--red); }
 .match-round-result[data-result="draw"] .match-round-result-label { color: var(--accent); }
-.match-round-result-score { font-size: 13px; font-weight: 700; letter-spacing: .06em; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.match-round-result-note { color: var(--accent); font-size: 9px; font-weight: 700; letter-spacing: .12em; }
+.match-round-result-score { font-size: 10px; font-weight: 700; line-height: 1; letter-spacing: .06em; font-variant-numeric: tabular-nums; }
+.match-round-result-progress.ft-progress { width: auto; flex: 0 1 auto; min-width: 0; }
+.match-round-result-progress.ft-progress[data-mode="bar"] { width: 140px; }
+.match-round-result-note { color: var(--accent); font-size: 9px; font-weight: 700; line-height: 1; letter-spacing: .12em; }
 .match-round-result-note[hidden] { display: none; }
-.match-round-result-next { display: grid; gap: 4px; width: 100%; padding-top: 5px; border-top: 1px solid var(--line-dim); color: var(--muted); font-size: 10px; letter-spacing: .06em; font-variant-numeric: tabular-nums; }
-.match-round-result-bar { width: 100%; height: 3px; background: var(--line-dim); }
+.match-round-result-next { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 9px; line-height: 1; letter-spacing: .06em; font-variant-numeric: tabular-nums; }
+.match-round-result-bar { position: relative; width: 72px; height: 3px; background: var(--line-dim); }
+/* A faint notch at the halfway mark, where the next game's boards replace the finished ones. */
+.match-round-result-bar::after { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; transform: translateX(-50%); background: rgba(0, 0, 0, .45); }
 .match-round-result-bar[hidden] { display: none; }
 .match-round-result-bar-fill { width: 100%; height: 100%; background: var(--cyan); }
 .match-round-result[data-result="win"] .match-round-result-bar-fill { background: var(--green); }

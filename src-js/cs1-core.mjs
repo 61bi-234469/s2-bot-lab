@@ -23,15 +23,19 @@ export function canonicalize(value) {
 }
 
 function compareCodePoints(left, right) {
-  const a = Array.from(left, (character) => character.codePointAt(0));
-  const b = Array.from(right, (character) => character.codePointAt(0));
-  for (let index = 0; index < Math.min(a.length, b.length); index += 1) {
-    if (a[index] !== b[index]) return a[index] - b[index];
+  // Equal code points occupy the same number of UTF-16 units in both keys.
+  let index = 0;
+  while (index < left.length && index < right.length) {
+    const a = left.codePointAt(index);
+    const b = right.codePointAt(index);
+    if (a !== b) return a - b;
+    index += a > 0xffff ? 2 : 1;
   }
-  return a.length - b.length;
+  return left.length - right.length;
 }
 
 function quote(value) {
+  if (!/["\\\x00-\x1f]/.test(value)) return '"' + value + '"';
   let output = '"';
   for (const character of value) {
     const codePoint = character.codePointAt(0);

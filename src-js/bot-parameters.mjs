@@ -238,12 +238,21 @@ export const BOT_PARAMETER_DEFINITIONS = Object.freeze({
     ].join("\n"),
     parameters: CHAMPION_PARAMETERS,
   }),
-  "cc2-s2-champion": Object.freeze({
-    label: "Sold Slear 1.4 — SPSA v11 guarded clear and B2B weights (current champion)",
+  "cc2-s2-champion-spsa-v11": Object.freeze({
+    label: "Sold Slear 1.4 — SPSA v11 guarded clear and B2B weights (former champion)",
     description: [
-      "由来：2026年10月20日からの現チャンピオンです。SPSA v10 版を土台にしています。",
+      "由来：2026年10月20日〜12月16日のチャンピオンです。SPSA v10 版を土台にしています。",
       "調整・意図：v7 が APP だけを目的に決めた重み 10 個（ライン消去の種類ごとの重み 1〜4 ライン、Quad 用の縦穴の深さ、B2B の維持と継続、コンボ火力、ミニスピンの 1 ライン消去、T の無駄）を、APP に勝敗の項を加えた自動調整（SPSA v11）で決め直しました。1 ラインだけの通常消去は小さな減点からほぼ 0 に戻り、B2B の維持の加点はやや下がり、T の無駄の減点は強くなりました。",
-      "特徴：判断の仕組み・救済・探索の設定（2,048 selections、tree reuse）は v10 版と同じで、評価の重み 10 個だけが違います。探索量は SELECTION で、置く間隔は PPS で調整できます。開発版で、正式な評価（release-qualified）は受けていません。",
+      "特徴：判断の仕組み・救済・探索の設定（2,048 selections、tree reuse）は v10 版と同じで、評価の重み 10 個だけが違います。TTRM INPUT では、PPS の期限までに落ちるおじゃまを数えて判断します（チャンピオンだったときと同じ）。探索量は SELECTION で、置く間隔は PPS で調整できます。開発版で、正式な評価（release-qualified）は受けていません。",
+    ].join("\n"),
+    parameters: CHAMPION_PARAMETERS,
+  }),
+  "cc2-s2-champion": Object.freeze({
+    label: "Sold Slear 1.5 — clear-aware next-piece speculation (current champion)",
+    description: [
+      "由来：2026年12月16日からの現チャンピオンです。SPSA v11 版（Sold Slear 1.4）を土台にしています。",
+      "調整・意図：TTRM INPUT では、いまの駒を動かしている間に次の駒の探索を先に始めます（先読み）。1.4 は、このロックで届いているおじゃまがせり上がる場面では先読みしませんでした。1.5 は、選んだ手がラインを消すならおじゃまはせり上がらないので、その場面でも先読みします。",
+      "特徴：評価の重み・救済・探索の設定（2,048 selections、tree reuse）は 1.4 と同じで、違いは TTRM INPUT で次の探索を始める時機だけです。探索量は SELECTION で、置く間隔は PPS で調整できます。開発版で、正式な評価（release-qualified）は受けていません。",
     ].join("\n"),
     parameters: CURRENT_CHAMPION_PARAMETERS,
   }),
