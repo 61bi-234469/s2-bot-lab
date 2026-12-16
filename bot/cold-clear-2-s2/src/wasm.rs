@@ -203,13 +203,7 @@ fn handle_request(request: Request) -> Result<Value, &'static str> {
         Request::F14Rerank { request } => {
             let retained = RETAINED_F14.with(|slot| slot.borrow().clone());
             match retained {
-                Some(retained) => Ok(f14::rerank_retained(
-                    request,
-                    &retained.request,
-                    &retained.profile,
-                    &retained.outcome,
-                    retained.input_speculation,
-                )),
+                Some(retained) => Ok(f14::rerank_retained(request, &retained)),
                 None => Ok(f14::rerank_without_retained(request)),
             }
         }

@@ -1262,7 +1262,7 @@ impl RootObjectiveSession {
                 self.counters.facts_cache_misses.fetch_add(1, Ordering::AcqRel);
                 self.counters.witness_lookups.fetch_add(1, Ordering::AcqRel);
                 let witnessed = self.context.index.get(&final_pose_key(&candidate.placement));
-                let evaluation = evaluate_f14_candidate(&candidate_context, candidate, witnessed)?;
+                let evaluation = evaluate_f14_candidate(&candidate_context, candidate, witnessed, None)?;
                 self.counters.conversion_compute_calls.fetch_add(1, Ordering::AcqRel);
                 let mut ranked = evaluation.ranked_input;
                 ranked.selection_score = super::selection_score(
@@ -1873,6 +1873,8 @@ fn witness_tsd(
     })
 }
 
+type ProjectedLock = (EvaluatedLock, F14Pieces, FeatureProjection, f64);
+
 fn project_lock(
     state: &F14PublicState,
     placement: &CanonicalPlacement,
@@ -1882,7 +1884,7 @@ fn project_lock(
     combo: u32,
     b2b: u32,
     multiplier: f64,
-) -> Result<(EvaluatedLock, F14Pieces, FeatureProjection, f64), CompatError> {
+) -> Result<ProjectedLock, CompatError> {
     let (eval, pieces_after) =
         evaluate_lock_once(state, placement, last_rotation, kick_id, kick_offset)?;
     let (projection, solvency) = project_evaluated_lock(state, &eval, combo, b2b, multiplier)?;
@@ -2017,13 +2019,49 @@ pub fn select_f14_public_limited(
 pub(crate) struct PublicRootLockContext {
     state: Arc<F14PublicState>,
     multiplier: f64,
-    index: HashMap<String, ReachPlacement>,
+    index: Arc<HashMap<String, ReachPlacement>>,
     limits: F14RuntimeLimits,
     public_profile: bool,
     core_counters: Option<Arc<CoreDecisionCounters>>,
 }
 
+/// Share the original public snapshot for key comparison and its immutable witnesses.
+#[derive(Clone)]
+pub(crate) struct RetainedSpinIndex {
+    source: Arc<F14PublicState>,
+    public_profile: bool,
+    index: Arc<HashMap<String, ReachPlacement>>,
+}
+
 impl PublicRootLockContext {
+    pub(crate) fn retain_spin_index(&self) -> RetainedSpinIndex {
+        RetainedSpinIndex {
+            source: Arc::clone(&self.state),
+            public_profile: self.public_profile,
+            index: Arc::clone(&self.index),
+        }
+    }
+
+    pub(crate) fn for_rerank(
+        state: &F14PublicState,
+        limits: &F14RuntimeLimits,
+        retained: &RetainedSpinIndex,
+    ) -> Result<Self, CompatError> {
+        let source = &retained.source;
+        // Require the entire public piece state, even for an admitted queue extension.
+        interrupted(Some(limits))?;
+        if !retained.public_profile
+            || source.width != state.width
+            || source.height != state.height
+            || source.visible_height != state.visible_height
+            || source.board_cells != state.board_cells
+            || source.pieces != state.pieces
+        {
+            return Self::for_profile(state, limits, true);
+        }
+        Self::from_checked(Arc::new(state.clone()), limits.clone(), true, Some(&retained.index))
+    }
+
     pub(crate) fn new(
         state: &F14PublicState,
         limits: &F14RuntimeLimits,
@@ -2035,7 +2073,7 @@ impl PublicRootLockContext {
         if state.pieces.current.is_none() || !state.pieces.hold_available {
             return Err(CompatError::PieceUnavailable);
         }
-        Self::from_checked(Arc::new(state.clone()), limits.clone(), true)
+        Self::from_checked(Arc::new(state.clone()), limits.clone(), true, None)
     }
 
     /// Ranking-owned public context. Built before search; `new()` stays public-only.
@@ -2051,7 +2089,7 @@ impl PublicRootLockContext {
         if state.pieces.current.is_none() {
             return Err(CompatError::PieceUnavailable);
         }
-        Self::from_checked(Arc::new(state.clone()), limits.clone(), public_profile)
+        Self::from_checked(Arc::new(state.clone()), limits.clone(), public_profile, None)
     }
 
     pub(crate) fn owned(
@@ -2066,23 +2104,27 @@ impl PublicRootLockContext {
         if state.pieces.current.is_none() {
             return Err(CompatError::PieceUnavailable);
         }
-        Self::from_checked(state, limits, public_profile)
+        Self::from_checked(state, limits, public_profile, None)
     }
 
     fn from_checked(
         state: Arc<F14PublicState>,
         limits: F14RuntimeLimits,
         public_profile: bool,
+        retained: Option<&Arc<HashMap<String, ReachPlacement>>>,
     ) -> Result<Self, CompatError> {
         let multiplier = resolve_f14_multiplier(&state.time)?;
-        let index = spin_index(
-            &state.board_cells,
-            state.width,
-            state.height,
-            &state.pieces,
-            Some(&limits),
-            public_profile,
-        )?;
+        let index = match retained {
+            Some(index) => Arc::clone(index),
+            None => Arc::new(spin_index(
+                &state.board_cells,
+                state.width,
+                state.height,
+                &state.pieces,
+                Some(&limits),
+                public_profile,
+            )?),
+        };
         Ok(Self {
             state,
             multiplier,
@@ -2204,6 +2246,20 @@ pub fn conversion_facts_for_lock(
     post_spin_policy: PostSpinPolicy,
     multiplier: f64,
 ) -> Result<ConversionLockFacts, CompatError> {
+    conversion_facts_with_projection(state, accepted_placement, witnessed, limits,
+        public_profile, post_spin_policy, multiplier, None)
+}
+
+fn conversion_facts_with_projection(
+    state: &F14PublicState,
+    accepted_placement: &CanonicalPlacement,
+    witnessed: Option<&ReachPlacement>,
+    limits: Option<&F14RuntimeLimits>,
+    public_profile: bool,
+    post_spin_policy: PostSpinPolicy,
+    multiplier: f64,
+    verified: Option<ProjectedLock>,
+) -> Result<ConversionLockFacts, CompatError> {
     let (placement, last_rotation, kick_index, kick_id, kick_offset) =
         if let Some(witness) = witnessed {
             (
@@ -2219,17 +2275,28 @@ pub fn conversion_facts_for_lock(
     crate::s2_audit::post_stage_conversion_compute();
     // One lock evaluation serves the actual projection and both
     // counterfactuals; only the chain input differs between them.
-    let (eval, pieces_after) =
-        evaluate_lock_once(state, &placement, last_rotation, kick_id.as_deref(), kick_offset)?;
-    let (actual, solvency) =
-        project_evaluated_lock(state, &eval, state.combo, state.b2b, multiplier)?;
-    let (no_ren, _) = project_evaluated_lock(state, &eval, 0, state.b2b, multiplier)?;
-    let (withheld, _) = project_evaluated_lock(state, &eval, state.combo, 0, multiplier)?;
+    let (eval, pieces_after, actual, solvency) = match verified {
+        Some(lock) => lock,
+        None => project_lock(state, &placement, last_rotation, kick_id.as_deref(),
+            kick_offset, state.combo, state.b2b, multiplier)?,
+    };
     let realised = |projection: &FeatureProjection| {
         projection.outgoing_after_cancel + projection.cancelled_rows
     };
-    let ren_combat_gain = realised(&actual) - realised(&no_ren);
-    let release_value = realised(&actual) - realised(&withheld);
+    // Zeroing an already-zero chain leaves every projection input unchanged.
+    let actual_gain = realised(&actual);
+    let no_ren = if state.combo == 0 {
+        actual_gain
+    } else {
+        realised(&project_evaluated_lock(state, &eval, 0, state.b2b, multiplier)?.0)
+    };
+    let withheld = if state.b2b == 0 {
+        actual_gain
+    } else {
+        realised(&project_evaluated_lock(state, &eval, state.combo, 0, multiplier)?.0)
+    };
+    let ren_combat_gain = actual_gain - no_ren;
+    let release_value = actual_gain - withheld;
     let setup_clear =
         (eval.spin == "mini" && eval.lines >= 1) || (eval.spin == "normal" && eval.lines == 1);
     let target = non_t_all_spin_clear(&placement.piece, eval.spin, eval.lines);
@@ -2368,6 +2435,7 @@ fn evaluate_f14_candidate(
     context: &CandidateContext<'_>,
     accepted: &AcceptedCandidate,
     witnessed: Option<&ReachPlacement>,
+    verified: Option<ProjectedLock>,
 ) -> Result<CandidateEvaluation, CompatError> {
     let CandidateContext {
         state,
@@ -2377,7 +2445,7 @@ fn evaluate_f14_candidate(
         public_profile,
         post_spin_policy,
     } = *context;
-    let facts = conversion_facts_for_lock(
+    let facts = conversion_facts_with_projection(
         state,
         &accepted.placement,
         witnessed,
@@ -2385,6 +2453,7 @@ fn evaluate_f14_candidate(
         public_profile,
         post_spin_policy,
         multiplier,
+        verified,
     )?;
     let board = LockBoardView {
         fidelity: "exact",
@@ -2497,6 +2566,9 @@ fn compose_f14_ranking_with_index(
         .as_deref()
         .ok_or(CompatError::PieceUnavailable)?;
     let interrupt = Cell::new(None::<CompatError>);
+    // Verification can skip ranks. Keep each successful lock with the exact
+    // witness used to project it and consume it only in this ranking pass.
+    let mut verified = Vec::with_capacity(moves.len().min(64));
     let prefix = match build_f14_prefix(
         moves,
         current,
@@ -2505,7 +2577,7 @@ fn compose_f14_ranking_with_index(
             allow_complete_returned_prefix: options.allow_complete_returned_prefix,
             unverifiable: options.unverifiable,
         },
-        |_, _, requested| {
+        |rank, _, requested| {
             if let Err(error) = interrupted(limits) {
                 interrupt.set(Some(error));
                 return Err("interrupted".into());
@@ -2532,7 +2604,10 @@ fn compose_f14_ranking_with_index(
                 state.b2b,
                 multiplier,
             ) {
-                Ok(_) => Ok(placement),
+                Ok(lock) => {
+                    verified.push((rank, witnessed, lock));
+                    Ok(placement)
+                }
                 Err(_) => Err("illegal".into()),
             }
         },
@@ -2554,10 +2629,13 @@ fn compose_f14_ranking_with_index(
     };
     let mut computed = Vec::with_capacity(prefix.accepted.len());
     let mut selected_meta = Vec::with_capacity(prefix.accepted.len());
+    let mut verified = verified.into_iter();
     for accepted in &prefix.accepted {
         interrupted(limits)?;
-        let witnessed = index.get(&final_pose_key(&accepted.placement));
-        let evaluation = evaluate_f14_candidate(&context, accepted, witnessed)?;
+        let (_, witnessed, lock) = verified.next()
+            .filter(|(rank, _, _)| *rank == accepted.cc2_rank as usize)
+            .ok_or(CompatError::RankingBindingMismatch)?;
+        let evaluation = evaluate_f14_candidate(&context, accepted, witnessed, Some(lock))?;
         if let Some(counters) = core_counters {
             counters
                 .conversion_compute_calls
@@ -2931,6 +3009,64 @@ mod tests {
         });
         assert_eq!(audit.legacy_f14_selection_calls, 1);
         assert_eq!(audit.legacy_f14_rescue_calls, 1);
+    }
+
+    #[test]
+    fn retained_spin_index_requires_matching_reachability_inputs() {
+        let state = opening_state(cells_with_bottom_six(), "I", 0);
+        let limits = F14RuntimeLimits {
+            deadline: Instant::now() + std::time::Duration::from_secs(30),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let original = PublicRootLockContext::for_profile(&state, &limits, true).unwrap();
+        let retained = original.retain_spin_index();
+        let rerank = |target: &F14PublicState| PublicRootLockContext::for_rerank(target, &limits, &retained);
+        let mut target = state.clone();
+        target.time.logical_frame = 12000;
+        target.incoming.pending_rows = 4;
+        let reused = rerank(&target).unwrap();
+        assert!(Arc::ptr_eq(&original.index, &reused.index));
+        assert_eq!(reused.state(), &target);
+        assert_eq!(reused.multiplier, resolve_f14_multiplier(&target.time).unwrap());
+
+        let mut changed = state.clone();
+        changed.pieces.known.push("T".into());
+        assert!(!Arc::ptr_eq(&original.index, &rerank(&changed).unwrap().index));
+        changed = state.clone();
+        changed.pieces.hold = Some("O".into());
+        assert!(!Arc::ptr_eq(&original.index, &rerank(&changed).unwrap().index));
+        changed = state.clone();
+        changed.board_cells = "_".repeat(400);
+        assert!(!Arc::ptr_eq(&original.index, &rerank(&changed).unwrap().index));
+        limits.cancel.store(true, Ordering::Release);
+        assert!(matches!(rerank(&state), Err(CompatError::Cancelled)));
+    }
+
+    #[test]
+    fn verified_lock_keeps_original_rank_across_rejected_candidate() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/diagnostics/f14-public-rescue.json"
+        )).unwrap();
+        let state = public_state_from_json(&fixture["selector"]).unwrap();
+        let mut moves = fixture["moves"].as_array().unwrap().clone();
+        let mut invalid = moves[0].clone();
+        invalid["location"]["x"] = serde_json::json!(-10);
+        moves.insert(1, invalid);
+        let mut options = F14SelectOptions::default();
+        options.unverifiable = UnverifiablePolicy::RecordAndSkip;
+        let prefix = compose_f14_ranking(&state, &moves, &options, None, true).unwrap();
+        assert_eq!(prefix.selected_meta.len(), 2);
+        assert_eq!(prefix.selected_meta[1].cc2_rank, 2);
+        let expected = public_rescue_prefix();
+        for (row, reference) in prefix.selected_meta.iter().zip(&expected.selected_meta) {
+            assert_eq!(row.identity, reference.identity);
+            assert_eq!(row.placement, reference.placement);
+            assert_eq!(row.solvency, reference.solvency);
+            assert_eq!(row.s2_score, reference.s2_score);
+        }
+        options.unverifiable = UnverifiablePolicy::FailClosed;
+        assert!(matches!(compose_f14_ranking(&state, &moves, &options, None, true),
+            Err(CompatError::FailClosed)));
     }
 
     #[test]
@@ -3732,6 +3868,33 @@ mod tests {
             }
         }
         moves
+    }
+
+    #[test]
+    fn conversion_gains_match_explicit_chain_projections() {
+        let mut state = opening_state(cells_with_bottom_six(), "I", 0);
+        state.incoming.pending_rows = 8;
+        let (tables, cells) = geometry();
+        let placements = generate_public_reachable(
+            &state.board_cells, 10, 40, &reach_pieces(&state.pieces), cells, tables,
+        ).unwrap();
+        let placement = placements.iter().map(|p| &p.placement).find(|p| {
+            evaluate_lock_once(&state, p, false, None, None).unwrap().0.lines > 0
+        }).unwrap();
+        for (combo, b2b) in [(0, 0), (0, 8), (6, 0), (6, 8)] {
+            state.combo = combo;
+            state.b2b = b2b;
+            let facts = conversion_facts_for_lock(
+                &state, placement, None, None, true, PostSpinPolicy::LegacyF14, 1.0,
+            ).unwrap();
+            let gain = |c, b| {
+                let (_, _, p, _) = project_lock(&state, placement, false, None, None, c, b, 1.0).unwrap();
+                p.outgoing_after_cancel + p.cancelled_rows
+            };
+            let actual = gain(combo, b2b);
+            assert_eq!(facts.ren_combat_gain.to_bits(), (actual - gain(0, b2b)).to_bits());
+            assert_eq!(facts.release_value.to_bits(), (actual - gain(combo, 0)).to_bits());
+        }
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub(crate) struct F14RerankState {
     pub(crate) request: Json,
     pub(crate) profile: Profile,
     pub(crate) outcome: FinishedRootOutcome,
+    pub(crate) spin_index: super::select::RetainedSpinIndex,
     pub(crate) input_speculation: bool,
 }
 
@@ -220,7 +221,8 @@ impl F14Driver {
             self.prepared
                 .root_session
                 .as_ref()
-                .and_then(|session| session.published_outcome())
+                .and_then(|session| session.published_outcome()
+                    .map(|outcome| (outcome, session.context().retain_spin_index())))
         } else {
             None
         };
@@ -243,16 +245,17 @@ impl F14Driver {
             response["reason"].as_str(),
             retained_outcome,
         ) {
-            (Some("move"), _, Some(outcome @ FinishedRootOutcome::Decided(_)))
-            | (Some("root-no-move"), _, Some(outcome @ FinishedRootOutcome::NoCandidates { .. }))
+            (Some("move"), _, Some((outcome @ FinishedRootOutcome::Decided(_), spin_index)))
+            | (Some("root-no-move"), _, Some((outcome @ FinishedRootOutcome::NoCandidates { .. }, spin_index)))
             | (
                 Some("error"),
                 Some("empty-candidates"),
-                Some(outcome @ FinishedRootOutcome::NoCandidates { .. }),
+                Some((outcome @ FinishedRootOutcome::NoCandidates { .. }, spin_index)),
             ) => Some(F14RerankState {
                 request: retained_request,
                 profile: retained_profile,
                 outcome,
+                spin_index,
                 input_speculation: self.input_speculation,
             }),
             _ => None,

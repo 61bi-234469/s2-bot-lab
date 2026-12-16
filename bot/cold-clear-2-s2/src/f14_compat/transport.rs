@@ -1128,11 +1128,10 @@ fn input_queue_prefix_allowed(input_speculation: bool, profile_id: &str) -> bool
 
 pub(crate) fn rerank_retained(
     raw: Json,
-    original_request: &Json,
-    profile: &Profile,
-    retained: &FinishedRootOutcome,
-    input_speculation: bool,
+    saved: &super::driver::F14RerankState,
 ) -> Json {
+    let original_request = &saved.request;
+    let profile = &saved.profile;
     if let Err(response) = admit(&raw, profile) {
         return response;
     }
@@ -1140,7 +1139,7 @@ pub(crate) fn rerank_retained(
         return error(&raw, "unsupported", "f14-rerank-unsupported");
     }
     let allow_input_queue_prefix =
-        input_queue_prefix_allowed(input_speculation, &profile.profile_id);
+        input_queue_prefix_allowed(saved.input_speculation, &profile.profile_id);
     let prefix_search_length =
         match rerank_request_compatible(original_request, &raw, allow_input_queue_prefix) {
             Some(RerankRequestMatch::Exact) => None,
@@ -1151,7 +1150,7 @@ pub(crate) fn rerank_retained(
             None => return error(&raw, "error", "rerank-mismatch"),
         };
 
-    match retained {
+    match &saved.outcome {
         FinishedRootOutcome::NoCandidates {
             nodes,
             completed_selections,
@@ -1176,8 +1175,7 @@ pub(crate) fn rerank_retained(
             if original.native_moves.len() != original.native_values.len() {
                 return compat_error_response(&raw, CompatError::RootOutcomeStatsMismatch);
             }
-            // The native candidate roots are retained, but the ranking context
-            // is rebuilt from the target request just as in a fresh decision.
+            // Only the spin witnesses can be shared with the original ranking.
             // In particular, target time resolves the multiplier and target
             // incoming carries the host's cap-aware pressure projection.
             let state = match composed_public_state(&raw) {
@@ -1196,7 +1194,7 @@ pub(crate) fn rerank_retained(
                 deadline: Instant::now() + Duration::from_millis(hard_millis),
                 cancel: std::sync::Arc::new(AtomicBool::new(false)),
             };
-            let context = match PublicRootLockContext::for_profile(&state, &limits, true) {
+            let context = match PublicRootLockContext::for_rerank(&state, &limits, &saved.spin_index) {
                 Ok(context) => context,
                 Err(compat_error) => return compat_error_response(&raw, compat_error),
             };
@@ -4531,13 +4529,7 @@ mod tests {
                 "pendingRows": incoming_b.0,
                 "dueThisLockRows": incoming_b.1,
             });
-            let reranked = rerank_retained(
-                target.clone(),
-                &retained.request,
-                &retained.profile,
-                &retained.outcome,
-                false,
-            );
+            let reranked = rerank_retained(target.clone(), &retained);
             let fresh = run_f14_driver(&profile, target.clone());
             let mut actual = reranked.clone();
             let mut expected = fresh.clone();
@@ -4584,13 +4576,7 @@ mod tests {
             target["generation"] = json!(3);
             target["selector"]["incoming"] =
                 json!({ "pendingRows": pending_rows, "dueThisLockRows": 0 });
-            let reranked = rerank_retained(
-                target.clone(),
-                &retained.request,
-                &retained.profile,
-                &retained.outcome,
-                false,
-            );
+            let reranked = rerank_retained(target.clone(), &retained);
             let fresh = run_f14_driver(&profile, target);
             assert_eq!(
                 reranked["ranking"]["rescueApplied"], rescue_applied,
@@ -4637,24 +4623,14 @@ mod tests {
         let retained = retained.expect("INPUT prefix search retained its result");
         assert!(retained.input_speculation);
 
-        let reranked = rerank_retained(
-            real.clone(),
-            &retained.request,
-            &retained.profile,
-            &retained.outcome,
-            retained.input_speculation,
-        );
+        let reranked = rerank_retained(real.clone(), &retained);
         assert_eq!(reranked["status"], "move", "{reranked}");
         assert_eq!(reranked["search"]["queueLength"], 13);
         assert_eq!(reranked["search"]["searchedQueueLength"], 13);
 
-        let without_opt_in = rerank_retained(
-            real,
-            &retained.request,
-            &retained.profile,
-            &retained.outcome,
-            false,
-        );
+        let mut retained = retained;
+        retained.input_speculation = false;
+        let without_opt_in = rerank_retained(real, &retained);
         assert_eq!(
             without_opt_in["reason"], "rerank-mismatch",
             "{without_opt_in}"
@@ -4701,7 +4677,7 @@ mod tests {
             let mut target = source.clone();
             target["requestId"] = json!("root-values-rerank");
             target["generation"] = json!(3);
-            rerank_retained(target, &retained.request, &retained.profile, &retained.outcome, false)
+            rerank_retained(target, &retained)
         };
         let mut reranked = rerank(&asked);
         assert_eq!(reranked["status"], "move", "{reranked}");
@@ -4736,8 +4712,7 @@ mod tests {
             target["generation"] = json!(3);
             target["selector"]["pieces"]["known"] = json!(known[..revealed]);
             target["selector"]["incoming"] = json!({ "pendingRows": incoming.0, "dueThisLockRows": incoming.1 });
-            let reranked = rerank_retained(target.clone(), &retained.request, &retained.profile, &retained.outcome, false,
-            );
+            let reranked = rerank_retained(target.clone(), &retained);
             let mut actual = reranked.clone();
             let mut expected = run_f14_driver(&profile, target);
             without_timing_fields(&mut actual);
@@ -4749,8 +4724,7 @@ mod tests {
         changed["requestId"] = json!("rerank-next-start");
         changed["start"]["hold"] = json!("T");
         changed["selector"]["pieces"]["hold"] = json!("T");
-        let refused = rerank_retained(changed, &retained.request, &retained.profile, &retained.outcome, false,
-        );
+        let refused = rerank_retained(changed, &retained);
         assert_eq!(refused["reason"], "rerank-mismatch", "{refused}");
     }
 
@@ -4771,12 +4745,7 @@ mod tests {
         changed["selector"]["incoming"] = json!({ "pendingRows": 4, "dueThisLockRows": 0 });
         changed["selector"]["board"]["visibleHeight"] = json!(21);
         changed["selector"]["board"]["bufferHeight"] = json!(19);
-        let response = rerank_retained(
-            changed,
-            &retained.request,
-            &retained.profile,
-            &retained.outcome, false,
-        );
+        let response = rerank_retained(changed, &retained);
         assert_eq!(response["status"], "error");
         assert_eq!(response["reason"], "rerank-mismatch");
     }
@@ -4807,12 +4776,7 @@ mod tests {
             "pendingRows": 19,
             "dueThisLockRows": 0,
         });
-        let reranked = rerank_retained(
-            target.clone(),
-            &retained.request,
-            &retained.profile,
-            &retained.outcome, false,
-        );
+        let reranked = rerank_retained(target.clone(), &retained);
         let mut fresh_driver = F14Driver::start(profile.clone(), target.clone()).unwrap();
         fresh_driver.work(16);
         let fresh = fresh_driver.finish_early();

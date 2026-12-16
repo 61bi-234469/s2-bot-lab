@@ -439,6 +439,9 @@ impl Freestyle {
                         root_edge,
                         pending_rows_before_lock,
                     );
+                    let conversion_noop = |reward: &Reward, scale: f64| {
+                        leaf_conversion_is_noop(reward, scale, u32::from(combo_before), info.combo, b2b_before)
+                    };
                     if let (Some(scale), Some(max_height)) =
                         (leaf_conversion_scale, leaf_conversion_max_height)
                     {
@@ -446,6 +449,7 @@ impl Freestyle {
                             occupied_height(&state.board),
                             leaf_conversion_root_pressure_rows,
                         );
+                        if !conversion_noop(&reward, scale) {
                         add_leaf_conversion_reward_when_safe(
                             &mut reward,
                             Some(scale),
@@ -464,7 +468,8 @@ impl Freestyle {
                                 )
                             },
                         )?;
-                    } else if leaf_conversion_scale.is_some() {
+                        }
+                    } else if leaf_conversion_scale.is_some_and(|scale| !conversion_noop(&reward, scale)) {
                         add_leaf_conversion_reward(&mut reward, leaf_conversion_scale, || {
                             legacy_conversion_facts(
                                 combo_before,
@@ -711,7 +716,7 @@ fn evaluate_with_surge(
     let cutout_count = state.bag.contains(Piece::T) as usize
         + (state.reserve == Piece::T) as usize
         + (state.bag.len() <= 3) as usize;
-    for _ in 0..cutout_count {
+    for index in 0..cutout_count {
         let location =
             well_known_tslot(&state.board);
         let location = match location {
@@ -720,12 +725,21 @@ fn evaluate_with_surge(
         };
         let mut board = state.board;
         board.place(location);
-        eval += weights.tslot[board.line_clears().count_ones() as usize];
-        if board.line_clears().count_ones() > 1 {
-            board.remove_lines(board.line_clears());
+        let clears = board.line_clears();
+        let lines = clears.count_ones() as usize;
+        let bonus = weights.tslot[lines];
+        eval += bonus;
+        if lines > 1 {
+            board.remove_lines(clears);
             state.board = board;
         } else if enable_tslot_nonmutating_dedup {
             // The next iteration would score the identical non-mutating preview.
+            break;
+        } else {
+            // Same board for the entire tail. Keep each f32 rounding point.
+            for _ in index + 1..cutout_count {
+                eval += bonus;
+            }
             break;
         }
     }
@@ -1075,6 +1089,33 @@ fn add_leaf_conversion_reward(
     }
     reward.value = OrderedFloat(next);
     Ok(())
+}
+
+/// True when the leaf conversion cannot change `reward`, so its projection (three
+/// amount-only transitions) is skipped. Without a continuing REN and with a B2B
+/// below the high-Surge threshold, every branch but `Other` is ruled out (the
+/// setup-bridge and high-Surge skips need one of the two), and `Other` adds a zero
+/// term. When that zero leaves the reward's bits unchanged, every outcome of the
+/// full path (a failed projection, no branch, an early skip, the zero term) is the
+/// same no-op. A non-finite scale or reward, or a zero that changes the reward's
+/// sign keep the full path.
+fn leaf_conversion_is_noop(
+    reward: &Reward,
+    scale: f64,
+    combo_before: u32,
+    combo_after: u32,
+    b2b_before: u32,
+) -> bool {
+    if !scale.is_finite() {
+        return false;
+    }
+    let continuing_ren = combo_before >= 1 && combo_after > combo_before;
+    if continuing_ren || b2b_before >= F12_MIN_B2B_BEFORE {
+        return false;
+    }
+    let value = reward.value.0;
+    let zero_term = (scale * ADJUSTMENT_SCALE * 0.0) as f32;
+    value.is_finite() && (value + zero_term).to_bits() == value.to_bits()
 }
 
 fn add_leaf_conversion_reward_when_safe(
@@ -2146,6 +2187,43 @@ mod amount_exchange_tests {
         }
     }
 
+
+    #[test]
+    fn leaf_conversion_noop_skips_only_what_the_full_path_leaves_unchanged() {
+        let base = |combo_before: u8, combo_after: u32, b2b_before: u32, lines: u32, spin: Spin| {
+            let info = projected_conversion_info(lines, spin, combo_after, b2b_before, b2b_before.max(1), 0);
+            legacy_conversion_facts(combo_before, combo_after, b2b_before, b2b_before.max(1), 0, 0, &info, true)
+        };
+        let mut skipped = 0;
+        for scale in [0.25, -0.25, 0.0, f64::NAN] {
+            for value in [0.0f32, -0.0, 1.5, -2.25, f32::INFINITY, f32::NAN] {
+                for (combo_before, combo_after) in [(0u8, 0u32), (0, 1), (2, 0), (3, 4), (5, 5)] {
+                    for b2b_before in [0, 3, 5, 6, 9] {
+                        for (lines, spin) in [(0, Spin::None), (1, Spin::None), (2, Spin::Full), (1, Spin::Mini), (4, Spin::None)] {
+                            let reward = Reward { value: OrderedFloat(value) };
+                            if !leaf_conversion_is_noop(&reward, scale, u32::from(combo_before), combo_after, b2b_before) {
+                                continue;
+                            }
+                            skipped += 1;
+                            let mut full = reward;
+                            let result = add_leaf_conversion_reward(&mut full, Some(scale),
+                                || base(combo_before, combo_after, b2b_before, lines, spin));
+                            assert!(result.is_ok());
+                            assert_eq!(full.value.0.to_bits(), value.to_bits(), "{scale} {value} {combo_before} {combo_after} {b2b_before} {lines}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(skipped > 0);
+        // A continuing REN, a high B2B, a sign-changing zero, a non-finite scale or reward keep the full path.
+        let reward = |v: f32| Reward { value: OrderedFloat(v) };
+        assert!(!leaf_conversion_is_noop(&reward(1.0), 0.25, 3, 4, 0));
+        assert!(!leaf_conversion_is_noop(&reward(1.0), 0.25, 0, 0, F12_MIN_B2B_BEFORE));
+        assert!(!leaf_conversion_is_noop(&reward(-0.0), 0.25, 0, 0, 0));
+        assert!(!leaf_conversion_is_noop(&reward(1.0), f64::NAN, 0, 0, 0));
+        assert!(!leaf_conversion_is_noop(&reward(f32::NAN), 0.25, 0, 0, 0));
+    }
     #[test]
     fn zero_incoming_ren_gain_is_zero_by_default_and_positive_as_pre_cancel_attack() {
         // TSD continuing a REN (combo 3 -> 4), B2B 1 -> 2, no incoming rows.
