@@ -31,12 +31,16 @@ function harness({ seriesOver = false } = {}) {
     mode: 'match',
     startCountdown: null,
     roundResultHold: null,
+    preparedSeriesGame: null,
+    prepares: 0,
+    prepareSeriesGame: () => { context.prepares += 1; },
     countdownHeldActions: new Set(),
     matchSeries: { rounds: [], completed: 0, totalTurns: 0, leftWins: 0, rightWins: 0, draws: 0, config: { firstTo: 3 } },
     elements: {
       'match-status': { textContent: '' },
       'match-countdown': { textContent: '', hidden: true, dataset: {} },
-      'match-round-result': { hidden: true, dataset: {} },
+      'match-round-result': { hidden: true, dataset: {}, style: {},
+        parentElement: { querySelector: (selector) => (selector === '.match-player header' ? { offsetHeight: 24 } : null) } },
       'match-round-result-label': { textContent: '' },
       'match-round-result-score': { textContent: '' },
       'match-round-result-progress': {},
@@ -78,7 +82,7 @@ function harness({ seriesOver = false } = {}) {
     humanInputEnabled: () => false,
     startHumanAction: () => {},
   });
-  extract(context, 'ROUND_RESULT_HOLD_MS', 'ROUND_RESULT_TICK_MS', 'renderStartCountdown',
+  extract(context, 'ROUND_RESULT_HOLD_MS', 'ROUND_RESULT_TICK_MS', 'ROUND_RESULT_PREPARE_MS', 'renderStartCountdown',
     'ftProgressMode', 'renderFtProgress', 'renderRoundResult',
     'holdRoundResult', 'scheduleRoundResultTick', 'endRoundResultHold', 'cancelRoundResultHold',
     'roundResultLabel', 'matchCountingDown', 'handleHumanKeyDown', 'pauseMatchAutoplay', 'finishSeriesGame');
@@ -102,22 +106,40 @@ test('a finished 1P game shows its result before the next game opens', async () 
   assert.equal(app.elements['match-round-result-label'].textContent, 'LOSE');
   assert.equal(app.elements['match-round-result'].dataset.result, 'lose');
   assert.equal(app.elements['match-round-result'].hidden, false);
+  assert.equal(app.elements['match-round-result'].style.height, '24px', 'the band covers exactly the field headers');
   assert.equal(app.elements['match-round-result-score'].textContent, '1P 0 - 1 BOT · FT3');
-  assert.equal(app.elements['match-round-result-next-text'].textContent, 'NEXT ROUND IN 3s');
+  assert.equal(app.elements['match-round-result-next-text'].textContent, 'NEXT ROUND IN 4s');
   assert.equal(app.elements['match-round-result-bar'].style.width, '100.0%');
   assert.equal(app.elements['match-round-result-bar-wrap'].hidden, false);
   assert.equal(app.starts, 0, 'the next game waits for the hold');
   const [hold, tick] = app.timers;
-  assert.equal(hold.delayMs, 3000);
+  assert.equal(hold.delayMs, 4000);
   assert.equal(tick.delayMs, 100);
-  app.now = 2100;
+  app.now = 3100;
   tick.callback();
   assert.equal(app.elements['match-round-result-next-text'].textContent, 'NEXT ROUND IN 1s');
-  assert.equal(app.elements['match-round-result-bar'].style.width, '30.0%');
+  assert.equal(app.elements['match-round-result-bar'].style.width, '22.5%');
   hold.callback();
   await null;
   assert.equal(app.starts, 1);
   assert.equal(app.elements['match-round-result'].hidden, true);
+});
+
+test('halfway through the hold the next game is opened behind the result', async () => {
+  const app = harness();
+  await finish(app, finishedView('right'));
+  const [hold, , prepare] = app.timers;
+  assert.equal(prepare.delayMs, 2000);
+  assert.equal(app.prepares, 0);
+  app.now = 2000;
+  prepare.callback();
+  assert.equal(app.prepares, 1);
+  assert.equal(app.starts, 0, 'opening the next game does not start it');
+  assert.equal(app.elements['match-round-result'].hidden, false, 'the result stays up');
+  app.preparedSeriesGame = { generation: ++app.matchGeneration, settled: true };
+  hold.callback();
+  await null;
+  assert.equal(app.starts, 1, 'the opened game owns the generation the hold started it under');
 });
 
 test('game keys pressed during the hold do not shorten it', async () => {
@@ -144,8 +166,10 @@ test('PAUSE during the hold keeps the next game closed', async () => {
   assert.equal(app.elements['match-round-result'].dataset.result, 'draw');
   app.pauseMatchAutoplay();
   assert.equal(app.elements['match-round-result'].hidden, true);
+  assert.equal(app.timers[2].cleared, true, 'the halfway opening is cancelled with the hold');
   app.timers[0].callback();
   assert.equal(app.starts, 0);
+  assert.equal(app.prepares, 0);
 });
 
 test('the deciding game shows its result without opening another game', async () => {
@@ -156,6 +180,7 @@ test('the deciding game shows its result without opening another game', async ()
   assert.equal(app.elements['match-round-result-note'].hidden, false);
   assert.equal(app.elements['match-round-result-next-text'].textContent, 'SERIES FINISHED');
   assert.equal(app.elements['match-round-result-bar-wrap'].hidden, true);
+  assert.equal(app.timers.length, 1, 'no countdown tick and no next game to open');
   app.timers[0].callback();
   assert.equal(app.starts, 0);
   assert.equal(app.elements['match-round-result'].hidden, true);
@@ -186,10 +211,57 @@ test('FT progress switches mode cleanly by target length and flags match point',
   assert.equal(app.elements['match-round-result-note'].hidden, false);
 });
 
-test('the settlement card ships hidden, stays flat, and never takes input', () => {
+test('the settlement band ships hidden, sits on the headers, stays flat, and never takes input', () => {
   assert.match(markup, /<div class="match-round-result" id="match-round-result"[^>]* hidden>/);
   const rule = styles.match(/\.match-round-result \{[^}]*\}/);
   assert.ok(rule, '.match-round-result is not styled');
   assert.match(rule[0], /pointer-events: none;/);
+  assert.match(rule[0], /left: 0; right: 0; top: 0;/);
   assert.doesNotMatch(rule[0], /shadow|gradient|blur|animation/);
+});
+
+function launchHarness() {
+  const context = vm.createContext({
+    matchRoundFinalization: null,
+    matchSeries: { completed: 1 },
+    matchGeneration: 1,
+    preparedSeriesGame: null,
+    roundResultHold: null,
+    opens: 0,
+    launched: [],
+    async openSeriesGame() {
+      context.opens += 1;
+      return { generation: ++context.matchGeneration, open: context.opens };
+    },
+    async launchSeriesGame(game) { context.launched.push(game); },
+    matchSeriesWinner: () => null,
+    cancelRoundResultHold() {},
+    renderMatchRunButton() {},
+    handleMatchError: (error) => { throw error; },
+  });
+  extract(context, 'startSeriesGame', 'prepareSeriesGame', 'seriesGamePreparing');
+  return context;
+}
+
+test('the game opened behind the hold is the one launched, never a second session', async () => {
+  const app = launchHarness();
+  app.prepareSeriesGame();
+  assert.equal(app.opens, 1);
+  assert.equal(app.seriesGamePreparing(), true, 'the run button waits for the open');
+  await app.preparedSeriesGame.promise;
+  assert.equal(app.seriesGamePreparing(), false);
+  await app.startSeriesGame();
+  assert.equal(app.opens, 1);
+  assert.deepEqual(app.launched.map((game) => game.open), [1]);
+  assert.equal(app.preparedSeriesGame, null);
+});
+
+test('a game opened before a RESET is not launched', async () => {
+  const app = launchHarness();
+  app.prepareSeriesGame();
+  await app.preparedSeriesGame.promise;
+  app.matchGeneration += 1;
+  await app.startSeriesGame();
+  assert.equal(app.opens, 2);
+  assert.deepEqual(app.launched.map((game) => game.open), [2]);
 });

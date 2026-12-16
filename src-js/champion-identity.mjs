@@ -132,9 +132,11 @@ export const SPSA_V10_CHAMPION_PROFILE_ARGS = Object.freeze({
   }),
 });
 
-// The current champion (2026-10-20): the SPSA v10 champion with the ten SPSA v7
-// keys retuned again by SPSA for attack per piece and wins.
-export const CHAMPION_PROFILE_ARGS = Object.freeze({
+// The SPSA v11 champion (Sold Slear 1.4, champion 2026-10-20..12-16): the SPSA
+// v10 champion with the ten SPSA v7 keys retuned again by SPSA for attack per
+// piece and wins. The former-champion GUI bot cc2-s2-champion-spsa-v11 since
+// 2026-12-16.
+export const SPSA_V11_CHAMPION_PROFILE_ARGS = Object.freeze({
   ...SPSA_V10_CHAMPION_PROFILE_ARGS,
   weightOverrides: Object.freeze({
     ...SPSA_V10_CHAMPION_PROFILE_ARGS.weightOverrides,
@@ -151,7 +153,13 @@ export const CHAMPION_PROFILE_ARGS = Object.freeze({
   }),
 });
 
-/** The champion's gated profile at its default budget (2,048 selections, tree reuse, SPSA v11 weights). */
+// The current champion (Sold Slear 1.5, 2026-12-16): the SPSA v11 champion's
+// profile, unchanged. Only TTRM INPUT differs (src-js/gui-input-match.mjs): the
+// next search also starts early when garbage is due at this lock and the chosen
+// placement clears lines.
+export const CHAMPION_PROFILE_ARGS = SPSA_V11_CHAMPION_PROFILE_ARGS;
+
+/** The champion's gated profile at its default budget (the SPSA v11 champion's profile: 2,048 selections, tree reuse). */
 export function createChampionBaseProfile() {
   return createF14LeafConversionGatedProfile(CHAMPION_PROFILE_ARGS);
 }

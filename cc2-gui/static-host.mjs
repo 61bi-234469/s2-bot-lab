@@ -429,7 +429,7 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
     try { worker.postMessage({ id, type, payload }); }
     catch (error) { pending.delete(id); owner?.delete(id); reject(error); }
   });
-  const configUrl = ["cc2-s2-champion", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-previous", "cc2-s2-champion-profile-b", "cc2-s2-champion-legacy"].includes(engine)
+  const configUrl = ["cc2-s2-champion", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-previous", "cc2-s2-champion-profile-b", "cc2-s2-champion-legacy"].includes(engine)
     ? "./cc2-s2-spawn-integrity-substrate-v2.json"
     : !engine.startsWith("cc2-s2")
       ? null

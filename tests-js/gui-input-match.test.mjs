@@ -47,8 +47,13 @@ test('only raw/chouhy input connections request a native candidate prefix', asyn
 });
 
 function fakeCoreDecision(request, selectedCc2Rank) {
+  // Distinct identities (a symmetric piece can reach one cell set by two placements).
+  const seen = new Set();
   const placements = listS2AmountOnlyPublicReachablePlacements(request.selector)
-    .filter(placement => !placement.usedHold && placement.rotation === 'spawn').slice(0, 4);
+    .filter(placement => !placement.usedHold && placement.rotation === 'spawn')
+    .filter(placement => !seen.has(canonicalize(canonicalPlacementToGuiMove(placement)))
+      && seen.add(canonicalize(canonicalPlacementToGuiMove(placement))))
+    .slice(0, 4);
   const identities = placements.map(placement => canonicalize(canonicalPlacementToGuiMove(placement)));
   const rescueApplied = selectedCc2Rank !== 0;
   return { status: 'move', reason: 'selection-budget', profileId: request.execution.profileId,
@@ -161,7 +166,8 @@ test(`champion INPUT ${rerankMismatch ? 'falls back on rerank mismatch' : 'reran
   const decisions = [];
   const reranks = [];
   const resolutions = [];
-  const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: {
+  const sources = [];
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, championDecisionAudit: (id, { source }) => sources.push(source), runtime: {
     propose: () => assert.fail('the champion never asks a CC2 proposal process'),
     decideF14: async payload => {
       const result = fakeCoreDecision(payload.request, decisions.length === 0 ? 0 : 1);
@@ -201,6 +207,8 @@ test(`champion INPUT ${rerankMismatch ? 'falls back on rerank mismatch' : 'reran
   view = diagnosticStep.body;
   assert.equal(decisions.length, rerankMismatch ? 2 : 1);
   assert.equal(reranks.length, 1);
+  // An accepted rerank answers the piece; only a refused one falls back to a fresh search.
+  assert.deepEqual(sources, rerankMismatch ? ['fresh', 'fresh'] : ['fresh', 'rerank']);
   assert.ok(reranks[0].request.selector.incoming.dueThisLockRows > 0);
   const expected = rerankMismatch ? decisions[1].result : fakeCoreDecision(reranks[0].request, sameTarget ? 0 : 2);
   const lastPlan = resolveInputJob(resolutions.at(-1));
@@ -213,6 +221,40 @@ test(`champion INPUT ${rerankMismatch ? 'falls back on rerank mismatch' : 'reran
     'this incoming-only re-finalization is not a next-piece speculation hit');
   // Every earlier boundary was missed, so no route was cached to reuse.
   assert.equal(view.bots[1].inputExecution.inputPlanReuses, 0);
+  await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
+});
+
+test('champion INPUT answers a speculation hit from the rerank without a fresh search', async () => {
+  const fresh = [];
+  const reranks = [];
+  const audits = [];
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, championDecisionAudit: (id, { request, source }) => audits.push({ request, source }), runtime: {
+    propose: () => assert.fail('the champion never asks a CC2 proposal process'),
+    decideF14: async payload => { fresh.push(payload.request.requestId); return fakeCoreDecision(payload.request, 0); },
+    speculateF14: async payload => fakeCoreDecision(payload.request, 0),
+    rerankF14: async payload => { reranks.push(payload.request.requestId); return fakeCoreDecision(payload.request, 0); },
+    resolveInput: async payload => resolveInputJob(payload),
+    closeSessions: async () => {},
+  } });
+  const { body: started } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: {
+    left: 'human', right: 'cc2-s2-champion', seed: 42, maxTurns: null,
+  } });
+  let view = started;
+  for (let frame = 1; frame <= 2000 && view.bots[1].inputExecution.championSpeculationHits < 3; frame++) {
+    const result = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId: started.sessionId, frame } });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    view = result.body;
+    for (let i = 0; i < 3; i++) await flush();
+  }
+  const execution = view.bots[1].inputExecution;
+  assert.ok(execution.championSpeculationHits >= 3, JSON.stringify(execution));
+  // Each core call answers exactly one decision: a fresh search only for a
+  // fresh decision, never on top of an accepted speculation rerank.
+  const count = source => audits.filter(audit => audit.source === source).length;
+  assert.deepEqual(fresh, audits.filter(audit => audit.source === 'fresh').map(audit => audit.request.requestId));
+  assert.equal(count('speculation'), execution.championSpeculationHits);
+  assert.equal(count('rerank'), execution.championReranks);
+  assert.equal(reranks.length, count('speculation') + count('rerank'));
   await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
 });
 
@@ -1390,6 +1432,32 @@ test('a completed handicap round stays scorable but is refused as .ttrm', async 
   assert.match(ttrm.body.error, /handicap.*\.ttrm/);
 });
 
+// Clear speculation (Sold Slear 1.5) is the current champion's only: Sold Slear 1.4 and the other bots keep the
+// speculation they had. The runner option limits it to one side, and only the current champion has it there too.
+for (const [label, left, right, side, expected] of [
+  ['the current champion only', 'cc2-s2-champion', 'cc2-s2-champion-spsa-v11', null, [true, false]],
+  ['both current-champion sides', 'cc2-s2-champion', 'cc2-s2-champion', null, [true, true]],
+  ['the runner side only', 'cc2-s2-champion', 'cc2-s2-champion', 'right', [false, true]],
+  ['no former champion even on the runner side', 'cc2-s2-champion', 'cc2-s2-champion-spsa-v11', 'right', [false, false]],
+]) test(`clear speculation sides: ${label}`, async () => {
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, championClearSpeculationSide: side, runtime: {
+    propose: () => assert.fail('the champion never asks a CC2 proposal process'),
+    decideF14: async payload => fakeCoreDecision(payload.request, 0),
+    rerankF14: async payload => fakeCoreDecision(payload.request, 1),
+    resolveInput: async payload => resolveInputJob(payload),
+    closeSessions: async () => {},
+  } });
+  const { body: started } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: { left, right, seed: 42, maxTurns: null } });
+  const result = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId: started.sessionId, frame: 1 } });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.bots.map(bot => bot.inputExecution.championClearSpeculations === 0), expected);
+  assert.deepEqual(result.body.bots.map(bot => bot.inputExecution.championClearSpeculationHits === 0), expected);
+});
+
+test('clear speculation runner side must be left, right or null', () => {
+  for (const side of ['both', 'Left', 1]) assert.throws(() => createGuiInputMatchHandlers({ runtime: {}, championClearSpeculationSide: side }), /invalid championClearSpeculationSide/);
+});
+
 // Fresh-incoming diagnostic opt-in: off keeps
 // a planned move across the 4-row packet's maturity and a later 2-row packet; on drops that plan while enough frames
 // remain and decides the piece again on the current rows, at most maxPerPiece times; a lead longer than the wait
@@ -1401,6 +1469,7 @@ test('a completed handicap round stays scorable but is refused as .ttrm', async 
 // PPS BAND AUTO (`ppsBandAutoEnabled`) at PPS LIMIT 1.
 for (const [label, option, freshIncomingSides = null, bySetting = false, rightType = 'cc2-s2-champion', lockTimeDueSides = null] of [['off', null],
   ['off for a former champion', null, null, false, 'cc2-s2-champion-spsa-v10'],
+  ['off for Sold Slear 1.4, the former champion that keeps the lock-time due', null, null, false, 'cc2-s2-champion-spsa-v11'],
   ['off with the lock-time due limited to the left side', null, null, false, 'cc2-s2-champion', ['left']], ['on', { leadFrames: 8, maxPerPiece: 8 }],
   ['on by the product setting', { leadFrames: 8, maxPerPiece: 8 }, null, true],
   ['on by PPS BAND AUTO at PPS LIMIT 1', { leadFrames: 8, maxPerPiece: 8 }, null, 'band'],
@@ -1455,8 +1524,9 @@ test(`fresh incoming ${label}: champion plan across an incoming maturity`, async
   // current champion's request counts them as due at the lock of the PPS deadline (frame 60); the plan's public
   // boundary keeps the amounts of its frame. On, and for a former champion, it decides on the amounts of its frame.
   assert.equal(decisions[0].request.selector.time.piecesPlaced, 0);
-  const lockTimeDue = freshIncoming === null && rightType === 'cc2-s2-champion' && (lockTimeDueSides?.includes('right') ?? true);
+  const lockTimeDue = freshIncoming === null && ['cc2-s2-champion', 'cc2-s2-champion-spsa-v11'].includes(rightType) && (lockTimeDueSides?.includes('right') ?? true);
   assert.equal(stats.lockTimeDueDecisions, lockTimeDue ? 1 : undefined);
+  assert.equal(stats.championClearSpeculations, rightType === 'cc2-s2-champion' ? 0 : undefined);
   assert.deepEqual(decisions[0].request.selector.incoming, lockTimeDue
     ? { pendingRows: 4, dueThisLockRows: 4 } : { pendingRows: 4, dueThisLockRows: 0 });
   if (freshIncoming?.leadFrames === 8 && freshIncoming.maxPerPiece === 8) {

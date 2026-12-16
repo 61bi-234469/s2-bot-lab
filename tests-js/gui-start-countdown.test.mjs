@@ -55,6 +55,9 @@ function harness({ humanSide = 'left', inputMode = false } = {}) {
     inputEventSequence: 0,
     startCountdown: null,
     roundResultHold: null,
+    preparedSeriesGame: null,
+    renderTurnIndicator: () => {},
+    renderMatchStatus: () => {},
     countdownHeldActions: new Set(),
     human: null,
     humanControls: {},
@@ -139,7 +142,8 @@ function harness({ humanSide = 'left', inputMode = false } = {}) {
     'runStartCountdown', 'turnMatchActive', 'humanTurnDue', 'humanCanAct',
     'humanInputEnabled', 'isKeyboardEditingTarget',
     'startHumanAction', 'handleHumanKeyDown', 'handleHumanKeyUp', 'applyCountdownInputs',
-    'activateHumanMatchReset', 'cancelRoundResultHold', 'endRoundResultHold', 'startSeriesGame');
+    'activateHumanMatchReset', 'cancelRoundResultHold', 'endRoundResultHold', 'startSeriesGame',
+    'openSeriesGame', 'launchSeriesGame');
   return context;
 }
 

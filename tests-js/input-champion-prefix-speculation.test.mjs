@@ -27,6 +27,26 @@ function boundaryPosition(queue = boundaryQueue) {
   return { decision, request, response };
 }
 
+test("due rows permit opt-in speculation only on a legal clear, with real state matching still required", () => {
+  const { decision, request, response } = boundaryPosition();
+  const due = { ...decision, incoming: { pendingRows: 12, dueThisLockRows: 6 } };
+  const opts = { profile, queueDepth: 14, queueRefillsByBag: true, queuePrefixSpeculation: true, clearSpeculation: true };
+  assert.equal(predictChampionNextRequest(due, request, response, opts), null);
+  const clear = { ...due, board: { ...due.board, cells: "____GGGGGG" + due.board.cells.slice(10) } };
+  const source = createChampionInputRequest(clear, { requestId: "clear", profile, queueDepth: 14 });
+  const move = { status: "move", selectedPlacement: { piece: "I", rotation: "spawn", x: 0, y: -2, usedHold: false,
+    rotationEvidence: { lastInputWasRotation: false, kickIndex: null, kickId: null, kickOffset: null } } };
+  assert.equal(predictChampionNextRequest(clear, source, move, { ...opts, clearSpeculation: false }), null);
+  const predicted = predictChampionNextRequest(clear, source, move, opts);
+  assert.equal(predicted.queuePrefix, 1);
+  assert.equal(predicted.request.selector.board.cells, decision.board.cells);
+  const retained = { ...predicted.request, queuePrefix: 1 };
+  const real = { ...predicted.request, start: { ...retained.start, queue: [...retained.start.queue, "Z"] },
+    selector: { ...retained.selector, incoming: { pendingRows: 9, dueThisLockRows: 3 } } };
+  assert.equal(isChampionInputSpeculationHit(retained, real), true);
+  assert.equal(isChampionInputSpeculationHit(retained, { ...real, start: { ...real.start, board: source.start.board } }), false);
+});
+
 test("prediction marks a one-piece prefix only for a validated /2 public bag boundary", () => {
   const { decision, request, response } = boundaryPosition();
   assert.equal(request.start.queue.length, 14);

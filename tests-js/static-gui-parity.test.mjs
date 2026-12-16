@@ -114,7 +114,7 @@ async function exerciseStaleOnePlayerProposal(makeSecondError) {
 
 test("static handler lists exactly the INPUT bots and You, unavailable without WASM", async () => {
   const capabilities = await request(createGuiRequestHandlers(), "GET", "/api/bots");
-  assert.deepEqual(capabilities.bots.map((bot) => bot.id), ["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion", "human"]);
+  assert.deepEqual(capabilities.bots.map((bot) => bot.id), ["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion", "human"]);
   assert.ok(capabilities.bots.filter((bot) => bot.id.startsWith("cc2-")).every((bot) => !bot.available));
   const available = await request(createGuiRequestHandlers({ cc2: { decideF14: async () => { throw new Error("must not run"); } } }), "GET", "/api/bots");
   const champion = available.bots.find((bot) => bot.id === "cc2-s2-champion");
@@ -130,6 +130,10 @@ test("static handler lists exactly the INPUT bots and You, unavailable without W
   assert.equal(champion.execution.weightOverrides["normal_clears.1"], "0.0451");
   assert.equal(champion.execution.weightOverrides.holes, "-0.7294");
   assert.equal(champion.execution.budget.selections, 2048);
+  // Sold Slear 1.4 (the SPSA v11 champion) runs exactly the current champion's profile.
+  const spsaV11 = available.bots.find((bot) => bot.id === "cc2-s2-champion-spsa-v11");
+  assert.match(spsaV11.description, /SPSA v11/);
+  assert.deepEqual(spsaV11.execution, champion.execution);
   // The SPSA v10 champion: the same keys with the v7 clear weights.
   const spsaV10 = available.bots.find((bot) => bot.id === "cc2-s2-champion-spsa-v10");
   assert.match(spsaV10.description, /SPSA v10/);
@@ -338,7 +342,7 @@ test("selectors offer the upstream bots, then the project bots oldest to newest"
   const html = await readFile(new URL("../cc2-gui/index.html", import.meta.url), "utf8");
   const optionsFor = (id) => [...(html.match(new RegExp(`<select id="${id}">([\\s\\S]*?)</select>`))?.[1] ?? "")
     .matchAll(/<option value="([^"]+)"/g)].map((match) => match[1]);
-  const orderedBots = ["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion"];
+  const orderedBots = ["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion"];
   assert.deepEqual(new Set(orderedBots), new Set(Object.keys(INPUT_BOT_PROFILES)));
   assert.deepEqual(optionsFor("analysis-bot"), orderedBots);
   assert.doesNotMatch(html, /analysis-engine-profile|analysis-engine-control/);
@@ -361,6 +365,7 @@ const CHAMPION_HISTORY = Object.freeze([
   { id: "cc2-s2-champion-tree-reuse", args: "TREE_REUSE_CHAMPION_PROFILE_ARGS" },
   { id: "cc2-s2-champion-spsa-v7", args: "SPSA_V7_CHAMPION_PROFILE_ARGS" },
   { id: "cc2-s2-champion-spsa-v10", args: "SPSA_V10_CHAMPION_PROFILE_ARGS" },
+  { id: "cc2-s2-champion-spsa-v11", args: "SPSA_V11_CHAMPION_PROFILE_ARGS" },
   { id: "cc2-s2-champion", args: "CHAMPION_PROFILE_ARGS" },
 ]);
 
