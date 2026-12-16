@@ -253,6 +253,11 @@ const F14_CONVERSION_BRANCHES = new Set([
 const F14_SCORE_KEYS = ["cc2Rank", "s2Score", "selectionScore", "solvency", "solvent"];
 const F14_EXTENDED_SCORE_KEYS = [...F14_SCORE_KEYS, "conversionBranch", "conversionUnits"];
 const F14_COMPOSED_FACT_KEYS = [...F14_EXTENDED_SCORE_KEYS, "qualifies", "renCombatGain", "releaseValue", "setupWitnessed", "comboAfter", "b2bAfter", "lines", "spin", "surgeSent", "cancelled"];
+// The sorted key lists a candidate may have, fixed once instead of per candidate.
+const F14_OLD_SHAPE = Object.freeze([...F14_SCORE_KEYS].sort());
+const F14_EXTENDED_SHAPE = Object.freeze([...F14_EXTENDED_SCORE_KEYS].sort());
+const F14_COMPOSED_SHAPE = Object.freeze([...F14_COMPOSED_FACT_KEYS].sort());
+const sameKeys = (keys, shape) => keys.length === shape.length && keys.every((key, i) => key === shape[i]);
 
 function assertF14CandidateScores(response) {
   if (![F14_PUBLIC_PROFILE, CORE_ALLSPIN_PROFILE, RANK_ORDER_PROFILE, ROOT_LEAF_CONVERSION_GATED_PROFILE,
@@ -272,16 +277,13 @@ function assertF14CandidateScores(response) {
   for (const candidate of candidates) {
     if (candidate == null || typeof candidate !== "object" || Array.isArray(candidate)) throw new Error("invalid F14 public ranking candidate");
     const keys = Object.keys(candidate).sort();
-    const oldShape = [...F14_SCORE_KEYS].sort();
-    const extendedShape = [...F14_EXTENDED_SCORE_KEYS].sort();
-    const composedShape = [...F14_COMPOSED_FACT_KEYS].sort();
     if (response.profileId === "f14-composed-ranking-b/1" || response.profileId === ROOT_OBJECTIVE_PROFILE) {
-      if (stableJson(keys) !== stableJson(composedShape)) throw new Error("invalid F14 composed ranking candidate shape");
+      if (!sameKeys(keys, F14_COMPOSED_SHAPE)) throw new Error("invalid F14 composed ranking candidate shape");
     } else if (response.profileId === RANK_ORDER_PROFILE || response.profileId === ROOT_LEAF_CONVERSION_GATED_PROFILE
         || response.profileId === ROOT_LEAF_CONVERSION_PRESSURE_GATED_PROFILE
         || response.profileId === ROOT_LEAF_CONVERSION_GATED_B2B_CHARGE_PROFILE
-        ? stableJson(keys) !== stableJson(extendedShape)
-        : stableJson(keys) !== stableJson(oldShape) && stableJson(keys) !== stableJson(extendedShape)) {
+        ? !sameKeys(keys, F14_EXTENDED_SHAPE)
+        : !sameKeys(keys, F14_OLD_SHAPE) && !sameKeys(keys, F14_EXTENDED_SHAPE)) {
       throw new Error("invalid F14 public ranking candidate shape");
     }
     if (!Number.isSafeInteger(candidate.cc2Rank) || candidate.cc2Rank < 0 || ranks.has(candidate.cc2Rank)
