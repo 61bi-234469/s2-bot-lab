@@ -469,9 +469,14 @@ export function formatInputExecutionTooltip(inputExecution) {
   }
   // PPS BAND AUTO (present only while ON): the form the round's PPS LIMIT picked.
   if (typeof inputExecution.ppsBandAuto === "string") {
-    lines.push(inputExecution.ppsBandAuto === "fresh" ? "PPS BAND AUTO: PPS LIMIT 1 以下 → FRESH INCOMING の動き"
-      : inputExecution.ppsBandAuto === "boost" ? "PPS BAND AUTO: PPS LIMIT 3 以下 → SELECTION LIMIT 4,096 selections"
-        : "PPS BAND AUTO: この設定では働きません");
+    lines.push(inputExecution.ppsBandAuto === "rg-cb-fresh" ? "PPS BAND AUTO: PPS LIMIT 1 以下 → RG-CB（実験的）+ FRESH INCOMING の動き"
+      : inputExecution.ppsBandAuto === "rg-cb" ? "PPS BAND AUTO: PPS LIMIT 1 より大きく 10 以下 → RG-CB（実験的）の動き"
+      : "PPS BAND AUTO: この設定では働きません");
+  }
+  // CRISIS PACE (present only where it applies): early locks and banked frames.
+  const crisisPace = inputExecution.crisisPace;
+  if (crisisPace && typeof crisisPace === "object" && Number.isFinite(crisisPace.earlyLocks)) {
+    lines.push(`CRISIS PACE: 早めに置いた手 ${crisisPace.earlyLocks}回（計 ${crisisPace.earlyFrames}F） / 貯めた時間 計 ${crisisPace.savedFrames}F`);
   }
   // RG / RG-CB (EXPERIMENTAL): how often the spike re-rank changed the core's move, and the time it added.
   const rg = inputExecution.rg;

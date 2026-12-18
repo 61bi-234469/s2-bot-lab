@@ -1465,14 +1465,12 @@ test('clear speculation runner side must be left, right or null', () => {
 // `freshIncomingSides` limits the option
 // to the listed sides; a side outside the list behaves as off.
 // Product setting FRESH INCOMING: the side's
-// `freshIncomingEnabled` gives the same re-decisions as the runner option with leadFrames 8 and maxPerPiece 8, and so does
-// PPS BAND AUTO (`ppsBandAutoEnabled`) at PPS LIMIT 1.
+// `freshIncomingEnabled` gives the same re-decisions as the runner option with leadFrames 8 and maxPerPiece 8.
 for (const [label, option, freshIncomingSides = null, bySetting = false, rightType = 'cc2-s2-champion', lockTimeDueSides = null] of [['off', null],
   ['off for a former champion', null, null, false, 'cc2-s2-champion-spsa-v10'],
   ['off for Sold Slear 1.4, the former champion that keeps the lock-time due', null, null, false, 'cc2-s2-champion-spsa-v11'],
   ['off with the lock-time due limited to the left side', null, null, false, 'cc2-s2-champion', ['left']], ['on', { leadFrames: 8, maxPerPiece: 8 }],
   ['on by the product setting', { leadFrames: 8, maxPerPiece: 8 }, null, true],
-  ['on by PPS BAND AUTO at PPS LIMIT 1', { leadFrames: 8, maxPerPiece: 8 }, null, 'band'],
   ['on with a lead longer than the wait', { leadFrames: 1000, maxPerPiece: 8 }], ['on capped at one re-decision', { leadFrames: 8, maxPerPiece: 1 }],
   ['on for the right side only', { leadFrames: 8, maxPerPiece: 8 }, ['right']], ['on for the left side only', { leadFrames: 8, maxPerPiece: 8 }, ['left']]])
 test(`fresh incoming ${label}: champion plan across an incoming maturity`, async t => {
@@ -1505,7 +1503,7 @@ test(`fresh incoming ${label}: champion plan across an incoming maturity`, async
     closeSessions: async () => {},
   } });
   const { body: started } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: {
-    left: 'human', right: rightType, seed: 42, maxTurns: null, rightParameters: { pps: 1, ...(bySetting === 'band' ? { ppsBandAutoEnabled: true } : bySetting ? { freshIncomingEnabled: true } : {}) },
+    left: 'human', right: rightType, seed: 42, maxTurns: null, rightParameters: { pps: 1, ...(bySetting ? { freshIncomingEnabled: true } : {}) },
   } });
   let view;
   for (let frame = 1; frame <= 90; frame++) {
@@ -1517,7 +1515,7 @@ test(`fresh incoming ${label}: champion plan across an incoming maturity`, async
   }
   const stats = view.bots[1].inputExecution;
   assert.equal(stats.plannedLocks, 1);
-  assert.equal(stats.ppsBandAuto, bySetting === 'band' ? 'fresh' : undefined);
+  assert.equal(stats.ppsBandAuto, undefined);
   const first = resolutions.filter(payload => payload.request.decision.lockTime.piecesPlaced === 0);
   assert.equal(first[0].request.decision.incoming.dueThisLockRows, 0);
   // The first decision is made at frame 1, while the 4 rows of frame 0 still serve their garbage delay. Off, the
@@ -1558,4 +1556,50 @@ test('fresh incoming rejects a malformed option', () => {
     assert.throws(() => createGuiInputMatchHandlers({ runtime: {}, freshIncoming, freshIncomingSides }), /invalid freshIncomingSides/);
   }
   assert.throws(() => createGuiInputMatchHandlers({ runtime: {}, freshIncomingSides: ['left'] }), /invalid freshIncomingSides/);
+});
+
+// CRISIS PACE (`crisisPaceEnabled`): at PPS LIMIT 1 a calm board banks 6 frames a lock (one tenth of the interval)
+// until one interval is banked, and a crisis board spends the bank to lock early, never closer than a quarter interval
+// to the previous lock. Here the right champion receives `rows` garbage rows at frame 0; they rise at its first lock.
+for (const [label, crisisPaceEnabled, rows] of [['off', false, 0], ['on, calm', true, 0], ['on, crisis after rising rows', true, 14]])
+test(`crisis pace ${label}: the frames the champion locks at`, async t => {
+  const tick = Engine.prototype.tick;
+  let receiver;
+  t.mock.method(Engine.prototype, 'tick', function(events) {
+    if (events.some(event => event.type === 'ige' && event.data.type === 'target' && event.data.data.targets[0] === 1)) receiver = this;
+    const extra = rows > 0 && this === receiver && this.frame === 0 ? [
+      { frame: 0, type: 'ige', data: { type: 'interaction', data: { type: 'garbage', amt: rows, size: 1, iid: 1, gameid: 1, ackiid: 0 } } },
+      { frame: 0, type: 'ige', data: { type: 'interaction_confirm', data: { type: 'garbage', iid: 1, gameid: 1, frame: 0 } } },
+    ] : [];
+    return tick.call(this, [...events, ...extra]);
+  });
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: {
+    propose: () => assert.fail('the champion never asks a CC2 proposal process'),
+    decideF14: async payload => fakeCoreDecision(payload.request, 0),
+    resolveInput: async payload => resolveInputJob(payload),
+    closeSessions: async () => {},
+  } });
+  const { body: started } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: {
+    left: 'human', right: 'cc2-s2-champion', seed: 42, maxTurns: null,
+    rightParameters: { pps: 1, ...(crisisPaceEnabled ? { crisisPaceEnabled } : {}) },
+  } });
+  const locks = [];
+  let view;
+  for (let frame = 1; frame <= 260 && locks.length < 3; frame++) {
+    const result = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId: started.sessionId, frame } });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    view = result.body;
+    for (let i = 0; i < 3; i++) await flush();
+    if (view.bots[1].stats.turns > locks.length) locks.push(view.bots[1].lastLock.frame);
+  }
+  const stats = view.bots[1].inputExecution;
+  // Off: every PPS deadline. Calm: 6 frames banked at each lock. Crisis: the 14 rows rise at the first lock, so the
+  // second piece spends the 6 banked frames and the third, with an empty bank, keeps its deadline.
+  assert.deepEqual(locks, !crisisPaceEnabled ? [60, 120, 180] : rows === 0 ? [66, 132, 198] : [66, 120, 180]);
+  assert.deepEqual(stats.crisisPace, !crisisPaceEnabled ? undefined : rows === 0
+    ? { earlyLocks: 0, earlyFrames: 0, savedFrames: 18 } : { earlyLocks: 1, earlyFrames: 6, savedFrames: 6 });
+  // A lock at the frame crisis pace aimed at is not late.
+  assert.equal(stats.deadlineExceededLocks, 0);
+  assert.equal(stats.pacedLocks, 3);
+  await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
 });

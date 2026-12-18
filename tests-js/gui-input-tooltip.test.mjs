@@ -82,10 +82,17 @@ test("input execution tooltip remains useful before fallback evidence exists", (
 
 test("input execution tooltip names the form PPS BAND AUTO took, only while it is on", () => {
   const base = { plannedLocks: 1, fallbackLocks: 0, naturalLocks: 0, lastFallback: null };
-  assert.match(formatInputExecutionTooltip({ ...base, ppsBandAuto: "fresh" }), /PPS BAND AUTO: PPS LIMIT 1 以下 → FRESH INCOMING の動き/);
-  assert.match(formatInputExecutionTooltip({ ...base, ppsBandAuto: "boost" }), /PPS BAND AUTO: PPS LIMIT 3 以下 → SELECTION LIMIT 4,096 selections/);
+  assert.match(formatInputExecutionTooltip({ ...base, ppsBandAuto: "rg-cb-fresh" }), /PPS BAND AUTO: PPS LIMIT 1 以下 → RG-CB（実験的）\+ FRESH INCOMING の動き/);
+  assert.match(formatInputExecutionTooltip({ ...base, ppsBandAuto: "rg-cb" }), /PPS BAND AUTO: PPS LIMIT 1 より大きく 10 以下 → RG-CB（実験的）の動き/);
   assert.match(formatInputExecutionTooltip({ ...base, ppsBandAuto: "none" }), /PPS BAND AUTO: この設定では働きません/);
   assert.doesNotMatch(formatInputExecutionTooltip(base), /PPS BAND AUTO/);
+});
+
+test("input execution tooltip shows CRISIS PACE's early locks and banked frames, only where it applies", () => {
+  const base = { plannedLocks: 1, fallbackLocks: 0, naturalLocks: 0, lastFallback: null };
+  assert.match(formatInputExecutionTooltip({ ...base, crisisPace: { earlyLocks: 2, earlyFrames: 45, savedFrames: 60 } }),
+    /CRISIS PACE: 早めに置いた手 2回（計 45F） \/ 貯めた時間 計 60F/);
+  assert.doesNotMatch(formatInputExecutionTooltip(base), /CRISIS PACE/);
 });
 
 test("renderMatch uses the input execution formatter for the ATK readout tooltip", () => {

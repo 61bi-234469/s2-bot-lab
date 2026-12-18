@@ -75,7 +75,7 @@ export const RG_CB_PARAMETER = Object.freeze({
   type: "boolean",
   defaultValue: false,
   omitDefault: true,
-  description: "実験的な機能です。既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。RG が手を変えなかった局面で、20段せり上がり耐性が落ちない候補（F <= 基準手）を対象に、実戦の予告量（spike 0）で B2B と地形を保ちながら反撃火力を伸ばす 12 手ビーム探索（RG-CB）を行い、スコア差 +30 以上なら切り替えます。開発用の自己対戦では、1 PPS で RG なしの既定より強い結果でした。1 PPS より速いときと、RG (EXPERIMENTAL) との強さの比較はしていません。RG (EXPERIMENTAL) と同時には ON にできません。待ち時間が増えるため PPS が速いと遅延することがあります。",
+  description: "実験的な機能です。既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。RG が手を変えなかった局面で、20段せり上がり耐性が落ちない候補（F <= 基準手）を対象に、実戦の予告量（spike 0）で B2B と地形を保ちながら反撃火力を伸ばす 12 手ビーム探索（RG-CB）を行い、スコア差 +30 以上なら切り替えます。開発用の自己対戦では、1・3・10 PPS で RG なしの既定より強い結果でした。最高速では置く速さが落ちました。RG (EXPERIMENTAL) との強さの比較はしていません。RG (EXPERIMENTAL) と同時には ON にできません。待ち時間が増えるため PPS が速いと遅延することがあります。",
 });
 // FRESH INCOMING (2026-11-12): in TTRM INPUT, a plan made before the incoming rows changed is decided again while
 // at least 8 frames remain before its start (src-js/gui-input-match.mjs PRODUCT_FRESH_INCOMING). Off by default and
@@ -101,9 +101,9 @@ export const LOW_PPS_BOOST_PARAMETER = Object.freeze({
   omitDefault: true,
   description: "既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。PPS が ON で PPS LIMIT が 3 以下のとき、SELECTION LIMIT が 4,096 より小さければ 4,096 に上げます（THINK TIME が ON なら、その時間で先に止まることがあります）。PPS LIMIT の設定は変わりませんが、探索が間に合わないと置くのが遅れることがあります。PPS LIMIT が 3 より大きいとき、PPS が OFF のとき、SELECTION が OFF のとき、MULTITHREAD・FRESH INCOMING・RG・RG-CB のどれかが ON のときは何もしません。1 PPS と 3 PPS の、時間を仮想的に進める自己対戦で確かめた設定です。",
 });
-// PPS BAND AUTO (2026-12-06): in TTRM INPUT, a side with
-// none of FRESH INCOMING, LOW PPS BOOST, RG or MULTITHREAD on plays FRESH INCOMING at PPS LIMIT 1 or below and LOW PPS
-// BOOST above 1 up to 3 (src-js/gui-input-match.mjs `ppsBandAutoParameters`). Off by default and left out of the
+// PPS BAND AUTO (2026-12-06; RG-CB bands since 2026-12-17): in TTRM INPUT, a side with none of FRESH INCOMING, LOW PPS BOOST, RG, RG-CB or MULTITHREAD on plays RG-CB and FRESH INCOMING
+// at PPS LIMIT 1 or below and RG-CB above 1 up to 10
+// (src-js/gui-input-match.mjs `ppsBandAutoParameters`). Off by default and left out of the
 // parameters while off, as MULTITHREAD.
 export const PPS_BAND_AUTO_PARAMETER = Object.freeze({
   key: "ppsBandAutoEnabled",
@@ -112,9 +112,23 @@ export const PPS_BAND_AUTO_PARAMETER = Object.freeze({
   type: "boolean",
   defaultValue: false,
   omitDefault: true,
-  description: "既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。対局の開始のときの PPS LIMIT で、使う形を選びます。PPS が ON で PPS LIMIT が 1 以下なら FRESH INCOMING を ON にしたときと同じ動き、1 より大きく 3 以下なら LOW PPS BOOST を ON にしたときと同じ動き（SELECTION LIMIT が 4,096 より小さければ 4,096）になります。PPS LIMIT が 3 より大きいとき、PPS が OFF のとき、FRESH INCOMING・LOW PPS BOOST・RG・RG-CB・MULTITHREAD のどれかが ON のときは何もしません。開発用の自己対戦で確かめたのは 1 PPS と 3 PPS だけです。",
+  description: "既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。対局の開始のときの PPS LIMIT で、使う形を選びます。PPS が ON で、PPS LIMIT が 1 以下なら RG-CB (EXPERIMENTAL) と FRESH INCOMING の両方を ON にしたとき、1 より大きく 10 以下なら RG-CB (EXPERIMENTAL) を ON にしたときと同じ動きになります（1 手ごとに少し計算の時間が増えます）。PPS LIMIT が 10 より大きいとき、PPS が OFF のとき、FRESH INCOMING・LOW PPS BOOST・RG・RG-CB・MULTITHREAD のどれかが ON のときは何もしません。開発用の自己対戦で RG-CB が勝ち越したのは 1・3・10 PPS、1 PPS では FRESH INCOMING を足すとさらに勝ち越しました。最高速では速さが落ちるため使いません。",
 });
-const CURRENT_CHAMPION_PARAMETERS = Object.freeze([...CHAMPION_PARAMETERS, FRESH_INCOMING_PARAMETER, LOW_PPS_BOOST_PARAMETER, PPS_BAND_AUTO_PARAMETER, RG_PARAMETER, RG_CB_PARAMETER]);
+// CRISIS PACE (2026-12-17): in TTRM INPUT, a side paced at PPS LIMIT 3 or below banks up to one interval by locking
+// slightly late on calm boards and spends it to lock early on high or lethal boards, so its own targets never run
+// ahead of the PPS schedule; the natural-gravity safeguard may still lock earlier, as with it off
+// (src-js/gui-input-match.mjs PRODUCT_CRISIS_PACE). Off by default and left out of the parameters while off, as
+// MULTITHREAD.
+export const CRISIS_PACE_PARAMETER = Object.freeze({
+  key: "crisisPaceEnabled",
+  label: "CRISIS PACE",
+  group: "pace",
+  type: "boolean",
+  defaultValue: false,
+  omitDefault: true,
+  description: "既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。PPS が ON で PPS LIMIT が 3 以下のとき、危ない盤面では早めに置きます。危なくない盤面では PPS の間隔より 1 割ほど遅く置き、PPS の間隔 1 手分まで時間を貯めます。盤面の高さが 14 段以上のとき、または高さとせり上がりの予告（8 段まで）の合計が 16 段以上のときに、貯めた時間の分だけ早く置きます。この設定が PPS LIMIT の予定より先に置かせることはありません（自然落下で固まる前に置く動きは、OFF のときと同じく働きます）。前の手との間隔は、PPS の間隔のおよそ 4 分の 1（フレーム単位）より短くなりません。PPS LIMIT が 3 より大きいとき、PPS が OFF のとき、ターン制の対局では何もしません。開発用の自己対戦では、1 PPS で OFF とのはっきりした差は見られませんでした。1 PPS より速いときの強さの比較はしていません。",
+});
+const CURRENT_CHAMPION_PARAMETERS = Object.freeze([...CHAMPION_PARAMETERS, FRESH_INCOMING_PARAMETER, LOW_PPS_BOOST_PARAMETER, PPS_BAND_AUTO_PARAMETER, RG_PARAMETER, RG_CB_PARAMETER, CRISIS_PACE_PARAMETER]);
 
 /* Each GUI bot's display name and settings introduction, shared by both hosts.
    The project bots run oldest to newest; names describe the design, and only
@@ -364,6 +378,9 @@ export function fairComparisonBotParameters(botType, input = {}) {
   // PPS BAND AUTO is TTRM INPUT only as well.
   const band = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === PPS_BAND_AUTO_PARAMETER.key)
     ? { [PPS_BAND_AUTO_PARAMETER.key]: false } : {};
+  // CRISIS PACE is TTRM INPUT only as well (FAIR owns the pace).
+  const crisis = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === CRISIS_PACE_PARAMETER.key)
+    ? { [CRISIS_PACE_PARAMETER.key]: false } : {};
   return normalizeBotParameters(botType, {
     ...input,
     ppsEnabled: false,
@@ -376,6 +393,7 @@ export function fairComparisonBotParameters(botType, input = {}) {
     ...fresh,
     ...boost,
     ...band,
+    ...crisis,
   });
 }
 

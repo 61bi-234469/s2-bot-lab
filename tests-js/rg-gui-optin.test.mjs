@@ -149,6 +149,20 @@ test("RG-CB (EXPERIMENTAL): starts a pool in rg-cb mode, coexists with RG on the
   assert.equal(startedRes.body.bots[1].inputExecution.rg.cbChanged, 0);
   await handlers.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: startedRes.body.sessionId } });
   assert.deepEqual(closed.sort(), ["left", "right"]);
+  // PPS BAND AUTO at PPS LIMIT 1 starts the same RG-CB pool with FRESH INCOMING, at 10 the pool alone; above 10 none.
+  for (const [pps, form, pools] of [[1, "rg-cb-fresh", ["right"]], [10, "rg-cb", ["right"]], [11, "none", []]]) {
+    started.length = 0;
+    const res = await handlers.handle({ method: "POST", path: "/api/input-match/start",
+      body: { left: "cc2-s2-champion", right: "cc2-s2-champion", seed: 7, maxTurns: null,
+        leftParameters: base, rightParameters: { ...base, pps, ppsBandAutoEnabled: true } } });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(started, pools);
+    assert.equal(res.body.bots[1].inputExecution.ppsBandAuto, form);
+    assert.equal(res.body.bots[1].inputExecution.rg?.mode, form === "none" ? undefined : "rg-cb");
+    assert.equal("incomingRedecisions" in res.body.bots[1].inputExecution, form === "rg-cb-fresh");
+    assert.equal("incomingRedecisions" in res.body.bots[0].inputExecution, false);
+    await handlers.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: res.body.sessionId } });
+  }
   const none = await createGuiInputMatchHandlers({ runtime }).handle({ method: "POST", path: "/api/input-match/start",
     body: { left: "cc2-s2-champion", right: "cc2-s2-champion", seed: 7, maxTurns: null,
       leftParameters: base, rightParameters: { ...base, rgCbEnabled: true } } });
