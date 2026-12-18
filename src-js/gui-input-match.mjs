@@ -66,25 +66,64 @@ export function lowPpsBoostedParameters(parameters, { turnMatch = false } = {}) 
     rest.multithreadEnabled !== true && rest.freshIncomingEnabled !== true && rest.rgEnabled !== true && rest.rgCbEnabled !== true;
   return Object.freeze(applies ? { ...rest, selectionLimit: PRODUCT_LOW_PPS_BOOST.selections } : rest);
 }
-// The product setting PPS BAND AUTO (`ppsBandAutoEnabled`, src-js/bot-parameters.mjs): the PPS LIMIT a round starts with picks the measured form,
-// FRESH INCOMING at 1 or below and LOW PPS BOOST above 1 up to 3. A side that already has one of those settings,
-// MULTITHREAD, RG or RG-CB on, a turn match, PPS OFF or a faster limit keeps its parameters.
-export const PRODUCT_PPS_BAND_AUTO = Object.freeze({ freshMaxPps: 1, boostMaxPps: PRODUCT_LOW_PPS_BOOST.maxPps });
-/** The parameters a side plays with under PPS BAND AUTO and the form it took ('fresh', 'boost' or 'none'): exactly the
- * parameters of the same side with that product setting turned on instead. */
+// The product setting PPS BAND AUTO (`ppsBandAutoEnabled`, src-js/bot-parameters.mjs): a side whose round starts at
+// PPS LIMIT 1 or below plays exactly as with RG-CB (EXPERIMENTAL) and FRESH INCOMING both ON, and above 1 up to 10
+// exactly as with RG-CB (EXPERIMENTAL) ON. Above 10, with PPS OFF, in a turn match, or with FRESH INCOMING, LOW PPS
+// BOOST, MULTITHREAD, RG or RG-CB on, it keeps its parameters.
+export const PRODUCT_PPS_BAND_AUTO = Object.freeze({ freshIncomingMaxPps: 1, rgCbMaxPps: 10 });
+/** The parameters a side plays with under PPS BAND AUTO and the form it took ('rg-cb-fresh', 'rg-cb' or 'none'):
+ * exactly the parameters of the same side with those product settings turned on instead. */
 export function ppsBandAutoParameters(type, parameters, { turnMatch = false } = {}) {
   if (parameters?.ppsBandAutoEnabled !== true) return { parameters, band: null };
   const { ppsBandAutoEnabled: _setting, ...rest } = parameters;
   const free = !turnMatch && rest.ppsEnabled === true && rest.multithreadEnabled !== true && rest.freshIncomingEnabled !== true &&
     rest.lowPpsBoostEnabled !== true && rest.rgEnabled !== true && rest.rgCbEnabled !== true;
-  if (free && rest.pps <= PRODUCT_PPS_BAND_AUTO.freshMaxPps) {
-    return { parameters: normalizeBotParameters(type, { ...rest, freshIncomingEnabled: true }), band: 'fresh' };
+  if (free && rest.pps <= PRODUCT_PPS_BAND_AUTO.freshIncomingMaxPps) {
+    return { parameters: normalizeBotParameters(type, { ...rest, rgCbEnabled: true, freshIncomingEnabled: true }), band: 'rg-cb-fresh' };
   }
-  if (free && rest.pps <= PRODUCT_PPS_BAND_AUTO.boostMaxPps && rest.selectionEnabled === true &&
-      rest.selectionLimit < PRODUCT_LOW_PPS_BOOST.selections) {
-    return { parameters: lowPpsBoostedParameters(normalizeBotParameters(type, { ...rest, lowPpsBoostEnabled: true }), { turnMatch }), band: 'boost' };
+  if (free && rest.pps <= PRODUCT_PPS_BAND_AUTO.rgCbMaxPps) {
+    return { parameters: normalizeBotParameters(type, { ...rest, rgCbEnabled: true }), band: 'rg-cb' };
   }
   return { parameters: normalizeBotParameters(type, rest), band: 'none' };
+}
+// The product setting CRISIS PACE (`crisisPaceEnabled`, src-js/bot-parameters.mjs): a side paced at PPS LIMIT 3 or below
+// keeps a bank of frames. A lock after its nominal PPS deadline adds the lateness to the bank (at most `bankIntervals`
+// intervals); on a calm board the side aims `saveFraction` of an interval late while the bank is short of full. On a
+// crisis board (stack height `crisisHeight` or more, or height plus incoming rows capped at `incomingCap` reaching
+// `lethalHeight`) it aims that many banked frames early, never closer than about `minGapFraction` of an interval
+// (whole frames) to its previous lock, and the early frames leave the bank. Frames are spent only after they were
+// banked, so CRISIS PACE's own targets never run ahead of the nominal schedule; the natural-gravity safeguard below
+// may still schedule a lock earlier, as it does with CRISIS PACE off. The board and the
+// incoming row count are the side's own public state.
+export const PRODUCT_CRISIS_PACE = Object.freeze({ maxPps: 3, saveFraction: 0.1, bankIntervals: 1, minGapFraction: 0.25,
+  crisisHeight: 14, lethalHeight: 16, incomingCap: 8 });
+/** Whether CRISIS PACE changes this side's pace: ON, PPS ON at PPS LIMIT 3 or below, and not a turn match. */
+export function crisisPaceApplies(parameters, { turnMatch = false } = {}) {
+  return parameters?.crisisPaceEnabled === true && !turnMatch && parameters.ppsEnabled === true &&
+    parameters.pps <= PRODUCT_CRISIS_PACE.maxPps;
+}
+function boardStackHeight(board) {
+  for (let y = board.height - 1; y >= 0; y--) {
+    for (let x = 0; x < board.width; x++) if (board.cells[y * board.width + x] !== '_') return y + 1;
+  }
+  return 0;
+}
+/** Whether a decision state is a crisis board for CRISIS PACE. */
+export function isCrisisPaceBoard(decision) {
+  const height = boardStackHeight(decision.board);
+  const incoming = Math.min(PRODUCT_CRISIS_PACE.incomingCap, decision.incoming?.pendingRows ?? 0);
+  return height >= PRODUCT_CRISIS_PACE.crisisHeight || height + incoming >= PRODUCT_CRISIS_PACE.lethalHeight;
+}
+/** The frame a CRISIS PACE side aims to lock at, from its nominal PPS deadline frame and its bank. */
+export function crisisPaceDueFrame({ nominalFrame, interval, bank, crisis }) {
+  const full = interval * PRODUCT_CRISIS_PACE.bankIntervals;
+  if (crisis) return nominalFrame - Math.floor(Math.min(bank, interval * (1 - PRODUCT_CRISIS_PACE.minGapFraction)));
+  if (bank >= full) return nominalFrame;
+  return nominalFrame + Math.min(Math.max(1, Math.round(interval * PRODUCT_CRISIS_PACE.saveFraction)), Math.ceil(full - bank));
+}
+/** The bank after a lock at `lockFrame` whose nominal PPS deadline frame was `nominalFrame`. */
+export function crisisPaceBank({ bank, interval, lockFrame, nominalFrame }) {
+  return Math.min(interval * PRODUCT_CRISIS_PACE.bankIntervals, Math.max(0, bank + lockFrame - nominalFrame));
 }
 // The spike pools a round started for RG (EXPERIMENTAL); closing rejects their waiting requests.
 async function closeRgPools(session) {
@@ -353,8 +392,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           // A turn match has no pace for a minimum-pace budget to measure, so
           // the pair is refused rather than silently resolved one way.
           if (turnMatch.enabled && stallPenalty.enabled) throw new Error('a turn match has no pace for STALL PENALTY');
-          // PPS BAND AUTO first: a side it turns to FRESH INCOMING keeps that key, one it turns to LOW PPS BOOST
-          // already plays the raised budget (no LOW PPS BOOST key left for the loop below).
+          // PPS BAND AUTO first: a side it turns to RG-CB keeps that key, so the spike pool below starts for it.
           const ppsBand = {};
           for (const id of IDS) {
             if (parameters[id].ppsBandAutoEnabled !== true) continue;
@@ -442,6 +480,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           const fresh = Object.fromEntries(IDS.map(id => [id, freshFor(parameters, id)]));
           const clearSpeculation = Object.fromEntries(IDS.map(id => [id,
             types[id] === 'cc2-s2-champion' && (championClearSpeculationSide === null || championClearSpeculationSide === id)]));
+          const crisisPace = Object.fromEntries(IDS.map(id => [id, types[id] !== 'human' && crisisPaceApplies(parameters[id], { turnMatch: turnMatch.enabled })]));
           current = { sessionId, keys: IDS.map(id => `${sessionId}/${id}`), types, parameters, turnMatch,
             // A turn match removes natural gravity: the piece then waits where
             // the player leaves it and only a hard drop locks it, which is the
@@ -451,7 +490,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
               initialGarbageById: handicapTerrain === null ? {} : { [humanSide]: handicapGarbageCells(handicapTerrain) },
               handlingById: types.left === 'human' ? { left: humanEngineHandling(body.humanControls) } : {} }), closed: false, failure: null,
             rg, rgPools, fresh, lockDue: Object.fromEntries(IDS.map(id => [id, lockTimeDueSides === null || lockTimeDueSides.includes(id)])),
-            clearSpeculation, h1Rows: {}, jobs: {}, ready: {}, plans: {}, proposals: {}, speculations: {}, f14Requests: 0, pathWaits: {}, naturalLockChecks: {}, lastLock: {}, lockCounts: {}, misses: {}, leadFrames: {}, paceDeadline: {}, saved: null, maxTurns: body.maxTurns ?? null,
+            clearSpeculation, crisisPace, paceBank: {}, paceTarget: {}, h1Rows: {}, jobs: {}, ready: {}, plans: {}, proposals: {}, speculations: {}, f14Requests: 0, pathWaits: {}, naturalLockChecks: {}, lastLock: {}, lockCounts: {}, misses: {}, leadFrames: {}, paceDeadline: {}, saved: null, maxTurns: body.maxTurns ?? null,
             selections: {}, cachedPlans: {}, incomingObserved: {}, incomingWait: {}, freshRedecisions: {}, stallPenalty: { ...stallPenalty, rows: 0,
               forcedLockPending: false, dueFrame: stallPenalty.enabled ? 60 / stallPenalty.pps : null },
             diagnostics: Object.fromEntries(IDS.map(id => [id,
@@ -465,8 +504,11 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 ...(clearSpeculation[id] ? { championClearSpeculations: 0, championClearSpeculationHits: 0 } : {}),
                 // LOW PPS BOOST (present only while ON): the selections it raised this side to, 0 when it does not apply.
                 ...(id in lowPpsBoost ? { lowPpsBoostSelections: lowPpsBoost[id] } : {}),
-                // PPS BAND AUTO (present only while ON): the form it took, 'fresh', 'boost' or 'none'.
+                // PPS BAND AUTO (present only while ON): the form it took, 'rg-cb-fresh', 'rg-cb' or 'none'.
                 ...(id in ppsBand ? { ppsBandAuto: ppsBand[id] } : {}),
+                // CRISIS PACE (present only where it applies): locks before the nominal PPS deadline, the frames they
+                // were early by, and the frames banked by locking after it.
+                ...(crisisPace[id] ? { crisisPace: { earlyLocks: 0, earlyFrames: 0, savedFrames: 0 } } : {}),
                 resolutionOutcomes: { preferred: 0, fallback: 0, notFound: 0, stale: 0 },
                 fallbackReasons: {}, pacedLocks: 0, deadlineExceededLocks: 0, paceAlignAttempts: 0, paceAlignedStarts: 0,
                 ...(rg[id] ? { rg: { decisions: 0, applicable: 0, changed: 0, cached: 0, unplaced: 0, ms: 0, cachedMs: 0, reasons: {},
@@ -619,9 +661,20 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                   const due = session.paceDeadline[id] ?? interval;
                   session.paceDeadline[id] = (lock.frame !== paceFrame(due) ? lock.frame : due) + interval;
                   const stats = session.diagnostics[id];
+                  // CRISIS PACE aims at its own frame, so a lock is late only after that frame.
+                  const target = session.paceTarget[id] ?? paceFrame(due);
+                  delete session.paceTarget[id];
+                  if (session.crisisPace[id]) {
+                    const bank = session.paceBank[id] ?? 0;
+                    session.paceBank[id] = crisisPaceBank({ bank, interval, lockFrame: lock.frame, nominalFrame: paceFrame(due) });
+                    if (lock.frame < paceFrame(due)) {
+                      stats.crisisPace.earlyLocks++;
+                      stats.crisisPace.earlyFrames += paceFrame(due) - lock.frame;
+                    } else stats.crisisPace.savedFrames += session.paceBank[id] - bank;
+                  }
                   if (parameters.ppsEnabled !== false && !session.turnMatch.enabled) {
                     stats.pacedLocks++;
-                    if (lock.frame > paceFrame(due)) stats.deadlineExceededLocks++;
+                    if (lock.frame > target) stats.deadlineExceededLocks++;
                   }
                   if (plan) {
                     stats.plannedLocks++;
@@ -860,6 +913,12 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     let dueFrame = session.turnMatch.enabled
       ? session.round.frame
       : paceFrame(session.paceDeadline[id] ?? interval);
+    // CRISIS PACE moves the frame this piece aims to lock at, from the board and incoming rows it is decided on.
+    if (session.crisisPace[id]) {
+      dueFrame = crisisPaceDueFrame({ nominalFrame: dueFrame, interval, bank: session.paceBank[id] ?? 0,
+        crisis: isCrisisPaceBoard(initial.decision) });
+      session.paceTarget[id] = dueFrame;
+    }
     // Forecast is bounded to 120 frames. Slow PPS limits wait without spending
     // worker time repeatedly forecasting the same distant deadline — unless
     // natural gravity will lock the piece within the forecast window, in which
