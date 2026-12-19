@@ -7,7 +7,7 @@ import { guiStateToCanonical } from "./gui-state.mjs";
 import { fullStateKey } from "./state-keys.mjs";
 import { applyTransition } from "./transition.mjs";
 import { createF14LeafConversionGatedProfile } from "./s2-f14-compat-browser.mjs";
-import { BACKUP_CONSISTENCY_CHAMPION_PROFILE_ARGS, CHAMPION_PROFILE_ARGS, SPSA_V7_CHAMPION_PROFILE_ARGS, SPSA_V10_CHAMPION_PROFILE_ARGS, SPSA_V11_CHAMPION_PROFILE_ARGS, TREE_REUSE_CHAMPION_PROFILE_ARGS, PREVIOUS_CHAMPION_PROFILE_ARGS, REN_GAIN_CHAMPION_PROFILE_ARGS, SPSA_V1_CHAMPION_PROFILE_ARGS, SPSA_V2_CHAMPION_PROFILE_ARGS } from "./champion-identity.mjs";
+import { BACKUP_CONSISTENCY_CHAMPION_PROFILE_ARGS, BUDGET_GAP_CHAMPION_KEYS, CHAMPION_PROFILE_ARGS, CLEAR_SPECULATION_CHAMPION_PROFILE_ARGS, SPSA_V7_CHAMPION_PROFILE_ARGS, SPSA_V10_CHAMPION_PROFILE_ARGS, SPSA_V11_CHAMPION_PROFILE_ARGS, TREE_REUSE_CHAMPION_PROFILE_ARGS, PREVIOUS_CHAMPION_PROFILE_ARGS, REN_GAIN_CHAMPION_PROFILE_ARGS, SPSA_V1_CHAMPION_PROFILE_ARGS, SPSA_V2_CHAMPION_PROFILE_ARGS } from "./champion-identity.mjs";
 import { EVALUATION_SCORE_SEMANTICS, evaluatorModelIdentity, extractEvaluationFeatures, scoreEvaluationFeatures } from "./evaluation.mjs";
 
 export { CHAMPION_PROFILE_ARGS, createChampionBaseProfile } from "./champion-identity.mjs";
@@ -27,8 +27,10 @@ export const CHAMPION_QUEUE_MAXIMUM = 28;
  * (2026-09-30..10-03, Sold Slear), 2,048 selections with tree reuse
  * (2026-10-03..10), the SPSA v7 weights (2026-10-10..20), the SPSA v10
  * weights (native development champion 2026-10-19..20) and the SPSA v11
- * weights (Sold Slear 1.4, 2026-10-20..12-16). The current champion (Sold
- * Slear 1.5) runs the SPSA v11 profile; it differs only in TTRM INPUT. */
+ * weights (Sold Slear 1.4, 2026-10-20..12-16) and Sold Slear 1.5
+ * (2026-12-16..12-19), which runs the SPSA v11 profile and differs from 1.4
+ * only in TTRM INPUT. The current champion (Sold Slear 1.6) runs the same
+ * profile; it differs from 1.5 only by PPS BAND AUTO in TTRM INPUT. */
 const F14_CORE_BASE_PROFILES = Object.freeze({
   "cc2-s2-champion-profile-b": () => createPublicCompatProfile(),
   "cc2-s2-champion-previous": () => createF14LeafConversionGatedProfile(PREVIOUS_CHAMPION_PROFILE_ARGS),
@@ -40,6 +42,7 @@ const F14_CORE_BASE_PROFILES = Object.freeze({
   "cc2-s2-champion-spsa-v7": () => createF14LeafConversionGatedProfile(SPSA_V7_CHAMPION_PROFILE_ARGS),
   "cc2-s2-champion-spsa-v10": () => createF14LeafConversionGatedProfile(SPSA_V10_CHAMPION_PROFILE_ARGS),
   "cc2-s2-champion-spsa-v11": () => createF14LeafConversionGatedProfile(SPSA_V11_CHAMPION_PROFILE_ARGS),
+  "cc2-s2-champion-clear-speculation": () => createF14LeafConversionGatedProfile(CLEAR_SPECULATION_CHAMPION_PROFILE_ARGS),
   "cc2-s2-champion": () => createF14LeafConversionGatedProfile(CHAMPION_PROFILE_ARGS),
 });
 export const F14_CORE_BOT_TYPES = Object.freeze(Object.keys(F14_CORE_BASE_PROFILES));
@@ -89,11 +92,15 @@ export function createChampionProfile(parameters, type = "cc2-s2-champion") {
   // where threads are unavailable the batches run on one thread).
   const multithread = parameters.multithreadEnabled === true
     ? { search_batch_size: MULTITHREAD_BATCH_SIZE, search_threads: MULTITHREAD_THREADS } : {};
+  // PER-MOVE BUDGET (EXPERIMENTAL): the opt-in per-move budget keys. The core admits them on a selection budget
+  // only, which normalizeBotParameters already requires (no THINK TIME, SELECTION LIMIT 2 or more).
+  const perMoveBudget = parameters.perMoveBudgetEnabled === true && !parameters.thinkTimeEnabled ? BUDGET_GAP_CHAMPION_KEYS : {};
   // Tree reuse runs only on a selection budget and needs a floor no larger than it:
   // THINK TIME drops the key, a SELECTION below the floor lowers the floor to it.
   const floor = base.weightOverrides?.tree_reuse_floor;
-  if (floor === undefined && parameters.multithreadEnabled !== true) return Object.freeze({ ...base, budget: Object.freeze(budget) });
-  const { tree_reuse_floor: _floor, ...rest } = { ...(base.weightOverrides ?? {}), ...multithread };
+  const extra = { ...multithread, ...perMoveBudget };
+  if (floor === undefined && Object.keys(extra).length === 0) return Object.freeze({ ...base, budget: Object.freeze(budget) });
+  const { tree_reuse_floor: _floor, ...rest } = { ...(base.weightOverrides ?? {}), ...extra };
   const chosen = parameters.thinkTimeEnabled || floor === undefined ? rest
     : { ...rest, tree_reuse_floor: String(Math.min(Number(floor), selections)) };
   // Same sorted key order as the profile factory's canonical weightOverrides.

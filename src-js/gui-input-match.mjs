@@ -55,7 +55,7 @@ const F14_CORE_TYPES = new Set(F14_CORE_BOT_TYPES);
 export const PRODUCT_FRESH_INCOMING = Object.freeze({ leadFrames: 8, maxPerPiece: 8 });
 // The product setting LOW PPS BOOST (`lowPpsBoostEnabled`, src-js/bot-parameters.mjs): a side paced at PPS LIMIT 3 or
 // below has a smaller SELECTION LIMIT raised to 4,096. Measured at 1 and 3 PPS only, without
-// MULTITHREAD, FRESH INCOMING or RG, so any of those (or a turn match, which has no pace) leaves the side as it is.
+// MULTITHREAD, FRESH INCOMING, RG or PER-MOVE BUDGET, so any of those (or a turn match, which has no pace) leaves the side as it is.
 export const PRODUCT_LOW_PPS_BOOST = Object.freeze({ maxPps: 3, selections: 4096 });
 /** The parameters a side plays with: the setting key is dropped, and SELECTION LIMIT is raised when the boost applies. */
 export function lowPpsBoostedParameters(parameters, { turnMatch = false } = {}) {
@@ -63,28 +63,30 @@ export function lowPpsBoostedParameters(parameters, { turnMatch = false } = {}) 
   const { lowPpsBoostEnabled: _setting, ...rest } = parameters;
   const applies = !turnMatch && rest.ppsEnabled === true && rest.pps <= PRODUCT_LOW_PPS_BOOST.maxPps &&
     rest.selectionEnabled === true && rest.selectionLimit < PRODUCT_LOW_PPS_BOOST.selections &&
-    rest.multithreadEnabled !== true && rest.freshIncomingEnabled !== true && rest.rgEnabled !== true && rest.rgCbEnabled !== true;
+    rest.multithreadEnabled !== true && rest.freshIncomingEnabled !== true && rest.rgEnabled !== true && rest.rgCbEnabled !== true &&
+    rest.perMoveBudgetEnabled !== true;
   return Object.freeze(applies ? { ...rest, selectionLimit: PRODUCT_LOW_PPS_BOOST.selections } : rest);
 }
-// The product setting PPS BAND AUTO (`ppsBandAutoEnabled`, src-js/bot-parameters.mjs): a side whose round starts at
-// PPS LIMIT 1 or below plays exactly as with RG-CB (EXPERIMENTAL) and FRESH INCOMING both ON, and above 1 up to 10
-// exactly as with RG-CB (EXPERIMENTAL) ON. Above 10, with PPS OFF, in a turn match, or with FRESH INCOMING, LOW PPS
-// BOOST, MULTITHREAD, RG or RG-CB on, it keeps its parameters.
+// The product setting PPS BAND AUTO (`ppsBandAutoEnabled`, src-js/bot-parameters.mjs; on by default, which is what
+// makes the current champion Sold Slear 1.6): a side whose round starts at PPS LIMIT 1 or below plays exactly as with
+// RG-CB (EXPERIMENTAL) and FRESH INCOMING both ON, and above 1 up to 10 exactly as with RG-CB (EXPERIMENTAL) ON. Above
+// 10, with PPS OFF, in a turn match, or with FRESH INCOMING, LOW PPS BOOST, MULTITHREAD, RG, RG-CB or PER-MOVE BUDGET
+// on, it keeps its parameters and plays as Sold Slear 1.5.
 export const PRODUCT_PPS_BAND_AUTO = Object.freeze({ freshIncomingMaxPps: 1, rgCbMaxPps: 10 });
 /** The parameters a side plays with under PPS BAND AUTO and the form it took ('rg-cb-fresh', 'rg-cb' or 'none'):
- * exactly the parameters of the same side with those product settings turned on instead. */
+ * exactly the parameters of the same side with those product settings turned on as well (the band's own key stays,
+ * and does nothing more once one of them is on). */
 export function ppsBandAutoParameters(type, parameters, { turnMatch = false } = {}) {
   if (parameters?.ppsBandAutoEnabled !== true) return { parameters, band: null };
-  const { ppsBandAutoEnabled: _setting, ...rest } = parameters;
-  const free = !turnMatch && rest.ppsEnabled === true && rest.multithreadEnabled !== true && rest.freshIncomingEnabled !== true &&
-    rest.lowPpsBoostEnabled !== true && rest.rgEnabled !== true && rest.rgCbEnabled !== true;
-  if (free && rest.pps <= PRODUCT_PPS_BAND_AUTO.freshIncomingMaxPps) {
-    return { parameters: normalizeBotParameters(type, { ...rest, rgCbEnabled: true, freshIncomingEnabled: true }), band: 'rg-cb-fresh' };
+  const free = !turnMatch && parameters.ppsEnabled === true && parameters.multithreadEnabled !== true && parameters.freshIncomingEnabled !== true &&
+    parameters.lowPpsBoostEnabled !== true && parameters.rgEnabled !== true && parameters.rgCbEnabled !== true && parameters.perMoveBudgetEnabled !== true;
+  if (free && parameters.pps <= PRODUCT_PPS_BAND_AUTO.freshIncomingMaxPps) {
+    return { parameters: normalizeBotParameters(type, { ...parameters, rgCbEnabled: true, freshIncomingEnabled: true }), band: 'rg-cb-fresh' };
   }
-  if (free && rest.pps <= PRODUCT_PPS_BAND_AUTO.rgCbMaxPps) {
-    return { parameters: normalizeBotParameters(type, { ...rest, rgCbEnabled: true }), band: 'rg-cb' };
+  if (free && parameters.pps <= PRODUCT_PPS_BAND_AUTO.rgCbMaxPps) {
+    return { parameters: normalizeBotParameters(type, { ...parameters, rgCbEnabled: true }), band: 'rg-cb' };
   }
-  return { parameters: normalizeBotParameters(type, rest), band: 'none' };
+  return { parameters, band: 'none' };
 }
 // The product setting CRISIS PACE (`crisisPaceEnabled`, src-js/bot-parameters.mjs): a side paced at PPS LIMIT 3 or below
 // keeps a bank of frames. A lock after its nominal PPS deadline adds the lateness to the bank (at most `bankIntervals`
@@ -155,10 +157,12 @@ const withoutIncoming = state => ({ ...state, decision: { ...state.decision, inc
 // deadline fall at it, so the decision counts them as due (row counts only,
 // as before); the public state, the plan's boundary, the older former
 // champions and every other bot are unchanged. Sold Slear 1.4 (the champion
-// when this came, 2026-12-15) keeps it as a former champion. FRESH INCOMING
-// (current champion only) decides again just before the input starts on the
-// amounts of that frame.
-const LOCK_TIME_DUE_TYPES = new Set(['cc2-s2-champion', 'cc2-s2-champion-spsa-v11']);
+// when this came, 2026-12-15) and Sold Slear 1.5 keep it as former champions.
+// FRESH INCOMING (current champion only) decides again just before the input
+// starts on the amounts of that frame.
+const LOCK_TIME_DUE_TYPES = new Set(['cc2-s2-champion', 'cc2-s2-champion-clear-speculation', 'cc2-s2-champion-spsa-v11']);
+// Clear speculation came with Sold Slear 1.5, which keeps it as a former champion.
+const CLEAR_SPECULATION_TYPES = new Set(['cc2-s2-champion', 'cc2-s2-champion-clear-speculation']);
 function lockTimeDecision(session, id, initial, dueFrame) {
   if (session.fresh[id] || !LOCK_TIME_DUE_TYPES.has(session.types[id]) || !session.lockDue[id]) return initial.decision;
   const lockFrame = Math.min(dueFrame, initial.movement.frame + 120);
@@ -286,9 +290,9 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   // side outside the list decides on the amounts of the current frame as before 2026-12-15; null is the product (both).
   if (lockTimeDueSides !== null && !(Array.isArray(lockTimeDueSides) && new Set(lockTimeDueSides).size === lockTimeDueSides.length &&
     lockTimeDueSides.every(id => id === 'left' || id === 'right'))) throw new Error('invalid lockTimeDueSides');
-  // Clear speculation (Sold Slear 1.5, the current champion only): the next search also starts early when garbage is
-  // due at this lock and the chosen placement clears lines, so no row rises. Diagnostic opt-in (runner only):
-  // `championClearSpeculationSide` limits it to that side; null is the product (every current-champion side).
+  // Clear speculation (the current champion and Sold Slear 1.5, which brought it): the next search also starts early
+  // when garbage is due at this lock and the chosen placement clears lines, so no row rises. Diagnostic opt-in (runner
+  // only): `championClearSpeculationSide` limits it to that side; null is the product (every such side).
   if (championClearSpeculationSide !== null && championClearSpeculationSide !== 'left' && championClearSpeculationSide !== 'right') throw new Error('invalid championClearSpeculationSide');
   // Diagnostic opt-in (runner only): the right side plays seed xor this value (distinct pieces); null keeps one seed for both.
   if (rightSeedXor !== null && !(Number.isSafeInteger(rightSeedXor) && rightSeedXor > 0 && rightSeedXor <= 0xffffffff)) throw new Error('invalid rightSeedXor');
@@ -393,11 +397,13 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           // the pair is refused rather than silently resolved one way.
           if (turnMatch.enabled && stallPenalty.enabled) throw new Error('a turn match has no pace for STALL PENALTY');
           // PPS BAND AUTO first: a side it turns to RG-CB keeps that key, so the spike pool below starts for it.
-          const ppsBand = {};
+          // `unbanded` holds the parameters of such a side before the band: what it plays with when that pool cannot start.
+          const ppsBand = {}, unbanded = {};
           for (const id of IDS) {
             if (parameters[id].ppsBandAutoEnabled !== true) continue;
             const played = ppsBandAutoParameters(types[id], parameters[id], { turnMatch: turnMatch.enabled });
             ppsBand[id] = played.band;
+            if (played.parameters.rgCbEnabled === true && parameters[id].rgCbEnabled !== true) unbanded[id] = parameters[id];
             parameters[id] = played.parameters;
           }
           // LOW PPS BOOST: from here on a side's parameters are the ones it plays with.
@@ -457,10 +463,19 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
               if (parameters[id].rgEnabled !== true && parameters[id].rgCbEnabled !== true) continue;
               const rgLabel = parameters[id].rgCbEnabled === true ? 'RG-CB (EXPERIMENTAL)' : 'RG (EXPERIMENTAL)';
               if (!F14_CORE_TYPES.has(types[id]) || f14CoreBaseProfile(types[id]).profileId === PROFILE_B_PROFILE_ID) throw new Error(`RG needs a gated F14-core bot, not ${types[id]}`);
-              if (typeof championRgSpikeFactory !== 'function') throw new Error(`${rgLabel} is unavailable on this host`);
+              // RG-CB that PPS BAND AUTO chose (not the side's own setting) is not worth a failed round: without a spike
+              // pool the side plays this round without the band, as Sold Slear 1.5, and its statistics say so.
+              const withoutBand = () => { parameters[id] = unbanded[id]; ppsBand[id] = 'unavailable'; };
+              if (typeof championRgSpikeFactory !== 'function') {
+                if (id in unbanded) { withoutBand(); continue; }
+                throw new Error(`${rgLabel} is unavailable on this host`);
+              }
               let pool;
               try { pool = await roundRgPool(id); }
-              catch (error) { throw new Error(`${rgLabel} could not start: ${error instanceof Error ? error.message : String(error)}`); }
+              catch (error) {
+                if (id in unbanded) { withoutBand(); continue; }
+                throw new Error(`${rgLabel} could not start: ${error instanceof Error ? error.message : String(error)}`);
+              }
               rgPools.push(pool);
               spikes[id] = pool;
             }
@@ -479,7 +494,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           }));
           const fresh = Object.fromEntries(IDS.map(id => [id, freshFor(parameters, id)]));
           const clearSpeculation = Object.fromEntries(IDS.map(id => [id,
-            types[id] === 'cc2-s2-champion' && (championClearSpeculationSide === null || championClearSpeculationSide === id)]));
+            CLEAR_SPECULATION_TYPES.has(types[id]) && (championClearSpeculationSide === null || championClearSpeculationSide === id)]));
           const crisisPace = Object.fromEntries(IDS.map(id => [id, types[id] !== 'human' && crisisPaceApplies(parameters[id], { turnMatch: turnMatch.enabled })]));
           current = { sessionId, keys: IDS.map(id => `${sessionId}/${id}`), types, parameters, turnMatch,
             // A turn match removes natural gravity: the piece then waits where
@@ -504,11 +519,15 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 ...(clearSpeculation[id] ? { championClearSpeculations: 0, championClearSpeculationHits: 0 } : {}),
                 // LOW PPS BOOST (present only while ON): the selections it raised this side to, 0 when it does not apply.
                 ...(id in lowPpsBoost ? { lowPpsBoostSelections: lowPpsBoost[id] } : {}),
-                // PPS BAND AUTO (present only while ON): the form it took, 'rg-cb-fresh', 'rg-cb' or 'none'.
+                // PPS BAND AUTO (present only while ON): the form it took, 'rg-cb-fresh', 'rg-cb' or 'none', or
+                // 'unavailable' when its RG-CB could not start and the side plays without the band.
                 ...(id in ppsBand ? { ppsBandAuto: ppsBand[id] } : {}),
                 // CRISIS PACE (present only where it applies): locks before the nominal PPS deadline, the frames they
                 // were early by, and the frames banked by locking after it.
                 ...(crisisPace[id] ? { crisisPace: { earlyLocks: 0, earlyFrames: 0, savedFrames: 0 } } : {}),
+                // PER-MOVE BUDGET (present only while ON): the per-move limits the core's searches reported, as tiers of
+                // SELECTION LIMIT (half, same, double); a rerank runs no search and is not counted.
+                ...(parameters[id]?.perMoveBudgetEnabled === true ? { perMoveBudget: { half: 0, same: 0, double: 0 } } : {}),
                 resolutionOutcomes: { preferred: 0, fallback: 0, notFound: 0, stale: 0 },
                 fallbackReasons: {}, pacedLocks: 0, deadlineExceededLocks: 0, paceAlignAttempts: 0, paceAlignedStarts: 0,
                 ...(rg[id] ? { rg: { decisions: 0, applicable: 0, changed: 0, cached: 0, unplaced: 0, ms: 0, cachedMs: 0, reasons: {},
@@ -864,6 +883,14 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     session.rg[id].prepare(rgGuessIncoming(speculation.request, currentRequest, speculation.rgBasis.placement),
       response, response.diagnostics?.rootChildValues ?? null, ...(session.rg[id].h1 ? [speculation.h1Threat ?? opponentThreat(session, id)] : []));
   }
+  // PER-MOVE BUDGET: one search's reported tier against its selection budget.
+  function tallyPerMoveBudget(session, id, request, response) {
+    const tally = session.diagnostics[id]?.perMoveBudget;
+    const tier = response?.search?.budgetGap?.tier;
+    const base = request?.execution?.budget?.selections;
+    if (!tally || !Number.isSafeInteger(tier) || !Number.isSafeInteger(base)) return;
+    tally[tier < base ? 'half' : tier > base ? 'double' : 'same']++;
+  }
   function speculate(session, id, sessionKey, type, proposed) {
     const { request, queuePrefix, dueClear = false } = proposed.next;
     proposed.next = null;
@@ -879,6 +906,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
       profile: request.execution, inputSpeculation: queuePrefix >= 1 });
     speculation.response
       .then(response => {
+        if (response?.status === 'move') tallyPerMoveBudget(session, id, request, response);
         if (response?.status !== 'move') { if (session.speculations[id] === speculation) delete session.speculations[id]; }
         // RG on the speculative answer, while this piece is still being moved, under the incoming rows this
         // piece's lock leaves; again whenever this piece's incoming rows change (step loop).
@@ -1014,6 +1042,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             // A fresh search replaces what the core retains.
             delete session.speculations[id];
             decided = await runtime.decideF14(payload);
+            tallyPerMoveBudget(session, id, payload.request, decided);
           }
           // A prefix answer is accepted only from a rerank of a search known to
           // be a prefix search, and only when the core reports it as one.

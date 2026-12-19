@@ -18,7 +18,7 @@ development build is published under `preview/`. The development URL is marked `
 - deterministic browser-WASM Cold Clear 2: raw upstream, the chouhy fork, the S2 `F14` development
   snapshot, and the current S2 development champion (not release-qualified)
 
-The bot selectors (single analysis and bot-vs-bot) offer the same fifteen bots as TTRM INPUT, plus You (1P)
+The bot selectors (single analysis and bot-vs-bot) offer the same sixteen bots as TTRM INPUT, plus You (1P)
 on the left; the local Node server offers the same list. The two upstream ports come first, then the
 project's bots from oldest to newest, keeping past champions. Names describe each design; only the
 parenthesis marks the current champion. Each bot's SETTINGS panel opens with its origin, what was
@@ -57,12 +57,17 @@ tuned and why, and how it plays.
   transitions, height, spin clears, freedom) retuned by SPSA for attack per piece and wins
 - Sold Slear 1.4 — SPSA v11 guarded clear and B2B weights (former champion): the SPSA v10 design
   with the ten SPSA v7 weights retuned again for attack per piece and wins
-- Sold Slear 1.5 — clear-aware next-piece speculation (current champion): Sold Slear 1.4's
+- Sold Slear 1.5 — clear-aware next-piece speculation (former champion): Sold Slear 1.4's
   evaluation and search; in TTRM INPUT it also starts the next piece's search early when garbage
-  is due at this lock and the chosen move clears lines; development-only, not release-qualified
+  is due at this lock and the chosen move clears lines
+- Sold Slear 1.6 — PPS-band RG-CB re-rank (current champion): Sold Slear 1.5's evaluation and
+  search with PPS BAND AUTO on by default; in TTRM INPUT at PPS LIMIT 10 or below it re-ranks the
+  search's near-equal candidates with RG-CB (EXPERIMENTAL), and at 1 or below it also uses FRESH
+  INCOMING. Above PPS LIMIT 10, with PPS off, in turn matches and in analysis it plays as Sold
+  Slear 1.5; development-only, not release-qualified
 
-The champion's defaults (2,048 selections with tree reuse, THINK TIME off, queue 14) are the
-champion itself; SELECTION, THINK TIME, QUEUE DEPTH and PPS can be changed like the other bots.
+The champion's defaults (2,048 selections with tree reuse, THINK TIME off, queue 14, PPS BAND
+AUTO on) are the champion itself; SELECTION, THINK TIME, QUEUE DEPTH and PPS can be changed like the other bots.
 THINK TIME runs without tree reuse.
 MULTITHREAD (off by default, on the champion and the 2,048-selection former champions) expands the
 search in batches of eight leaves on four threads. Batching changes how the search draws, so with
@@ -83,7 +88,18 @@ LOW PPS BOOST (off by default, on the current champion only, TTRM INPUT matches 
 SELECTION LIMIT to 4,096 when PPS LIMIT is 3 or below (THINK TIME, when on, can still stop the search
 first); the PPS LIMIT setting stays the same, but a placement can be late when the search does not
 finish in time. It does nothing above PPS LIMIT 3, with PPS or SELECTION off, or with MULTITHREAD,
-FRESH INCOMING or RG (EXPERIMENTAL) on. It was measured in virtual-time self-play at 1 and 3 PPS.
+FRESH INCOMING, RG (EXPERIMENTAL), RG-CB (EXPERIMENTAL) or PER-MOVE BUDGET on. It was measured in virtual-time self-play at 1 and 3 PPS.
+PPS BAND AUTO (on by default, on the current champion only, TTRM INPUT matches only) picks a form
+from PPS LIMIT at the start of the round: at 1 or below the side plays as with RG-CB (EXPERIMENTAL)
+and FRESH INCOMING on, above 1 up to 10 as with RG-CB on. It does nothing above PPS LIMIT 10, with
+PPS off, in turn matches, under FAIR COMPARISON, or when FRESH INCOMING, LOW PPS BOOST, RG, RG-CB,
+MULTITHREAD or PER-MOVE BUDGET is already on. If the RG-CB search cannot start, the round plays
+without the band. With it off and no other opt-in on, the champion plays as Sold Slear 1.5.
+PER-MOVE BUDGET (EXPERIMENTAL) (off by default, on the current champion only) searches half of
+SELECTION LIMIT, counting search inherited from the previous move, then sets that move's limit from
+the gap between the best candidate's value and the next strictly lower one: half of SELECTION LIMIT
+when the gap is large (with inherited search, still at least the minimum new search of tree reuse),
+twice it when small, otherwise unchanged, so thinking time varies per move. It cannot be on with THINK TIME and needs SELECTION LIMIT 2 or more.
 The Pages build runs these Cold Clear 2 entries
 in browser module workers. It bundles three
 import-free WebAssembly engines (plus the import-free spike-stress search of RG (EXPERIMENTAL), loaded

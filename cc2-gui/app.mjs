@@ -137,8 +137,11 @@ const INPUT_ACTION_KEYS = Object.freeze({
   Hold: "hold",
 });
 // Headings for the `group` ids the parameter schema declares. The schema says
-// which group a parameter belongs to; what that group is called, and the rule
-// printed under it, are presentation and stay here.
+// which group a parameter belongs to; what that group is called, the rule
+// printed under it, and the order the groups are shown in (this object's key
+// order) are presentation and stay here. Groups with `section` are drawn
+// inside that collapsible section, so the many default-off opt-ins stay out of
+// the way until one is wanted.
 const BOT_PARAMETER_GROUPS = Object.freeze({
   pace: Object.freeze({
     label: "PACING",
@@ -149,9 +152,19 @@ const BOT_PARAMETER_GROUPS = Object.freeze({
     note: "SELECTION と THINK TIME は併用でき、先に到達した方で探索を終了します。",
   }),
   input: Object.freeze({ label: "INPUT" }),
+  auto: Object.freeze({ label: "AUTO" }),
+  "search-opt-in": Object.freeze({ label: "SEARCH", section: "opt-ins" }),
+  "input-opt-in": Object.freeze({ label: "TTRM INPUT", section: "opt-ins" }),
   experimental: Object.freeze({
     label: "EXPERIMENTAL",
-    note: "実験的な設定です。既定は OFF で、強くなることは確かめていません。PPS が速いと期待した効果が得られないことがあります。",
+    note: "実験的な設定です。強くなることは確かめていません。PPS が速いと期待した効果が得られないことがあります。",
+    section: "opt-ins",
+  }),
+});
+const BOT_PARAMETER_SECTIONS = Object.freeze({
+  "opt-ins": Object.freeze({
+    label: "OPT-INS",
+    note: "個別に ON にする設定です。既定はすべて OFF です。",
   }),
 });
 const SEARCH_BUDGET_VALIDATION_NOTE = "SELECTIONまたはTHINK TIMEを1つ以上ONにしてください。";
@@ -575,31 +588,75 @@ function botSettingsFields(capability, values) {
     dependents.set(parameter.controlledBy, [...dependents.get(parameter.controlledBy) ?? [], parameter]);
   }
   const nodes = [];
+  const sections = new Map();
   for (const [groupId, parameters] of groupBotParameters(capability.parameters)) {
     const group = BOT_PARAMETER_GROUPS[groupId];
-    if (group !== undefined) nodes.push(botSettingsHeading(group.label));
-    if (groupId === "budget") nodes.push(searchBudgetSummaryElement());
+    const groupNodes = [];
+    if (group !== undefined) groupNodes.push(botSettingsHeading(group.label));
+    if (groupId === "budget") groupNodes.push(searchBudgetSummaryElement());
     for (const parameter of parameters) {
       const children = dependents.get(parameter.key) ?? [];
-      nodes.push(children.length === 0
+      groupNodes.push(children.length === 0
         ? botParameterRow(parameter, values)
         : botParameterCard(parameter, children, values));
     }
-    if (group?.note !== undefined) nodes.push(botSettingsNote(group.note));
+    if (group?.note !== undefined) groupNodes.push(botSettingsNote(group.note));
+    const sectionId = group?.section;
+    if (sectionId === undefined || BOT_PARAMETER_SECTIONS[sectionId] === undefined) {
+      nodes.push(...groupNodes);
+      continue;
+    }
+    if (!sections.has(sectionId)) {
+      const section = botSettingsSection(sectionId);
+      sections.set(sectionId, section);
+      nodes.push(section);
+    }
+    sections.get(sectionId).append(...groupNodes);
   }
+  for (const section of sections.values()) syncBotSettingsSection(section);
   return nodes;
 }
 
-/* Insertion order is the declared parameter order, so groups come out in the
-   order the schema lists them. A bot whose parameters carry no group at all
-   collapses to one unlabelled group and renders exactly as it did before. */
+/* Groups come out in the order BOT_PARAMETER_GROUPS lists them, and a group
+   it does not name after those, in the order the schema declares it; the
+   parameters inside a group keep their declared order. A bot whose parameters
+   carry no group at all collapses to one unlabelled group and renders exactly
+   as it did before. */
 function groupBotParameters(parameters) {
   const groups = new Map();
   for (const parameter of parameters) {
     if (parameter.controlledBy !== undefined) continue;
     groups.set(parameter.group, [...groups.get(parameter.group) ?? [], parameter]);
   }
-  return groups;
+  const order = Object.keys(BOT_PARAMETER_GROUPS);
+  const rank = (groupId) => (order.includes(groupId) ? order.indexOf(groupId) : order.length);
+  return new Map([...groups].sort(([a], [b]) => rank(a) - rank(b)));
+}
+
+/* A collapsible block of groups. Its summary counts the toggles that are ON,
+   and it opens by itself when one is, so a setting in use is never hidden. */
+function botSettingsSection(sectionId) {
+  const definition = BOT_PARAMETER_SECTIONS[sectionId];
+  const section = document.createElement("details");
+  section.className = "bot-parameter-section";
+  section.id = `bot-parameter-section-${sectionId}`;
+  const summary = document.createElement("summary");
+  const label = document.createElement("span");
+  label.className = "deck-label";
+  label.textContent = definition.label;
+  const count = document.createElement("span");
+  count.className = "bot-parameter-section-count";
+  summary.append(label, count);
+  section.append(summary);
+  if (definition.note !== undefined) section.append(botSettingsNote(definition.note));
+  return section;
+}
+
+function syncBotSettingsSection(section, { open = true } = {}) {
+  const toggles = [...section.querySelectorAll('input[type="checkbox"]')];
+  const on = toggles.filter((toggle) => toggle.checked).length;
+  section.querySelector(".bot-parameter-section-count").textContent = on === 0 ? `${toggles.length} 件 · すべて OFF` : `${on} / ${toggles.length} ON`;
+  if (open && on > 0) section.open = true;
 }
 
 function botParameterCard(parameter, dependents, values) {
@@ -752,6 +809,22 @@ function syncBotSettingsForm(capability) {
     rgToggle.addEventListener("change", () => { if (rgToggle.checked) rgCbToggle.checked = false; });
     rgCbToggle.addEventListener("change", () => { if (rgCbToggle.checked) rgToggle.checked = false; });
   }
+  // PER-MOVE BUDGET (EXPERIMENTAL) runs on a selection budget only: it and THINK TIME exclude each other, and turning
+  // it on keeps SELECTION on so the search still has a limit.
+  const perMoveBudget = form.elements.namedItem("perMoveBudgetEnabled");
+  if (perMoveBudget instanceof HTMLInputElement && selection instanceof HTMLInputElement && thinkTime instanceof HTMLInputElement) {
+    perMoveBudget.addEventListener("change", () => {
+      if (!perMoveBudget.checked) return;
+      thinkTime.checked = false;
+      selection.checked = true;
+      sync();
+    });
+    thinkTime.addEventListener("change", () => { if (thinkTime.checked) { perMoveBudget.checked = false; sync(); } });
+  }
+  // The section counts follow every toggle, including the ones an exclusion turned off.
+  form.addEventListener("change", () => {
+    for (const section of form.querySelectorAll(".bot-parameter-section")) syncBotSettingsSection(section, { open: false });
+  });
   sync();
 }
 
@@ -1006,6 +1079,9 @@ function renderBotSettingsSummary(side) {
     return;
   }
   summary.textContent = capability.parameters.filter((parameter) => {
+    // A default-off opt-in is named only while it is ON: listing every one of
+    // them as OFF buried the settings that do apply.
+    if (parameter.omitDefault === true && parameter.type === "boolean") return values[parameter.key] === true;
     // A limit whose toggle is off does not bound anything, and listing it beside
     // that OFF was the same contradiction the dialog used to show.
     if (parameter.controlledBy === undefined) return true;

@@ -480,6 +480,14 @@ input[type="number"]:disabled { border-color: var(--line-dim); color: #4a504a; c
 .bot-parameter-card > .bot-parameter[data-nested] .bot-parameter-state { margin-top: 4px; }
 .bot-parameter-summary { margin: 0; padding: 6px 10px; border: 1px solid var(--line-dim); border-left: 2px solid var(--line); color: var(--muted); font-size: 10px; line-height: 1.4; }
 .bot-parameter-note { margin: 0; padding: 0 2px; color: #565c56; font-size: 9px; line-height: 1.5; }
+/* The default-off opt-ins fold into one block; the summary says how many are ON. */
+.bot-parameter-section { grid-column: 1 / -1; display: grid; gap: 7px; margin-top: 10px; border-top: 1px solid var(--line-dim); }
+.bot-parameter-section > summary { display: flex; align-items: baseline; gap: 10px; padding: 8px 2px 0; cursor: pointer; list-style: none; }
+.bot-parameter-section > summary::-webkit-details-marker { display: none; }
+.bot-parameter-section > summary::before { content: "+"; width: 10px; color: var(--accent); font-size: 11px; font-weight: 700; }
+.bot-parameter-section[open] > summary::before { content: "−"; }
+.bot-parameter-section-count { color: var(--muted); font-size: 9px; letter-spacing: .06em; }
+.bot-settings-fields .bot-parameter-section > summary .deck-label { margin: 0; }
 .bot-settings-validation { margin: 0 15px 10px; color: var(--text); font-size: 10px; line-height: 1.5; }
 .bot-settings-validation[hidden] { display: none; }
 .dialog-actions button.primary.is-invalid { border-color: var(--line-dim); color: #4a504a; }

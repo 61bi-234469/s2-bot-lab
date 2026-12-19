@@ -150,6 +150,8 @@ pub const TUNABLE_WEIGHT_KEYS: &[&str] = &[
     RESCUE_TOPOUT_FALLBACK_KEY,
     LEGACY_BACKUP_CONSISTENCY_KEY,
     TREE_REUSE_FLOOR_KEY,
+    BUDGET_GAP_T4_KEY,
+    BUDGET_GAP_T1_KEY,
     SEARCH_BATCH_SIZE_KEY,
     SEARCH_THREADS_KEY,
 ];
@@ -176,6 +178,15 @@ pub const LEGACY_BACKUP_CONSISTENCY_KEY: &str = "legacy_backup_consistency";
 /// continues it: inherited expanded nodes are credited against the budget,
 /// leaving at least F new selections. Absent keeps every request fresh.
 pub const TREE_REUSE_FLOOR_KEY: &str = "tree_reuse_floor";
+
+/// Search keys (opt-in per-move budget), set together: 0 < t4 < t1, selection budget B
+/// >= 2 on a core-decision profile. When a request's counted selections
+/// (tree-reuse credit included) reach B / 2, the root value gap (top `q` minus
+/// the largest strictly smaller `q`) sets that request's limit: gap < t4 ->
+/// 2B, gap > t1 -> max(B / 2, credit + `tree_reuse_floor`), otherwise B.
+/// The response adds `search.budgetGap`. Absent keeps the fixed budget.
+pub const BUDGET_GAP_T4_KEY: &str = "budget_gap_t4";
+pub const BUDGET_GAP_T1_KEY: &str = "budget_gap_t1";
 
 /// Search key: an integer 2..=16. Batched expansion (`BotConfig::search_batch_size`):
 /// each work unit draws this many selections before expanding any of them.
@@ -348,6 +359,14 @@ impl Profile {
         self.budget.mode == TIME_BUDGET_MODE
     }
 
+    /// `(t4, t1)` of the opt-in per-move budget (`budget_gap_t4`/`_t1`).
+    pub(crate) fn budget_gap_thresholds(&self) -> Option<(f64, f64)> {
+        let overrides = self.weight_overrides.as_ref()?;
+        let t4 = overrides.get(BUDGET_GAP_T4_KEY)?.parse().ok()?;
+        let t1 = overrides.get(BUDGET_GAP_T1_KEY)?.parse().ok()?;
+        Some((t4, t1))
+    }
+
     /// A selection budget must be met exactly; a time budget ends after at
     /// least one selection and never beyond its selection cap.
     pub fn budget_met(&self, selections: u64) -> bool {
@@ -412,6 +431,17 @@ impl Profile {
                     floor >= 1 && floor <= self.budget.selections && floor.to_string() == *value
                 }) && !self.is_time_budget()
             });
+            let budget_gap_valid = match (overrides.get(BUDGET_GAP_T4_KEY), overrides.get(BUDGET_GAP_T1_KEY)) {
+                (None, None) => true,
+                (Some(t4), Some(t1)) => {
+                    let positive = |value: &String| value.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
+                    matches!((positive(t4), positive(t1)), (Some(t4), Some(t1)) if t4 < t1)
+                        && !self.is_time_budget()
+                        && self.budget.selections >= 2
+                        && self.uses_core_decision()
+                }
+                _ => false,
+            };
             let batch_valid = overrides.get(SEARCH_BATCH_SIZE_KEY).map_or(true, |value| {
                 value.parse::<u32>().map_or(false, |n| (2..=16).contains(&n) && n.to_string() == *value)
             }) && overrides.get(SEARCH_THREADS_KEY).map_or(true, |value| {
@@ -419,6 +449,7 @@ impl Profile {
                     && value.parse::<u32>().map_or(false, |n| (2..=16).contains(&n) && n.to_string() == *value)
             });
             danger_valid
+                && budget_gap_valid
                 && backup_valid
                 && rescue_valid
                 && tree_reuse_valid
@@ -434,6 +465,10 @@ impl Profile {
 
     pub(crate) fn apply_search_config_overrides(&self, config: &mut BotConfig) {
         for (key, value) in self.weight_overrides.iter().flatten() {
+            // Read by the root session (`budget_gap_thresholds`), not the search config.
+            if key == BUDGET_GAP_T4_KEY || key == BUDGET_GAP_T1_KEY {
+                continue;
+            }
             if key == ROOT_DANGER_SOLVENCY_CAP_KEY || key == ROOT_DANGER_SOLVENCY_GAIN_KEY || key == RESCUE_TOPOUT_FALLBACK_KEY {
                 continue;
             }
@@ -1200,10 +1235,16 @@ pub(crate) fn rerank_retained(
             };
             let token = raw_generation(&raw);
             let digest = public_context_digest_for_state(&state, &raw, profile);
+            // The budget-gap rule's decision keeps its own per-move limit.
+            let selection_limit = if profile.budget_gap_thresholds().is_some() {
+                original.selection_limit
+            } else {
+                profile.budget.selections
+            };
             let session = RootObjectiveSession::new_with_allocation_mode(
                 context,
                 profile.decision_stage(),
-                profile.budget.selections,
+                selection_limit,
                 token,
                 digest,
                 AllocationMode::Off,
@@ -1219,7 +1260,7 @@ pub(crate) fn rerank_retained(
                 .copied()
                 .zip(original.native_values.iter().copied())
                 .collect::<Vec<_>>();
-            let completion = if original.completed_selections >= profile.budget.selections {
+            let completion = if original.completed_selections >= selection_limit {
                 session.complete_work(&stats, || native)
             } else {
                 // Host-clocked time budgets retain N completed selections below
@@ -1257,6 +1298,9 @@ pub(crate) fn rerank_retained(
                 Err(compat_error) => return compat_error_response(&raw, compat_error),
             };
             let moves = decision.native_moves.clone();
+            // The rerank keeps the original search's per-move limit, so it
+            // reports that search's budget-gap decision as well.
+            let budget_gap = original.budget_gap.clone();
             let mut response = decide_limited_with_core_admitted(
                 raw,
                 profile,
@@ -1274,6 +1318,11 @@ pub(crate) fn rerank_retained(
                 if response["status"] == "move" {
                     response["search"]["queueLength"] = json!(searched_queue_length);
                     response["search"]["searchedQueueLength"] = json!(searched_queue_length);
+                }
+            }
+            if let Some(budget_gap) = budget_gap {
+                if response["status"] == "move" && response["search"].is_object() {
+                    response["search"]["budgetGap"] = budget_gap;
                 }
             }
             response
@@ -1860,6 +1909,11 @@ fn decide_limited_inner(
         Ok(values) => values,
         Err(_) => return error(&raw, "error", "invalid-input"),
     };
+    // The budget-gap rule publishes at its own per-move limit.
+    let budget_gap_limit = root_decision
+        .as_ref()
+        .filter(|_| profile.budget_gap_thresholds().is_some())
+        .map(|decision| decision.selection_limit);
     let selected = match {
         match root_decision {
             None => Err(CompatError::MissingCoreRanking),
@@ -1875,7 +1929,11 @@ fn decide_limited_inner(
             return error(&raw, status, reason);
         }
     };
-    if !profile.budget_met(search.selections) {
+    let budget_met = match budget_gap_limit {
+        Some(limit) => search.selections == limit,
+        None => profile.budget_met(search.selections),
+    };
+    if !budget_met {
         return error(&raw, "error", "selection-budget-mismatch");
     }
     format_decision_response(&raw, profile, &move_values, search, selected)
@@ -2586,6 +2644,151 @@ mod tests {
         assert_eq!(second["search"]["reuse"]["newSelections"], 128);
         assert_eq!(second["search"]["actualSelections"], 512);
         bot.stop();
+    }
+
+    fn budget_gap_profile(floor: Option<&str>, t4: &str, t1: &str) -> Profile {
+        let mut profile = leaf_conversion_gated_profile(CONFIG_HASH);
+        let mut overrides: BTreeMap<String, String> =
+            [(BUDGET_GAP_T4_KEY.to_string(), t4.to_string()), (BUDGET_GAP_T1_KEY.to_string(), t1.to_string())].into_iter().collect();
+        if let Some(floor) = floor {
+            overrides.insert(TREE_REUSE_FLOOR_KEY.to_string(), floor.to_string());
+        }
+        profile.weight_overrides = Some(overrides);
+        profile
+    }
+
+    // Thresholds that force one tier: gap < t4 (2B), gap > t1 (B / 2), else B.
+    const FORCE_DOUBLE: (&str, &str) = ("1000000", "2000000");
+    const FORCE_HALF: (&str, &str) = ("0.000001", "0.000002");
+    const FORCE_BASE: (&str, &str) = ("0.000001", "1000000");
+
+    #[test]
+    fn budget_gap_keys_are_admitted_only_together_positive_ordered_and_selection_budgeted() {
+        assert!(budget_gap_profile(None, "2.2204132080078125", "3.2486114501953125").valid());
+        assert!(budget_gap_profile(Some("256"), "2.2204132080078125", "3.2486114501953125").valid());
+        for (t4, t1) in [("0", "1"), ("-1", "1"), ("2", "2"), ("3", "2"), ("1", "inf"), ("1", "1e400")] {
+            assert!(!budget_gap_profile(None, t4, t1).valid(), "{t4} {t1}");
+        }
+        for key in [BUDGET_GAP_T4_KEY, BUDGET_GAP_T1_KEY] {
+            let mut alone = budget_gap_profile(None, "1", "2");
+            alone.weight_overrides.as_mut().unwrap().remove(key);
+            assert!(!alone.valid(), "{key} alone");
+        }
+        let mut timed = budget_gap_profile(None, "1", "2");
+        timed.budget.mode = TIME_BUDGET_MODE.to_string();
+        timed.budget.max_millis = 100;
+        assert!(!timed.valid(), "time budget");
+        let mut tiny = budget_gap_profile(None, "1", "2");
+        tiny.budget.selections = 1;
+        assert!(!tiny.valid(), "budget 1 has no checkpoint");
+        // The keys leave the search config unchanged.
+        let plain = leaf_conversion_gated_profile(CONFIG_HASH);
+        assert_eq!(
+            serde_json::to_value(budget_gap_profile(None, "1", "2").search_bot_config().unwrap()).unwrap(),
+            serde_json::to_value(plain.search_bot_config().unwrap()).unwrap()
+        );
+    }
+
+    #[test]
+    fn budget_gap_helpers_follow_the_tier_rule_ties_and_infinity() {
+        use crate::f14_compat::select::{budget_gap_of, budget_gap_tier};
+        assert_eq!(budget_gap_of(&[]), f64::INFINITY);
+        assert_eq!(budget_gap_of(&[3.0, 3.0]), f64::INFINITY);
+        assert_eq!(budget_gap_of(&[1.0, 3.0, 3.0, 2.5]), 0.5);
+        assert_eq!(budget_gap_of(&[-1.25, -4.0]), 2.75);
+        // gap < t4 -> 4,096, gap > t1 -> 1,024, otherwise 2,048.
+        let (t4, t1) = (2.2204132080078125, 3.2486114501953125);
+        assert_eq!(budget_gap_tier(t4, t4, t1, 2048), 2048);
+        assert_eq!(budget_gap_tier(t1, t4, t1, 2048), 2048);
+        assert_eq!(budget_gap_tier(2.22, t4, t1, 2048), 4096);
+        assert_eq!(budget_gap_tier(3.25, t4, t1, 2048), 1024);
+        assert_eq!(budget_gap_tier(f64::INFINITY, t4, t1, 2048), 1024);
+    }
+
+    #[test]
+    fn budget_gap_sets_each_tier_at_the_checkpoint_and_keeps_the_reuse_floor() {
+        // The second request inherits the first tree: credit min(inherited, 512 - 128) >= 256,
+        // so it decides before new work; the B / 2 tier keeps the 128-selection floor.
+        for ((t4, t1), first_limit, tier, second_limit) in [
+            (FORCE_DOUBLE, 1024, 1024, 1024),
+            (FORCE_BASE, 512, 512, 512),
+            (FORCE_HALF, 256, 256, 256 + 128),
+        ] {
+            let profile = budget_gap_profile(Some("128"), t4, t1);
+            let (first, tree) = run_reuse(&profile, reuse_request(&profile, opening_start()), None);
+            assert_eq!(first["status"], "move", "{first}");
+            let gap = &first["search"]["budgetGap"];
+            assert_eq!((gap["tier"].clone(), gap["limit"].clone()), (json!(tier), json!(first_limit)), "{gap}");
+            assert_eq!((gap["checkpointSelections"].clone(), gap["decidedAt"].clone()), (json!(256), json!("checkpoint")), "{gap}");
+            assert_eq!(first["search"]["requestedSelections"], 512);
+            assert_eq!(first["search"]["actualSelections"], first_limit);
+            assert_eq!(first["search"]["reuse"]["newSelections"], first_limit);
+            assert!(tree.is_some(), "a budget-complete tree is kept");
+            let (second, _) = run_reuse(&profile, reuse_request(&profile, opening_start()), tree);
+            assert_eq!(second["status"], "move", "{second}");
+            let reuse = &second["search"]["reuse"];
+            let credited = reuse["credited"].as_u64().unwrap();
+            assert_eq!(credited, reuse["inherited"].as_u64().unwrap().min(384), "{reuse}");
+            assert!(credited >= 256, "{reuse}");
+            let gap = &second["search"]["budgetGap"];
+            assert_eq!((gap["decidedAt"].clone(), gap["checkpointSelections"].clone()), (json!("prepare"), json!(credited)), "{gap}");
+            assert_eq!(second["search"]["actualSelections"], second_limit, "{gap}");
+            assert_eq!(reuse["newSelections"], second_limit - credited);
+        }
+    }
+
+    #[test]
+    fn budget_gap_native_job_matches_the_driver_and_no_key_reports_nothing() {
+        for (t4, t1) in [FORCE_DOUBLE, FORCE_HALF] {
+            let profile = budget_gap_profile(Some("128"), t4, t1);
+            let bot = Arc::new(crate::sync::BotSyncronizer::new());
+            let worker_bot = bot.clone();
+            let _worker = std::thread::spawn(move || worker_bot.work_loop());
+            let flag = Arc::new(AtomicBool::new(false));
+            let gate = parking_lot::Mutex::new(F14StartGate::new());
+            let mut job = |token: u64| {
+                gate.lock().begin(token);
+                crate::sync::f14_decide_job(
+                    reuse_request(&profile, opening_start()), &profile, job_config(&profile), &bot, &flag, token, &gate, None,
+                )
+            };
+            let (native_first, native_second) = (job(1), job(2));
+            bot.stop();
+            let (driver_first, tree) = run_reuse(&profile, reuse_request(&profile, opening_start()), None);
+            let (driver_second, _) = run_reuse(&profile, reuse_request(&profile, opening_start()), tree);
+            for (native, driver) in [(native_first, driver_first), (native_second, driver_second)] {
+                assert_eq!(native["status"], "move", "{native}");
+                assert_eq!(native["selectedIdentity"], driver["selectedIdentity"]);
+                assert_eq!(native["search"]["actualSelections"], driver["search"]["actualSelections"]);
+                let strip = |mut gap: Json| { gap.as_object_mut().unwrap().remove("gap"); gap };
+                assert_eq!(strip(native["search"]["budgetGap"].clone()), strip(driver["search"]["budgetGap"].clone()));
+            }
+        }
+        let plain = reuse_profile("128");
+        let (response, _) = run_reuse(&plain, reuse_request(&plain, opening_start()), None);
+        assert!(response["search"].get("budgetGap").is_none(), "{response}");
+        assert_eq!(response["search"]["actualSelections"], 512);
+    }
+
+    #[test]
+    fn budget_gap_retained_rerank_reports_the_original_decision() {
+        for (t4, t1) in [FORCE_DOUBLE, FORCE_HALF] {
+            let profile = budget_gap_profile(None, t4, t1);
+            let request = reuse_request(&profile, opening_start());
+            let (fresh, retained) = run_f14_driver_with_retained(&profile, request.clone());
+            assert_eq!(fresh["status"], "move", "{fresh}");
+            let retained = retained.expect("a keyed decision retains its root result");
+            let mut target = request.clone();
+            target["requestId"] = json!("budget-gap-rerank");
+            target["generation"] = json!(2);
+            target["selector"]["time"]["logicalFrame"] = json!(7200);
+            target["selector"]["incoming"] = json!({ "pendingRows": 4, "dueThisLockRows": 2 });
+            let reranked = rerank_retained(target, &retained);
+            assert_eq!(reranked["status"], "move", "{reranked}");
+            assert_eq!(reranked["search"]["budgetGap"], fresh["search"]["budgetGap"], "{reranked}");
+            assert_eq!(reranked["search"]["actualSelections"], fresh["search"]["actualSelections"]);
+            assert_eq!(reranked["search"]["actualSelections"], reranked["search"]["budgetGap"]["limit"]);
+        }
     }
 
     fn reuse_bot(profile: &Profile, start: &Json, selections: usize) -> crate::bot::Bot {
@@ -5126,6 +5329,8 @@ mod tests {
             selection,
             counters: Default::default(),
             post_stage_counters: Default::default(),
+            selection_limit: 512,
+            budget_gap: None,
         };
         let stats = SearchStats {
             nodes: 42,

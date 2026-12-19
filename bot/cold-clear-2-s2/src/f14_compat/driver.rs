@@ -78,7 +78,6 @@ impl F14Driver {
             .get("generation")
             .and_then(Json::as_u64)
             .unwrap_or(0);
-        let limit = profile.budget.selections;
         // Admitted above with this profile; prepare must not repeat it.
         let prepared = inproc::prepare_admitted_reusing(
             request,
@@ -90,6 +89,12 @@ impl F14Driver {
         )?;
         // Inherited expanded nodes count as completed selections (tree reuse).
         let credited = prepared.reuse.as_ref().map_or(0, |report| report.credited);
+        // The profile budget, or the budget-gap rule's current limit.
+        let limit = prepared
+            .bot
+            .as_ref()
+            .and_then(Bot::budget_gap_selection_limit)
+            .unwrap_or(profile.budget.selections);
         Ok(Self {
             prepared,
             stats: Statistics { selections: credited, ..Statistics::default() },
@@ -124,6 +129,9 @@ impl F14Driver {
                     // stay K consecutive draws from the request start on every
                     // host (a call may end up to K - 1 draws past its chunk).
                     .do_work_up_to(self.limit - self.stats.selections);
+                if let Some(limit) = self.prepared.bot.as_ref().and_then(Bot::budget_gap_selection_limit) {
+                    self.limit = limit;
+                }
                 match result {
                     Ok(stats) => {
                         self.stats.accumulate(stats);

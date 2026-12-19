@@ -132,6 +132,9 @@ impl Mode for Freestyle {
                     self.apply_root_value_tiebreaks(root)?;
                 }
             }
+            // Opt-in per-move budget: decide the limit at the checkpoint before
+            // `complete_work` compares the counted selections with it.
+            root.budget_gap_checkpoint(stats.selections, || self.dag.suggest(options.config.suggestion_count.clamp(1, 64)));
             root.complete_work(&stats, || {
                 // Published once, after search and before the native suggestion.
                 if root.root_draw_counts_enabled() {

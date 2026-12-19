@@ -85,6 +85,7 @@ test("input execution tooltip names the form PPS BAND AUTO took, only while it i
   assert.match(formatInputExecutionTooltip({ ...base, ppsBandAuto: "rg-cb-fresh" }), /PPS BAND AUTO: PPS LIMIT 1 以下 → RG-CB（実験的）\+ FRESH INCOMING の動き/);
   assert.match(formatInputExecutionTooltip({ ...base, ppsBandAuto: "rg-cb" }), /PPS BAND AUTO: PPS LIMIT 1 より大きく 10 以下 → RG-CB（実験的）の動き/);
   assert.match(formatInputExecutionTooltip({ ...base, ppsBandAuto: "none" }), /PPS BAND AUTO: この設定では働きません/);
+  assert.match(formatInputExecutionTooltip({ ...base, ppsBandAuto: "unavailable" }), /PPS BAND AUTO: RG-CB の探索を起動できなかったため、この対局は OFF のときと同じ動きです/);
   assert.doesNotMatch(formatInputExecutionTooltip(base), /PPS BAND AUTO/);
 });
 
@@ -123,4 +124,11 @@ test("RESET clears the previous round's diagnostics tooltip and its cache key", 
   assert.equal(keys.left, "");
   render("left", diagnostics);
   assert.match(node.title, /計画 3手/);
+});
+
+test("input execution tooltip shows PER-MOVE BUDGET's per-move tiers, only while it is ON", () => {
+  const base = { plannedLocks: 1, fallbackLocks: 0, naturalLocks: 0, lastFallback: null };
+  assert.match(formatInputExecutionTooltip({ ...base, perMoveBudget: { half: 5, same: 2, double: 3 } }),
+    /PER-MOVE BUDGET: 探索 10回 \/ 半分 5 \/ そのまま 2 \/ 2倍 3/);
+  assert.doesNotMatch(formatInputExecutionTooltip(base), /PER-MOVE BUDGET/);
 });

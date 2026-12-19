@@ -9,13 +9,13 @@ import { PRODUCT_CRISIS_PACE, crisisPaceApplies, crisisPaceBank, crisisPaceDueFr
 const TYPE = "cc2-s2-champion";
 const side = (input = {}) => normalizeBotParameters(TYPE, { ppsEnabled: true, pps: 1, crisisPaceEnabled: true, ...input });
 
-test("CRISIS PACE is a default-off PACING setting of the current champion alone", () => {
+test("CRISIS PACE is a default-off TTRM INPUT opt-in of the current champion alone", () => {
   assert.equal(Object.hasOwn(defaultBotParameters(TYPE), "crisisPaceEnabled"), false);
   assert.equal(Object.hasOwn(normalizeBotParameters(TYPE, { crisisPaceEnabled: false }), "crisisPaceEnabled"), false);
   assert.equal(normalizeBotParameters(TYPE, { crisisPaceEnabled: true }).crisisPaceEnabled, true);
   assert.equal(Object.hasOwn(fairComparisonBotParameters(TYPE, { crisisPaceEnabled: true }), "crisisPaceEnabled"), false);
-  assert.ok(botParameterCapability(TYPE).parameters.some((p) => p.key === "crisisPaceEnabled" && p.group === "pace"));
-  for (const other of ["cc2-raw", "cc2-chouhy", "cc2-s2-champion-spsa-v11"]) {
+  assert.ok(botParameterCapability(TYPE).parameters.some((p) => p.key === "crisisPaceEnabled" && p.group === "input-opt-in"));
+  for (const other of ["cc2-raw", "cc2-chouhy", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation"]) {
     assert.throws(() => normalizeBotParameters(other, { crisisPaceEnabled: true }), /unsupported .* parameter crisisPaceEnabled/);
   }
 });

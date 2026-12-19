@@ -1432,10 +1432,12 @@ test('a completed handicap round stays scorable but is refused as .ttrm', async 
   assert.match(ttrm.body.error, /handicap.*\.ttrm/);
 });
 
-// Clear speculation (Sold Slear 1.5) is the current champion's only: Sold Slear 1.4 and the other bots keep the
-// speculation they had. The runner option limits it to one side, and only the current champion has it there too.
+// Clear speculation came with Sold Slear 1.5: the current champion and the former-champion bot of 1.5 have it; Sold
+// Slear 1.4 and the other bots keep the speculation they had. The runner option limits it to one side, and only
+// those two bots have it there too.
 for (const [label, left, right, side, expected] of [
-  ['the current champion only', 'cc2-s2-champion', 'cc2-s2-champion-spsa-v11', null, [true, false]],
+  ['the current champion, not Sold Slear 1.4', 'cc2-s2-champion', 'cc2-s2-champion-spsa-v11', null, [true, false]],
+  ['Sold Slear 1.5 as a former champion', 'cc2-s2-champion-spsa-v11', 'cc2-s2-champion-clear-speculation', null, [false, true]],
   ['both current-champion sides', 'cc2-s2-champion', 'cc2-s2-champion', null, [true, true]],
   ['the runner side only', 'cc2-s2-champion', 'cc2-s2-champion', 'right', [false, true]],
   ['no former champion even on the runner side', 'cc2-s2-champion', 'cc2-s2-champion-spsa-v11', 'right', [false, false]],
@@ -1469,6 +1471,7 @@ test('clear speculation runner side must be left, right or null', () => {
 for (const [label, option, freshIncomingSides = null, bySetting = false, rightType = 'cc2-s2-champion', lockTimeDueSides = null] of [['off', null],
   ['off for a former champion', null, null, false, 'cc2-s2-champion-spsa-v10'],
   ['off for Sold Slear 1.4, the former champion that keeps the lock-time due', null, null, false, 'cc2-s2-champion-spsa-v11'],
+  ['off for Sold Slear 1.5, the former champion that keeps the lock-time due and the clear speculation', null, null, false, 'cc2-s2-champion-clear-speculation'],
   ['off with the lock-time due limited to the left side', null, null, false, 'cc2-s2-champion', ['left']], ['on', { leadFrames: 8, maxPerPiece: 8 }],
   ['on by the product setting', { leadFrames: 8, maxPerPiece: 8 }, null, true],
   ['on with a lead longer than the wait', { leadFrames: 1000, maxPerPiece: 8 }], ['on capped at one re-decision', { leadFrames: 8, maxPerPiece: 1 }],
@@ -1503,7 +1506,8 @@ test(`fresh incoming ${label}: champion plan across an incoming maturity`, async
     closeSessions: async () => {},
   } });
   const { body: started } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: {
-    left: 'human', right: rightType, seed: 42, maxTurns: null, rightParameters: { pps: 1, ...(bySetting ? { freshIncomingEnabled: true } : {}) },
+    // PPS BAND AUTO (the current champion's default since Sold Slear 1.6) is off: this is about the side without it.
+    left: 'human', right: rightType, seed: 42, maxTurns: null, rightParameters: { pps: 1, ...(rightType === 'cc2-s2-champion' ? { ppsBandAutoEnabled: false } : {}), ...(bySetting ? { freshIncomingEnabled: true } : {}) },
   } });
   let view;
   for (let frame = 1; frame <= 90; frame++) {
@@ -1522,9 +1526,9 @@ test(`fresh incoming ${label}: champion plan across an incoming maturity`, async
   // current champion's request counts them as due at the lock of the PPS deadline (frame 60); the plan's public
   // boundary keeps the amounts of its frame. On, and for a former champion, it decides on the amounts of its frame.
   assert.equal(decisions[0].request.selector.time.piecesPlaced, 0);
-  const lockTimeDue = freshIncoming === null && ['cc2-s2-champion', 'cc2-s2-champion-spsa-v11'].includes(rightType) && (lockTimeDueSides?.includes('right') ?? true);
+  const lockTimeDue = freshIncoming === null && ['cc2-s2-champion', 'cc2-s2-champion-clear-speculation', 'cc2-s2-champion-spsa-v11'].includes(rightType) && (lockTimeDueSides?.includes('right') ?? true);
   assert.equal(stats.lockTimeDueDecisions, lockTimeDue ? 1 : undefined);
-  assert.equal(stats.championClearSpeculations, rightType === 'cc2-s2-champion' ? 0 : undefined);
+  assert.equal(stats.championClearSpeculations, ['cc2-s2-champion', 'cc2-s2-champion-clear-speculation'].includes(rightType) ? 0 : undefined);
   assert.deepEqual(decisions[0].request.selector.incoming, lockTimeDue
     ? { pendingRows: 4, dueThisLockRows: 4 } : { pendingRows: 4, dueThisLockRows: 0 });
   if (freshIncoming?.leadFrames === 8 && freshIncoming.maxPerPiece === 8) {
