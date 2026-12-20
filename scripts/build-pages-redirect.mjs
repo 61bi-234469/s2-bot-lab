@@ -1,7 +1,7 @@
 // Builds the GitHub Pages copy of the site, which sends visitors to the Cloudflare site: every page (the root, /preview/
-// and GitHub Pages' 404 page for any other path) is replaced by a short page that removes this app's coi-sw.js service
-// worker and then goes to the same path on the Cloudflare site. The other files stay, so a tab opened before the switch
-// can still start its workers.
+// and GitHub Pages' 404 page for any other path) is replaced by a short page that removes the coi-sw.js service worker
+// older GUI versions registered for MULTITHREAD and then goes to the matching page on the Cloudflare site. The other
+// files stay, so a tab opened before the switch can still start its workers.
 //
 //   node scripts/build-pages-redirect.mjs --site=<assembled site> [--out=pages-site]
 import { cp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";

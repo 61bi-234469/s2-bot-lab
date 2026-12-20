@@ -10,9 +10,9 @@
 Each deployment assembles both branches: the stable build occupies the site root and the
 development build is published under `preview/`. The development URL is marked `noindex, nofollow`.
 The site is served by a Cloudflare Worker whose response headers make the pages cross-origin
-isolated, so MULTITHREAD needs no reload. The former address
+isolated, so MULTITHREAD works without a reload. The former address
 <https://61bi-234469.github.io/s2-bot-lab/> redirects there, after trying to remove the service worker
-it had registered for MULTITHREAD. GUI settings are
+that earlier versions registered there for MULTITHREAD. GUI settings are
 saved per site (the stable and development URLs of one site share them), so set MULTITHREAD, the
 bots and the controls again on workers.dev.
 
@@ -115,12 +115,9 @@ required in the browser.
 
 Browser threads need a cross-origin isolated page. The Cloudflare site sends the isolation headers
 itself, so its pages are isolated from the first load: a side with MULTITHREAD on uses the threaded
-S2 engine with no reload, and a side with it off keeps the single-thread engine. On a static host that
-cannot send these response headers, when MULTITHREAD is turned on, the page asks once to reload
-and registers a small service worker (`coi-sw.js`) that adds the isolation headers to the site's own
-responses. If the reload is declined or isolation is not available, MULTITHREAD is turned back off,
-and so it is when the threaded engine fails to start. On such a host nothing is registered and
-nothing reloads while MULTITHREAD stays off.
+S2 engine, and a side with it off keeps the single-thread engine. On a page that is not isolated
+(another static host, or the GUI embedded in another page), MULTITHREAD is turned back off with a
+notice, and so it is when the threaded engine fails to start. The GUI registers no service worker.
 
 The S2-labeled entries are development snapshots for inspection and comparison. Their presence in
 the demo is not release qualification or a strength claim. The public snapshot does not include
@@ -166,7 +163,7 @@ by default. Pass `--include-environment` only when those host details are
 intentionally part of a local report.
 
 The generated `_site/` directory contains the browser bundle, the three WebAssembly engines (plus
-the threaded S2 engine when built), the RG (EXPERIMENTAL) spike-stress WASM and its worker, the MULTITHREAD service worker, their configuration, and a
+the threaded S2 engine when built), the RG (EXPERIMENTAL) spike-stress WASM and its worker, their configuration, and a
 matching third-party notice file. The browser bundle has no Node built-in
 dependency.
 

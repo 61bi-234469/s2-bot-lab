@@ -1,4 +1,4 @@
-import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
@@ -22,6 +22,8 @@ const shared = new Map([
 ]);
 
 await mkdir(site, { recursive: true });
+// The service worker earlier builds copied for MULTITHREAD; the output directory is reused, so drop a leftover copy.
+await rm(resolve(site, "coi-sw.js"), { force: true });
 const workerPath = resolve(site, "cc2-worker.bundle.js");
 await build({
   entryPoints: [resolve(repo, "cc2-gui/cc2-worker.mjs")],
@@ -119,8 +121,6 @@ const stylesVersion = createHash("sha256").update(styles).digest("hex").slice(0,
 await writeFile(resolve(site, "index.html"), preparePagesIndex(index, appVersion, stylesVersion));
 await cp(stylesPath, resolve(site, "styles.css"));
 await cp(resolve(repo, "cc2-gui/og-image.png"), resolve(site, "og-image.png"));
-// Registered only when a user turns MULTITHREAD on (cc2-gui/isolation.mjs); served from the site root for its scope.
-await cp(resolve(repo, "cc2-gui/coi-sw.js"), resolve(site, "coi-sw.js"));
 await cp(resolve(repo, "fixtures/tuning/cc2-s2-spin-value-aligned.json"), resolve(site, "cc2-s2-spin-value-aligned.json"));
 await cp(resolve(repo, "fixtures/tuning/cc2-s2-spawn-integrity-substrate-v2.json"), resolve(site, "cc2-s2-spawn-integrity-substrate-v2.json"));
 const wasmArtifacts = ["cold_clear_2_s2", "cold_clear_2_upstream", "cold_clear_2_chouhy", "cc2_spike_wasm"];
