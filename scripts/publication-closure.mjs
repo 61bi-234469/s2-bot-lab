@@ -39,6 +39,7 @@ const entryPoints = [
   "scripts/build-pages.mjs",
   // Assembles the hosted site and its `_headers` (Pages workflow, wrangler.jsonc).
   "scripts/assemble-site.mjs",
+  "scripts/build-pages-redirect.mjs",
   "scripts/publication-closure.mjs",
   "scripts/serve-site.mjs",
   "src-js/browser-crypto-shim.mjs",

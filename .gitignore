@@ -5,6 +5,7 @@
 /dist/
 /_site/
 /site/
+/pages-site/
 /.wrangler/
 /AGENTS.local.md
 /reference-clones/

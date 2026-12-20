@@ -76,10 +76,14 @@ jobs:
           isolate_stable=""
           if [ -f main-src/scripts/assemble-site.mjs ]; then isolate_stable="--isolate-stable"; fi
           node develop-src/scripts/assemble-site.mjs --stable=main-src/_site --preview=develop-src/_site --out=site $isolate_stable
+      # GitHub Pages gets a copy whose pages send visitors to the same path on the Cloudflare site, after removing the
+      # coi-sw.js service worker the GitHub Pages GUI registered for MULTITHREAD.
+      - name: Build the GitHub Pages redirect
+        run: node develop-src/scripts/build-pages-redirect.mjs --site=site --out=pages-site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: pages-site
       - name: Keep the assembled site for the Cloudflare deploy
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -87,9 +91,10 @@ jobs:
           path: site
           if-no-files-found: error
           retention-days: 1
+  # The redirect goes out only after the Cloudflare site it points to has deployed.
   deploy:
     if: github.repository == '61bi-234469/s2-bot-lab'
-    needs: build
+    needs: [build, deploy-cloudflare]
     permissions:
       pages: write
       id-token: write
