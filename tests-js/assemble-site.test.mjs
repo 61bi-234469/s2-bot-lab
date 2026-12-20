@@ -66,8 +66,17 @@ test("the assembly never deletes a directory it did not write, nor writes inside
     const elsewhere = join(root, "elsewhere");
     mkdirSync(elsewhere);
     symlinkSync(elsewhere, join(stable, "linked"), "junction");
-    await assert.rejects(assembleSite({ stable, out: join(stable, "linked") }), /may not contain one another/);
+    await assert.rejects(assembleSite({ stable, out: join(stable, "linked") }), /may not contain one another|is a link/);
     assert.equal(existsSync(join(stable, "linked")), true);
+    // The same through a link to the build itself, and an output that is a link outside every build.
+    const alias = join(root, "alias");
+    symlinkSync(stable, alias, "junction");
+    await assert.rejects(assembleSite({ stable, out: join(alias, "linked") }), /may not contain one another|is a link/);
+    assert.equal(existsSync(join(stable, "linked")), true);
+    const outsideLink = join(root, "outside-link");
+    symlinkSync(elsewhere, outsideLink, "junction");
+    await assert.rejects(assembleSite({ stable, out: outsideLink }), /is a link/);
+    assert.equal(existsSync(outsideLink), true);
     await assert.rejects(assembleSite({ stable: other, out: join(root, "site") }), /not a page build/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -9,7 +9,7 @@
 //
 //   node scripts/assemble-site.mjs --stable=<stable _site> [--preview=<development _site>] [--out=site] [--isolate-stable]
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -64,10 +64,12 @@ async function htmlFiles(dir) {
 
 /** Writes the assembled site to `out`. An existing `out` is replaced only when it is an earlier assembly (it has the
  * generated `_headers`) or empty, so a mistyped path never deletes other files; `out` and the page builds may not
- * contain one another, by their paths as given or by their real paths (a link). */
+ * contain one another, by their paths as given or by their real paths. `out` itself may not be a link, so the
+ * directory replaced is the real path of its parent plus its own name, whatever links that parent path passes. */
 export async function assembleSite({ stable, preview = null, out, isolateStable = false }) {
   const outDir = resolve(out);
-  const realOut = realPath(outDir);
+  const realOut = join(realPath(dirname(outDir)), basename(outDir));
+  if (lstatSync(realOut, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${out} is a link`);
   for (const input of [stable, preview].filter(Boolean)) {
     const inputDir = resolve(input);
     if (!existsSync(join(inputDir, "index.html"))) throw new Error(`${input} is not a page build (no index.html)`);
