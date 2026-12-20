@@ -4,7 +4,7 @@
    Every cue is synthesized from the numbers below, so the page ships no audio
    files and needs no media source in its Content-Security-Policy. The presets
    are development candidates, not a settled sound design: the list offers blank
-   and the Pulse, Tap and Tap Soft candidates. scripts/gui-sound-sketches.mjs renders the sets from the same
+   and the Pulse, Prism, Tap and Tap Soft candidates. scripts/gui-sound-sketches.mjs renders the sets from the same
    function into WAV files for the offline comparison page, so what is heard
    there is what the GUI plays.
 
@@ -18,6 +18,7 @@ export const SOUND_SAMPLE_RATE = 48000;
    is a set of SOUND_SETS; the label is the option text. */
 export const GUI_SOUND_PRESETS = Object.freeze([
   Object.freeze({ id: "pulse", label: "Pulse（開発候補）" }),
+  Object.freeze({ id: "prism", label: "Prism（開発候補）" }),
   Object.freeze({ id: "tap", label: "Tap（開発候補）" }),
   Object.freeze({ id: "tap-soft", label: "Tap Soft（開発候補）" }),
 ]);

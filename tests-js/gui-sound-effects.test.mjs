@@ -18,7 +18,7 @@ const markup = readFileSync(new URL('../cc2-gui/index.html', import.meta.url), '
 const cueKeys = SOUND_CUES.map(([key]) => key);
 
 test('the GUI presets are development candidates and every cue of every set is a finite, deterministic sound at its peak', () => {
-  assert.deepEqual(GUI_SOUND_PRESETS.map(({ id }) => id), ['pulse', 'tap', 'tap-soft']);
+  assert.deepEqual(GUI_SOUND_PRESETS.map(({ id }) => id), ['pulse', 'prism', 'tap', 'tap-soft']);
   for (const { id, label } of GUI_SOUND_PRESETS) {
     assert.ok(SOUND_SETS.some(([setId]) => setId === id), id);
     assert.match(label, /開発候補/);
@@ -174,6 +174,11 @@ test('the player is silent until a preset is chosen and a gesture has made its c
   log.context.currentTime = 1;
   assert.equal(player.play('lock', { side: 'right' }), true);
   assert.equal(log.pans.at(-1).value, 0.35);
+  player.setPreset('prism');
+  assert.equal(player.preset, 'prism');
+  log.context.currentTime = 1.05;
+  assert.equal(player.play('lock', { side: 'right' }), true);
+  assert.equal(log.started.at(-1).buffer.length, synthesizeCue('prism', 'lock').length);
   player.setPreset('tap');
   assert.equal(player.preset, 'tap');
   log.context.currentTime = 1.1;
@@ -218,6 +223,7 @@ test('SOUND is a masthead preset list, blank first and selected, saved with the 
   const stored = sanitizePreferences({ controls: { 'sound-preset': 'pulse', 'sound-volume': '35' } }, normalizeBotParameters);
   assert.equal(stored.controls['sound-preset'], 'pulse');
   assert.equal(stored.controls['sound-volume'], '35');
+  assert.equal(sanitizePreferences({ controls: { 'sound-preset': 'prism' } }, normalizeBotParameters).controls['sound-preset'], 'prism');
   assert.equal(sanitizePreferences({ controls: { 'sound-preset': 'tap' } }, normalizeBotParameters).controls['sound-preset'], 'tap');
   assert.equal(sanitizePreferences({ controls: { 'sound-preset': 'tap-soft' } }, normalizeBotParameters).controls['sound-preset'], 'tap-soft');
   const blank = sanitizePreferences({ controls: { 'sound-preset': '' } }, normalizeBotParameters);
