@@ -31,6 +31,41 @@ test("replay summary distinguishes generated inputs, legacy records, and aggrega
   assert.match(context.summaryText(round, player), /SYNTHETIC CLOCK · NO INPUT LOG/);
 });
 
+test("a replay file dropped anywhere opens in the REPLAY tab; other files are refused", () => {
+  const opened = [];
+  const modes = [];
+  const context = vm.createContext({
+    Array,
+    showReplayTab() { modes.push("replay"); },
+    openReplayFile(file, options) { opened.push({ name: file.name, options }); },
+  });
+  for (const name of ["draggedFiles", "handleReplayFileDragOver", "handleReplayFileDrop"]) {
+    vm.runInContext(app.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], context);
+  }
+  vm.runInContext(app.match(/const REPLAY_DROP_EXTENSION = .*;/)[0].replace("const ", "globalThis."), context);
+  const drop = (files, types = ["Files"]) => {
+    let prevented = false;
+    const event = { dataTransfer: { types, files, dropEffect: "none" }, preventDefault() { prevented = true; } };
+    return { event, prevented: () => prevented };
+  };
+  const over = drop([]);
+  context.handleReplayFileDragOver(over.event);
+  assert.ok(over.prevented());
+  assert.equal(over.event.dataTransfer.dropEffect, "copy");
+  const text = drop([], ["text/plain"]);
+  context.handleReplayFileDrop(text.event);
+  assert.equal(text.prevented(), false, "text drags keep their default behaviour");
+  const other = drop([{ name: "notes.txt" }]);
+  context.handleReplayFileDrop(other.event);
+  assert.ok(other.prevented());
+  assert.deepEqual(opened, []);
+  context.handleReplayFileDrop(drop([{ name: "notes.txt" }, { name: "MATCH.TTRM" }]).event);
+  assert.deepEqual(modes, ["replay"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(opened)), [{ name: "MATCH.TTRM", options: { latestRound: false } }]);
+  assert.match(app, /window\.addEventListener\("drop", handleReplayFileDrop\)/);
+  assert.match(app, /window\.addEventListener\("dragover", handleReplayFileDragOver\)/);
+});
+
 test("every mode has both a tab and a panel", () => {
   for (const mode of GUI_MODES) {
     assert.ok(ids.has(`mode-tab-${mode}`), `mode-tab-${mode}`);

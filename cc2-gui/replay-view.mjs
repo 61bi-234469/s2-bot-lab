@@ -144,10 +144,10 @@ function handleKeyDown(event) {
 }
 
 /* A finished match's `.ttrm` is imported like a picked file, opening on the
-   latest round that verified. */
-export function openReplayFile(file) {
+   latest round that verified; a dropped file opens like a picked one. */
+export function openReplayFile(file, { latestRound = true } = {}) {
   elements["replay-file"].value = "";
-  return importFile(file, { latestRound: true });
+  return importFile(file, { latestRound });
 }
 
 async function importFile(file, { latestRound = false } = {}) {

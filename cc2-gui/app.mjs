@@ -296,6 +296,8 @@ for (const name of GUI_MODES) {
   elements[`mode-tab-${name}`].addEventListener("keydown", handleModeTabKeydown);
 }
 renderMode();
+window.addEventListener("dragover", handleReplayFileDragOver);
+window.addEventListener("drop", handleReplayFileDrop);
 for (const id of [...CONTROL_PREFERENCE_IDS, ...TOGGLE_PREFERENCE_IDS]) {
   elements[id].addEventListener("change", savePreferences);
 }
@@ -3651,6 +3653,30 @@ function latestInputReplayWithinLimit(records) {
     if (text.length <= MATCH_REPLAY_IMPORT_LIMIT) return { text, rounds: records.length - first };
   }
   return null;
+}
+
+/* A replay file dropped anywhere on the page opens in the REPLAY tab, as the
+   tab's own file picker would. Any other dropped file is refused, rather than
+   letting the browser navigate away from the GUI to show it. */
+const REPLAY_DROP_EXTENSION = /\.(ttrm|json)$/i;
+
+function draggedFiles(event) {
+  return Array.from(event.dataTransfer?.types ?? []).includes("Files");
+}
+
+function handleReplayFileDragOver(event) {
+  if (!draggedFiles(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "copy";
+}
+
+function handleReplayFileDrop(event) {
+  if (!draggedFiles(event)) return;
+  event.preventDefault();
+  const file = Array.from(event.dataTransfer.files ?? []).find((entry) => REPLAY_DROP_EXTENSION.test(entry.name));
+  if (file === undefined) return;
+  showReplayTab();
+  openReplayFile(file, { latestRound: false });
 }
 
 // Keyboard focus would otherwise stay on the button inside the now-hidden MATCH panel.
