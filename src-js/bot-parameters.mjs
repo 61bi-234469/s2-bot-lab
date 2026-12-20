@@ -50,7 +50,7 @@ export const MULTITHREAD_PARAMETER = Object.freeze({
   type: "boolean",
   defaultValue: false,
   omitDefault: true,
-  description: "ONにすると、探索する局面を8つずつまとめ、4つのスレッドで並べて展開します。まとめて探索するため、OFF と同じ SELECTION でも選ぶ手が変わることがあります。ブラウザでは、初めて ON にしたときにページを一度読み直します。",
+  description: "ONにすると、探索する局面を8つずつまとめ、4つのスレッドで並べて展開します。まとめて探索するため、OFF と同じ SELECTION でも選ぶ手が変わることがあります。静的Web版では、cross-origin isolated なページでだけ使えます（そうでないページでは OFF に戻ります）。",
 });
 const CHAMPION_PARAMETERS = Object.freeze([...F14_CORE_PARAMETERS.map((parameter) =>
   parameter.key === "selectionLimit" ? Object.freeze({ ...parameter, defaultValue: 2048 }) : parameter), MULTITHREAD_PARAMETER]);

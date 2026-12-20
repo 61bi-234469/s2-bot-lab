@@ -10,7 +10,7 @@ let installed = false;
 export function installStaticTransport() {
   if (installed || typeof window === "undefined") return;
   installed = true;
-  // Read by cc2-gui/isolation.mjs: only the static host needs a service worker for MULTITHREAD.
+  // Read by cc2-gui/isolation.mjs: only the static host needs a cross-origin isolated page for MULTITHREAD.
   globalThis.__CC2_STATIC_HOST__ = true;
   const nativeFetch = window.fetch.bind(window);
   const wasmAvailable = typeof Worker === "function" && typeof WebAssembly === "object";
