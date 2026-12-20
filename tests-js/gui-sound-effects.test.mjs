@@ -18,12 +18,12 @@ const markup = readFileSync(new URL('../cc2-gui/index.html', import.meta.url), '
 const cueKeys = SOUND_CUES.map(([key]) => key);
 
 test('the GUI presets are development candidates and every cue of every set is a finite, deterministic sound at its peak', () => {
-  assert.deepEqual(GUI_SOUND_PRESETS.map(({ id }) => id), ['pulse', 'tap']);
+  assert.deepEqual(GUI_SOUND_PRESETS.map(({ id }) => id), ['pulse', 'tap', 'tap-soft']);
   for (const { id, label } of GUI_SOUND_PRESETS) {
     assert.ok(SOUND_SETS.some(([setId]) => setId === id), id);
     assert.match(label, /開発候補/);
   }
-  assert.deepEqual(SOUND_SETS.map(([id]) => id), ['felt', 'pulse', 'prism', 'tap']);
+  assert.deepEqual(SOUND_SETS.map(([id]) => id), ['felt', 'pulse', 'prism', 'tap', 'tap-soft']);
   assert.equal(new Set(cueKeys).size, cueKeys.length);
   for (const [setId] of SOUND_SETS) {
     for (const [key, , peak] of SOUND_CUES) {
@@ -31,7 +31,8 @@ test('the GUI presets are development candidates and every cue of every set is a
       assert.ok(samples.length > 0, `${setId}/${key}`);
       const max = samples.reduce((a, b) => Math.max(a, Math.abs(b)), 0);
       assert.ok(samples.every(Number.isFinite), `${setId}/${key} finite`);
-      assert.ok(Math.abs(max - peak) < 1e-6, `${setId}/${key} peak`);
+      if (setId === 'tap-soft') assert.ok(max > 0 && max < peak, `${setId}/${key} reduced peak`);
+      else assert.ok(Math.abs(max - peak) < 1e-6, `${setId}/${key} peak`);
     }
   }
   assert.deepEqual(synthesizeCue('pulse', 'quad'), synthesizeCue('pulse', 'quad'));
@@ -55,6 +56,19 @@ test('Tap retains the short frame-based cues from the minimal preview', () => {
   assert.equal(synthesizeCue('tap', 'quad', 44100).length, 42 * 735);
   const rms = (samples) => Math.sqrt(samples.reduce((sum, x) => sum + x*x, 0) / samples.length);
   assert.ok(rms(synthesizeCue('tap', 'soft')) < rms(synthesizeCue('tap', 'move')));
+});
+
+test('Tap Soft keeps each Tap waveform and attenuates frequent cues more than major rewards', () => {
+  const frequent = new Set(['select', 'move', 'rotate', 'hold', 'soft', 'lock', 'combo']);
+  const major = new Set(['quad', 'perfect', 'win']);
+  for (const [key] of SOUND_CUES) {
+    const tap = synthesizeCue('tap', key);
+    const soft = synthesizeCue('tap-soft', key);
+    const gain = 10 ** (-(frequent.has(key) ? 8 : major.has(key) ? 4 : 6) / 20);
+    assert.equal(soft.length, tap.length, key);
+    assert.notEqual(soft[0], 0, key);
+    assert.ok(soft.every((value, i) => Math.abs(value - tap[i] * gain) < 1e-7), key);
+  }
 });
 
 test('every 1P action key sends a known cue', () => {
@@ -165,6 +179,12 @@ test('the player is silent until a preset is chosen and a gesture has made its c
   log.context.currentTime = 1.1;
   assert.equal(player.play('lock', { side: 'right' }), true);
   assert.equal(log.started.at(-1).buffer.length, 8 * 800, 'switching presets replaces cached audio');
+  const tapBuffer = log.started.at(-1).buffer;
+  player.setPreset('tap-soft');
+  assert.equal(player.preset, 'tap-soft');
+  log.context.currentTime = 1.2;
+  assert.equal(player.play('lock', { side: 'right' }), true);
+  assert.notEqual(log.started.at(-1).buffer, tapBuffer, 'Tap Soft replaces the Tap buffer');
   player.setVolume(0);
   log.context.currentTime = 2;
   assert.equal(player.play('lock', { side: 'right' }), false);
@@ -199,6 +219,7 @@ test('SOUND is a masthead preset list, blank first and selected, saved with the 
   assert.equal(stored.controls['sound-preset'], 'pulse');
   assert.equal(stored.controls['sound-volume'], '35');
   assert.equal(sanitizePreferences({ controls: { 'sound-preset': 'tap' } }, normalizeBotParameters).controls['sound-preset'], 'tap');
+  assert.equal(sanitizePreferences({ controls: { 'sound-preset': 'tap-soft' } }, normalizeBotParameters).controls['sound-preset'], 'tap-soft');
   const blank = sanitizePreferences({ controls: { 'sound-preset': '' } }, normalizeBotParameters);
   assert.equal('sound-preset' in blank.controls, false, 'blank is the markup default, not a stored value');
 });
