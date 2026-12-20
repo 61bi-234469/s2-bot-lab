@@ -548,7 +548,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           if (typeof runtime.prepareSessions === 'function') {
             void runtime.prepareSessions({ sessions: IDS.filter(id => types[id] !== 'human').map(id => {
               const sessionKey = current.keys[IDS.indexOf(id)];
-              return F14_CORE_TYPES.has(types[id]) ? { sessionKey, type: types[id], f14: true }
+              // `threaded`: the profile will ask for helper threads (MULTITHREAD ON), so the session uses the threaded WASM.
+              return F14_CORE_TYPES.has(types[id]) ? { sessionKey, type: types[id], f14: true, threaded: parameters[id].multithreadEnabled === true }
                 : { sessionKey, type: types[id], f14: false, inputCandidates: INPUT_CANDIDATE_TYPES.has(types[id]),
                   selectionLimit: parameters[id].selectionEnabled ? parameters[id].selectionLimit : null };
             }) }).catch(() => {});

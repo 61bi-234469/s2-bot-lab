@@ -1,0 +1,63 @@
+// The hosted site (scripts/assemble-site.mjs, wrangler.jsonc): stable build at the root, development build under
+// /preview/ with noindex, and one `_headers` that makes every page cross-origin isolated.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { ISOLATION_HEADERS, assembleSite, siteHeaders } from "../scripts/assemble-site.mjs";
+
+function pageBuild(root, name, files = {}) {
+  const dir = join(root, name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "index.html"), `<!doctype html>\n<html><head>\n<title>${name}</title></head></html>\n`);
+  for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text);
+  return dir;
+}
+
+test("the assembled site puts stable at the root, development under /preview/ with noindex, and one _headers", async () => {
+  const root = mkdtempSync(join(tmpdir(), "assemble-site-"));
+  try {
+    const stable = pageBuild(root, "stable", { "app.bundle.js": "stable", "cold_clear_2_s2.wasm": "w" });
+    const preview = pageBuild(root, "preview", { "app.bundle.js": "preview", _headers: "/*\n  X-Stray: 1\n" });
+    const out = await assembleSite({ stable, preview, out: join(root, "site") });
+    assert.equal(readFileSync(join(out, "app.bundle.js"), "utf8"), "stable");
+    assert.equal(readFileSync(join(out, "preview/app.bundle.js"), "utf8"), "preview");
+    assert.doesNotMatch(readFileSync(join(out, "index.html"), "utf8"), /noindex/);
+    assert.match(readFileSync(join(out, "preview/index.html"), "utf8"), /<head>\n<meta name="robots" content="noindex, nofollow">/);
+    assert.equal(existsSync(join(out, "preview/_headers")), false, "only the root _headers is served");
+    const headers = readFileSync(join(out, "_headers"), "utf8");
+    assert.equal(headers, siteHeaders({ preview: true }));
+    assert.match(headers, /^\/\*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n  Cross-Origin-Resource-Policy: same-origin\n\/preview\/\*\n  X-Robots-Tag: noindex, nofollow\n$/m);
+    // A later assembly replaces the earlier one.
+    writeFileSync(join(out, "stale.js"), "old");
+    await assembleSite({ stable, out });
+    assert.equal(existsSync(join(out, "stale.js")), false);
+    assert.equal(existsSync(join(out, "preview")), false);
+    assert.doesNotMatch(readFileSync(join(out, "_headers"), "utf8"), /preview/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the assembly never deletes a directory it did not write, nor writes inside a page build", async () => {
+  const root = mkdtempSync(join(tmpdir(), "assemble-site-"));
+  try {
+    const stable = pageBuild(root, "stable");
+    const other = join(root, "other");
+    mkdirSync(other);
+    writeFileSync(join(other, "keep.txt"), "keep");
+    await assert.rejects(assembleSite({ stable, out: other }), /not empty and is not an earlier assembly/);
+    assert.equal(readFileSync(join(other, "keep.txt"), "utf8"), "keep");
+    await assert.rejects(assembleSite({ stable, out: stable }), /outside the page builds/);
+    await assert.rejects(assembleSite({ stable, out: join(stable, "site") }), /outside the page builds/);
+    await assert.rejects(assembleSite({ stable: other, out: join(root, "site") }), /not a page build/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("wrangler.jsonc serves the assembled site as plain static assets", () => {
+  const text = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+  const config = JSON.parse(text.replace(/^\s*\/\/.*$/gm, ""));
+  assert.equal(config.main, undefined, "assets only: no Worker script");
+  assert.deepEqual(config.assets, { directory: "./site", html_handling: "auto-trailing-slash", not_found_handling: "none" });
+  assert.deepEqual(Object.keys(ISOLATION_HEADERS), ["Cross-Origin-Opener-Policy", "Cross-Origin-Embedder-Policy", "Cross-Origin-Resource-Policy"]);
+});

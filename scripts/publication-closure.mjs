@@ -37,6 +37,8 @@ const entryPoints = [
   "scripts/cs1.mjs",
   "scripts/wasm-engine.mjs",
   "scripts/build-pages.mjs",
+  // Assembles the hosted site and its `_headers` (Pages workflow, wrangler.jsonc).
+  "scripts/assemble-site.mjs",
   "scripts/publication-closure.mjs",
   "scripts/serve-site.mjs",
   "src-js/browser-crypto-shim.mjs",
@@ -87,6 +89,8 @@ const fixedAssets = [
   "package.json",
   "rulesets/tetrio-s2-v19-beta-1-5-0-observed.json",
   "rust-toolchain.toml",
+  // The hosted GUI's Cloudflare Worker (assets only), deployed by the Pages workflow.
+  "wrangler.jsonc",
   "third_party/fumen-mobile-fork/LICENSE.md",
   "third_party/triangle/LICENSE.md",
 ];

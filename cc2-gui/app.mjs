@@ -31,7 +31,7 @@ import {
   normalizeBotParameters,
 } from "/shared/bot-parameters.mjs";
 import { canonicalPlacementToGuiMove } from "./analysis-proposal.mjs";
-import { clearIsolationReloadGuard, enableIsolationAndReload, multithreadIsolationState } from "./isolation.mjs";
+import { MULTITHREAD_UNAVAILABLE_EVENT, clearIsolationReloadGuard, enableIsolationAndReload, multithreadIsolationState } from "./isolation.mjs";
 import {
   CANDIDATE_COUNT_LIMIT,
   markCandidateSelection,
@@ -544,6 +544,7 @@ async function loadBotCapabilities() {
   // A saved MULTITHREAD bot on a page that is not isolated (e.g. a reload that bypassed coi-sw.js) asks again.
   clearIsolationReloadGuard();
   for (const side of BOT_SIDES) await applyMultithreadIsolation(side);
+  window.addEventListener(MULTITHREAD_UNAVAILABLE_EVENT, turnOffUnavailableMultithread);
 }
 
 function openBotSettings(side) {
@@ -1058,6 +1059,20 @@ async function applyMultithreadIsolation(side) {
   } catch (error) {
     turnOff(`マルチスレッドの準備に失敗したため、MULTITHREAD を OFF にしました（${error instanceof Error ? error.message : error}）。`);
   }
+}
+
+/* The threaded WASM failed to load or start on an isolated page (cc2-gui/static-host.mjs): the round keeps running,
+   batched on one thread (slower than OFF), so MULTITHREAD is turned OFF for the next rounds and the user is told. */
+function turnOffUnavailableMultithread() {
+  const sides = BOT_SIDES.filter((side) => botParameters[side]?.[elements[`${side}-bot`].value]?.multithreadEnabled === true);
+  if (sides.length === 0) return;
+  for (const side of sides) {
+    const botType = elements[`${side}-bot`].value;
+    botParameters[side][botType] = { ...normalizeBotParameters(botType, { ...botParameters[side][botType], multithreadEnabled: false }) };
+    renderBotSettingsSummary(side);
+  }
+  savePreferences();
+  window.alert("このブラウザではマルチスレッドの WASM を起動できなかったため、MULTITHREAD を OFF にしました。次の対局から OFF で動きます。");
 }
 
 function renderBotSettingsSummary(side) {

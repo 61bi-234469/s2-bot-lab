@@ -140,9 +140,15 @@ test("an INPUT round prepares each bot side under the key and budget its first d
   assert.equal(start.status, 200, JSON.stringify(start.body));
   const keys = [`${start.body.sessionId}/left`, `${start.body.sessionId}/right`];
   assert.deepEqual(prepared, [
-    { sessionKey: keys[0], type: "cc2-s2-champion", f14: true },
+    { sessionKey: keys[0], type: "cc2-s2-champion", f14: true, threaded: false },
     { sessionKey: keys[1], type: "cc2-chouhy", f14: false, inputCandidates: true, selectionLimit: 1024 },
   ]);
+  prepared.length = 0;
+  // MULTITHREAD ON: the side's session is prepared for the threaded WASM its profile will ask for.
+  const threaded = await handlers.handle({ method: "POST", path: "/api/input-match/start", body: {
+    left: "cc2-s2-champion", right: "cc2-chouhy", seed: 9, maxTurns: null, leftParameters: { multithreadEnabled: true } } });
+  assert.equal(threaded.status, 200, JSON.stringify(threaded.body));
+  assert.deepEqual(prepared.map((p) => p.threaded), [true, undefined]);
   prepared.length = 0;
   const human = await handlers.handle({ method: "POST", path: "/api/input-match/start", body: {
     left: "human", right: "cc2-s2-champion-spsa-v10", seed: 8, maxTurns: null } });
@@ -191,7 +197,8 @@ test("static runtime: the threaded build starts without waiting for the page's s
   try {
     const runtime = createStaticCc2Runtime({ WorkerType: Threaded });
     const response = await Promise.race([runtime.decideF14({ sessionKey: "t", type: "cc2-s2-champion",
-      engine: { botType: "cc2-s2-champion", engineId: "cc2-s2-champion" }, request: {}, profile: {} }), new Promise((resolve) => setTimeout(() => resolve(null), 2000))]);
+      engine: { botType: "cc2-s2-champion", engineId: "cc2-s2-champion" }, request: {},
+      profile: { weightOverrides: { search_batch_size: "8", search_threads: "4" } } }), new Promise((resolve) => setTimeout(() => resolve(null), 2000))]);
     assert.equal(response?.status, "move");
     assert.deepEqual(sent[0], { type: "init", threaded: true, module: false });
     await runtime.closeSessions();
@@ -300,7 +307,7 @@ test("static runtime: a round's close keeps its reset workers for the next round
   globalThis.crossOriginIsolated = true;
   try {
     const threaded = createStaticCc2Runtime({ WorkerType: Kept });
-    await threaded.decideF14(f14("t/left"));
+    await threaded.decideF14({ ...f14("t/left"), profile: { weightOverrides: { search_batch_size: "8", search_threads: "4" } } });
     await threaded.closeSessions({ sessionKeys: ["t/left"] });
     await settle();
     assert.equal(alive, 0, "a threaded session is not kept");
