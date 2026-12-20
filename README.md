@@ -4,11 +4,16 @@
 
 ## Hosted versions
 
-- Stable (`main`): <https://61bi-234469.github.io/s2-bot-lab/>
-- Development (`develop`): <https://61bi-234469.github.io/s2-bot-lab/preview/>
+- Stable (`main`): <https://s2-bot-lab.61bi.workers.dev/>
+- Development (`develop`): <https://s2-bot-lab.61bi.workers.dev/preview/>
 
-Each Pages deployment assembles both branches: the stable build occupies the site root and the
+Each deployment assembles both branches: the stable build occupies the site root and the
 development build is published under `preview/`. The development URL is marked `noindex, nofollow`.
+The site is served by a Cloudflare Worker whose response headers make the pages cross-origin
+isolated, so MULTITHREAD needs no reload. The former address
+<https://61bi-234469.github.io/s2-bot-lab/> still serves the same site for now. GUI settings are
+saved per site (the stable and development URLs of one site share them), so set MULTITHREAD, the
+bots and the controls again on workers.dev.
 
 ## What is included
 
@@ -107,12 +112,14 @@ only when a side turns it on) and the matching S2 configurations, so the browser
 require a native executable or the local Node server. WebAssembly and module-worker support are
 required in the browser.
 
-Browser threads need a cross-origin isolated page, which GitHub Pages cannot provide through
-response headers. When MULTITHREAD is turned on in the browser, the page asks once to reload and
-registers a small service worker (`coi-sw.js`) that adds the isolation headers to the site's own
-responses; the threaded S2 engine is then used. If the reload is declined or isolation is not
-available, MULTITHREAD is turned back off. Nothing is registered and nothing reloads while
-MULTITHREAD stays off.
+Browser threads need a cross-origin isolated page. The Cloudflare site sends the isolation headers
+itself, so its pages are isolated from the first load: a side with MULTITHREAD on uses the threaded
+S2 engine with no reload, and a side with it off keeps the single-thread engine. GitHub Pages cannot
+provide these response headers; there, when MULTITHREAD is turned on, the page asks once to reload
+and registers a small service worker (`coi-sw.js`) that adds the isolation headers to the site's own
+responses. If the reload is declined or isolation is not available, MULTITHREAD is turned back off,
+and so it is when the threaded engine fails to start. On GitHub Pages nothing is registered and
+nothing reloads while MULTITHREAD stays off.
 
 The S2-labeled entries are development snapshots for inspection and comparison. Their presence in
 the demo is not release qualification or a strength claim. The public snapshot does not include
