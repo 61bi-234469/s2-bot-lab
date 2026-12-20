@@ -61,6 +61,14 @@
     </nav>
 
     <div class="mode-panel" id="mode-panel-analysis" role="tabpanel" aria-labelledby="mode-tab-analysis" tabindex="0" hidden>
+      <section class="analysis-origin" id="analysis-origin" aria-label="解析中のリプレイ局面" hidden>
+        <div>
+          <p class="deck-label">REPLAY POSITION</p>
+          <strong id="analysis-origin-title">—</strong>
+          <span id="analysis-origin-detail"></span>
+        </div>
+        <button class="quiet" id="analysis-origin-clear" type="button">通常の局面に戻す</button>
+      </section>
       <section class="play-layout" aria-label="Cold Clear 2 game viewer">
         <aside class="side-column left-column">
           <section class="panel piece-panel">
@@ -431,6 +439,7 @@
             <button id="replay-play" class="primary" type="button" disabled aria-pressed="false">PLAY</button>
             <button id="replay-next" type="button" disabled aria-label="次の手番へ">▶▶</button>
             <button id="replay-last" type="button" disabled aria-label="終端へ">▶|</button>
+            <button id="replay-analyze" type="button" disabled title="左のプレイヤーが次に置く手の直前の局面を SINGLE ANALYSIS で開きます">ANALYZE<small>この局面を解析</small></button>
             <label class="replay-speed-control">SPEED
               <select id="replay-speed">
                 <option value="0.25">x0.25</option>
@@ -589,12 +598,20 @@
               <li><strong>CANDIDATES</strong>：候補手を一覧表示。クリックで盤面プレビュー</li>
               <li><strong>APPLY</strong>：提案手を確定</li>
               <li><strong>AUTOPLAY</strong>：提案と確定を自動で繰り返す</li>
-              <li><strong>RESET</strong>：盤面を初期化</li>
+              <li><strong>RESET</strong>：盤面を初期化（リプレイから開いた局面ではその局面に戻る）</li>
+            </ul>
+            <h4>候補の見方（champion 系の bot）</h4>
+            <ul>
+              <li>CC2 自身の評価値が高い順に並びます。<strong>CC2</strong> は評価値、<strong>差</strong> は最高評価との差、<strong>CC2 順位</strong> は bot の順位</li>
+              <li><strong>探索</strong>：その手に使った探索の割合（棒グラフ）</li>
+              <li><strong>AI の選択</strong>：bot が実際に選ぶ手。<strong>RESCUE</strong> は詰み回避で順位を飛ばした手</li>
+              <li><strong>S2</strong>：S2 Simulator の評価（GUI 共通の評価式）、<strong>SOLVENCY</strong>：受信中 garbage を受けた後の余裕</li>
             </ul>
             <h4>補足</h4>
             <ul>
               <li>検証できなかった候補は理由付きで選べなくなります</li>
-              <li>Raw CC2・chouhy fork は候補が1行だけです</li>
+              <li>Raw CC2・chouhy fork は候補が1行だけで、評価値もありません</li>
+              <li>REPLAY の <strong>ANALYZE</strong> で開いた局面では、実戦で置かれた手に <strong>実戦の手</strong> が付きます</li>
             </ul>
           </section>
           <section data-help-mode="match">
@@ -628,6 +645,7 @@
               <li><code>.ttrm</code> か <code>.json</code> を読み込んで再生</li>
               <li><strong>PLAY</strong>：再生／一時停止、◀◀ ▶▶：手番送り、<strong>SPEED</strong>：速度</li>
               <li>マーカー：赤＝せり上がったガベージ、緑＝相殺したガベージ</li>
+              <li><strong>ANALYZE</strong>：左のプレイヤーが次に置く手の直前の局面を SINGLE ANALYSIS で開く（盤面・HOLD・NEXT・B2B・COMBO・受信中ガベージ）</li>
             </ul>
             <h4>補足</h4>
             <ul>

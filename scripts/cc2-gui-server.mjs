@@ -9,6 +9,7 @@ import { createCc2Session, requestCc2Suggestion } from "../src-js/cc2-bridge.mjs
 import { createCc2WasmWorkerSession } from "../src-js/cc2-wasm-worker-session.mjs";
 import { createGuiInputMatchHandlers } from '../src-js/gui-input-match.mjs';
 import { applyQualifiedCc2Suggestion } from "../src-js/gui-request-handlers.mjs";
+import { analysisCandidateCount, championAnalysisCandidates, decideWithRootChildValues } from "../src-js/champion-analysis-candidates.mjs";
 import { assertChampionParameters, createChampionProfile, createChampionRequest, f14CoreEngineId, f14CoreVersionName, isF14CoreType, resolveChampionDecision } from "../src-js/champion-parameters.mjs";
 import { BOT_PARAMETER_DEFINITIONS, defaultBotParameters } from "../src-js/bot-parameters.mjs";
 import { isInputBotType } from '../src-js/input-bot-contract.mjs';
@@ -329,6 +330,7 @@ const SHARED_MODULES = new Map([
   ["/shared/pieces.mjs", "../src-js/replay/pieces.mjs"],
   ["/shared/replay-garbage.mjs", "../src-js/replay/replay-garbage.mjs"],
   ["/shared/replay-timeline.mjs", "../src-js/replay/replay-timeline.mjs"],
+  ["/shared/replay-analysis-position.mjs", "../src-js/replay/replay-analysis-position.mjs"],
   ["/shared/replay-ir-validation.mjs", "../src-js/replay/replay-ir-validation.mjs"],
 ]);
 const runId = randomUUID();
@@ -415,18 +417,29 @@ const server = createServer(async (request, response) => {
         const abort = new AbortController();
         const disconnected = () => { if (!response.writableEnded) abort.abort(); };
         response.once("close", disconnected);
+        const candidates = analysisCandidateCount(body.candidates);
         let session;
         let payload;
         try {
-          session = await createCc2Session({ binary: engine.binary, expectedName: engine.protocolName,
-            f14CompatProfile: nativeRequest.execution, suggestTimeoutMs: 32_000 });
-          const nativeDecision = await session.decide({ request: nativeRequest, signal: abort.signal });
+          // Every analysis decision, a retried one included, runs in a new session.
+          const decide = async (sent) => {
+            await session?.close();
+            session = await createCc2Session({ binary: engine.binary, expectedName: engine.protocolName,
+              f14CompatProfile: nativeRequest.execution, suggestTimeoutMs: 32_000 });
+            return session.decide({ request: sent, signal: abort.signal });
+          };
+          const decided = candidates === null
+            ? { response: await decide(nativeRequest), rootChildValues: null }
+            : await decideWithRootChildValues(decide, nativeRequest);
+          const nativeDecision = decided.response;
           const resolved = resolveChampionDecision({ state, gui: body.state, request: nativeRequest, response: nativeDecision, parameters, type: engine.botType });
           payload = {
             engine: publicEngine(engine), info: { name: engine.protocolName, version: `${f14CoreVersionName(nativeRequest.execution)} native` },
             suggestion: { moves: [nativeDecision.selectedMove] },
             nativeDecision,
             verification: { ...resolved.verification, move: nativeDecision.selectedMove },
+            ...(candidates === null ? {} : championAnalysisCandidates(state,
+              { request: nativeRequest, response: nativeDecision, resolved, rootChildValues: decided.rootChildValues }, candidates)),
           };
         } finally {
           try { await session?.close(); }
@@ -440,17 +453,27 @@ const server = createServer(async (request, response) => {
         const state = guiStateToCanonical(body.state);
         const nativeRequest = createChampionRequest(state, parameters, { requestId: `analysis-${nextRequestId++}`, generation: 1, type: engine.botType });
         const profile = nativeRequest.execution;
+        const candidates = analysisCandidateCount(body.candidates);
         let session;
         let payload;
         try {
-          session = await createF14WasmSession(engine);
-          const nativeDecision = await session.decideF14({ request: nativeRequest, profile });
+          const decide = async (sent) => {
+            await session?.close();
+            session = await createF14WasmSession(engine);
+            return session.decideF14({ request: sent, profile });
+          };
+          const decided = candidates === null
+            ? { response: await decide(nativeRequest), rootChildValues: null }
+            : await decideWithRootChildValues(decide, nativeRequest);
+          const nativeDecision = decided.response;
           const resolved = resolveChampionDecision({ state, gui: body.state, request: nativeRequest, response: nativeDecision, parameters, type: engine.botType });
           payload = {
             engine: publicEngine(engine), info: { name: engine.protocolName, version: `${f14CoreVersionName(nativeRequest.execution)} WASM` },
             suggestion: { moves: [nativeDecision.selectedMove] },
             nativeDecision,
             verification: { ...resolved.verification, move: nativeDecision.selectedMove },
+            ...(candidates === null ? {} : championAnalysisCandidates(state,
+              { request: nativeRequest, response: nativeDecision, resolved, rootChildValues: decided.rootChildValues }, candidates)),
           };
         } finally {
           await session?.close();

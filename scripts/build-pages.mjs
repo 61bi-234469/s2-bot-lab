@@ -18,6 +18,7 @@ const shared = new Map([
   ["/shared/pieces.mjs", resolve(repo, "src-js/replay/pieces.mjs")],
   ["/shared/replay-garbage.mjs", resolve(repo, "src-js/replay/replay-garbage.mjs")],
   ["/shared/replay-timeline.mjs", resolve(repo, "src-js/replay/replay-timeline.mjs")],
+  ["/shared/replay-analysis-position.mjs", resolve(repo, "src-js/replay/replay-analysis-position.mjs")],
   ["/shared/replay-ir-validation.mjs", resolve(repo, "src-js/replay/replay-ir-validation.mjs")],
 ]);
 

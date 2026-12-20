@@ -53,6 +53,7 @@ const sharedBrowserModules = [
   "src-js/replay/pieces.mjs",
   "src-js/replay/replay-garbage.mjs",
   "src-js/replay/replay-timeline.mjs",
+  "src-js/replay/replay-analysis-position.mjs",
   "src-js/replay/replay-ir-validation.mjs",
 ];
 const fixedAssets = [

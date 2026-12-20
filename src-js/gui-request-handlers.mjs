@@ -23,6 +23,7 @@ import {
 } from "./gui-1p-handicap-garbage.mjs";
 import { normalizeTurnMatch, turnMatchControllerOptions } from "./gui-turn-match.mjs";
 import { guiStateToCc2NativeStart } from "./cc2-s2-native-start.mjs";
+import { analysisCandidateCount, championAnalysisCandidates, decideWithRootChildValues } from "./champion-analysis-candidates.mjs";
 import { PROFILE_B_PROFILE_ID, assertChampionParameters, createChampionProfile, createChampionRequest, f14CoreBaseProfile, f14CoreVersionName, isF14CoreType, resolveChampionDecision } from "./champion-parameters.mjs";
 import { resolveGuiStaticSubmission as resolveQualifiedStaticCc2Submission } from "./gui-static-public-resolver.mjs";
 import { createGuiStaticDecisionRequest as createS2AmountOnlyDecisionRequest, isGuiStaticType as isPublicInputQualifiedType } from "./s2-amount-only-decision-state.mjs";
@@ -98,13 +99,16 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
             // Each analysis starts from a new core session, as the local host's
             // analysis does, so a retained search tree never carries over.
             await cc2Runtime.closeSessions?.({ sessionKeys: ["analysis"] });
-            const decision = await decideChampion("analysis", state, body.state, parameters, engine);
+            const candidates = analysisCandidateCount(body.candidates);
+            const decision = await decideChampion("analysis", state, body.state, parameters, engine,
+              { rootChildValues: candidates !== null, closeBetween: true });
             return ok({
               engine: publicEngine(engine),
               info: { name: "Cold Clear 2 S2", version: `${f14CoreVersionName(decision.request.execution)} WASM` },
               suggestion: { moves: [decision.response.selectedMove] },
               nativeDecision: decision.response,
               verification: { ...decision.resolved.verification, move: decision.response.selectedMove },
+              ...(candidates === null ? {} : championAnalysisCandidates(state, decision, candidates)),
             });
           }
           return ok({ ...(await cc2Runtime.propose({
@@ -623,22 +627,24 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     );
   }
 
-  async function decideChampion(sessionKey, state, gui, parameters, type) {
+  async function decideChampion(sessionKey, state, gui, parameters, type, { rootChildValues = false, closeBetween = false } = {}) {
     if (typeof cc2Runtime?.decideF14 !== "function") throw new Error("CC2 F14 WASM decision is unavailable");
     const request = createChampionRequest(state, parameters, {
       requestId: `f14-wasm-${++publicRequestSequence}`,
       generation: 1,
       type,
     });
-    const response = await cc2Runtime.decideF14({
-      sessionKey,
-      type,
-      engine: publicEngine(type),
-      request,
-      profile: request.execution,
-    });
-    const resolved = resolveChampionDecision({ state, gui, request, response, parameters, type });
-    return { request, response, resolved };
+    let asked = 0;
+    const decide = async (sent) => {
+      // A retried analysis decision starts from a new core session too.
+      if (closeBetween && asked++ > 0) await cc2Runtime.closeSessions?.({ sessionKeys: [sessionKey] });
+      return cc2Runtime.decideF14({ sessionKey, type, engine: publicEngine(type), request: sent, profile: request.execution });
+    };
+    const decided = rootChildValues
+      ? await decideWithRootChildValues(decide, request)
+      : { response: await decide(request), rootChildValues: null };
+    const resolved = resolveChampionDecision({ state, gui, request, response: decided.response, parameters, type });
+    return { request, response: decided.response, resolved, rootChildValues: decided.rootChildValues };
   }
 
   function cc2MatchSearchBudget(activeSession, botId, dueCount) {
