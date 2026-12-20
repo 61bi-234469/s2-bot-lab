@@ -8,7 +8,7 @@
  * and reads nothing outside the arguments it is handed.
  *
  * Nothing here decides or applies a move. A row is a proposal the viewer can
- * adopt; the deck's existing apply path remains the only thing that commits one.
+ * hold; the deck's 進む is the only thing that commits one.
  */
 
 import {
@@ -114,7 +114,7 @@ export function describeCandidate(row, currentPiece) {
   return summary;
 }
 
-export function renderCandidateList(container, rows, { board, currentPiece, onSelect }) {
+export function renderCandidateList(container, rows, { board, currentPiece, onSelect, onCommit = null }) {
   container.replaceChildren(...rows.map((row, index) => {
     const item = document.createElement("button");
     item.type = "button";
@@ -151,7 +151,12 @@ export function renderCandidateList(container, rows, { board, currentPiece, onSe
 
     item.append(rank, thumb, facts);
     if (row.verification === null) item.disabled = true;
-    else item.addEventListener("click", () => onSelect(index));
+    else {
+      item.addEventListener("click", () => onSelect(index));
+      // A double click plays the row at once; its two clicks have already
+      // selected it.
+      if (onCommit !== null) item.addEventListener("dblclick", () => onCommit(index));
+    }
     return item;
   }));
 }

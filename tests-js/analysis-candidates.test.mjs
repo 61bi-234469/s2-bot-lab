@@ -91,10 +91,10 @@ test("move identity separates two poses of the same piece", () => {
 });
 
 test("the candidate deck only reaches for elements the page actually has", () => {
-  const section = app.slice(app.indexOf("function toggleCandidates"), app.indexOf("async function startMatch"));
+  const section = app.slice(app.indexOf("function scheduleAnalysis"), app.indexOf("async function startMatch"));
   const looked = new Set([...section.matchAll(/elements\["([^"]+)"\]/g)].map((match) => match[1]));
 
-  assert.ok(looked.has("candidate-list") && looked.has("candidate-panel"), "the deck drives its own panel");
+  assert.ok(looked.has("candidate-list") && looked.has("advance-button"), "the deck drives its list and its transport");
   for (const id of looked) assert.ok(ids.has(`${id}`), `index.html is missing #${id}`);
 });
 

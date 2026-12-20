@@ -61,6 +61,54 @@
     </nav>
 
     <div class="mode-panel" id="mode-panel-analysis" role="tabpanel" aria-labelledby="mode-tab-analysis" tabindex="0" hidden>
+      <section class="analysis-deck" aria-label="解析の設定">
+        <div class="analysis-controls">
+          <div class="bot-picker">
+            <label for="analysis-bot">ANALYSIS BOT</label>
+            <div class="bot-picker-row">
+              <select id="analysis-bot">
+                <option value="cc2-raw" selected>Raw CC2 — MinusKelvin upstream (deterministic port)</option>
+                <option value="cc2-chouhy">CC2 — chouhy fork b20a92b (deterministic port)</option>
+                <option value="cc2-s2-f14">CC2 S2 — F14 post-tank rescue</option>
+                <option value="cc2-s2-champion-legacy">CC2 S2 — F14 rescue + 180° rotation (former champion)</option>
+                <option value="cc2-s2-champion-profile-b">CC2 S2 — F14 core re-rank (former champion)</option>
+                <option value="cc2-s2-champion-previous">CC2 S2 — gated leaf-conversion κ0.25 (former champion)</option>
+                <option value="cc2-s2-champion-spsa-v1">CC2 S2 — SPSA-tuned v1 (former champion)</option>
+                <option value="cc2-s2-champion-spsa-v2">CC2 S2 — SPSA-tuned v2 (former champion)</option>
+                <option value="cc2-s2-champion-ren-gain">CC2 S2 — REN attack gain gated leaf-conversion (former champion)</option>
+                <option value="cc2-s2-champion-backup">Sold Slear 1.0 — Legacy backup consistency (former champion)</option>
+                <option value="cc2-s2-champion-tree-reuse">Sold Slear 1.1 — 2,048 selections with tree reuse (former champion)</option>
+                <option value="cc2-s2-champion-spsa-v7">Sold Slear 1.2 — SPSA v7 APP-tuned weights (former champion)</option>
+                <option value="cc2-s2-champion-spsa-v10">Sold Slear 1.3 — SPSA v10 guarded shape and height weights (former champion)</option>
+                <option value="cc2-s2-champion-spsa-v11">Sold Slear 1.4 — SPSA v11 guarded clear and B2B weights (former champion)</option>
+                <option value="cc2-s2-champion-clear-speculation">Sold Slear 1.5 — clear-aware next-piece speculation (former champion)</option>
+                <option value="cc2-s2-champion">Sold Slear 1.6 — PPS-band RG-CB re-rank (current champion)</option>
+              </select>
+            </div>
+            <small id="analysis-bot-summary"></small>
+          </div>
+        </div>
+        <details class="match-settings-disclosure analysis-settings-disclosure" id="analysis-settings-disclosure">
+          <summary title="解析設定を開閉します"><span class="settings-name">ANALYSIS SETTINGS / 解析設定</span><span class="settings-state" id="analysis-settings-state"></span></summary>
+          <div class="analysis-settings">
+            <label class="think-control">
+              探索時間
+              <span class="think-control-value"><input id="think-ms" type="range" min="100" max="2000" step="100" value="500"><strong><span id="think-value">500</span>ms</strong></span>
+            </label>
+            <label class="think-control">
+              候補数
+              <select id="candidate-count">
+                <option value="3">上位 3 手</option>
+                <option value="5" selected>上位 5 手</option>
+                <option value="8">上位 8 手</option>
+                <option value="12">上位 12 手</option>
+                <option value="16">上位 16 手</option>
+              </select>
+            </label>
+            <small class="match-scope-note" id="analysis-settings-note"></small>
+          </div>
+        </details>
+      </section>
       <section class="analysis-origin" id="analysis-origin" aria-label="解析中のリプレイ局面" hidden>
         <div>
           <p class="deck-label">REPLAY POSITION</p>
@@ -69,132 +117,100 @@
         </div>
         <button class="quiet" id="analysis-origin-clear" type="button">通常の局面に戻す</button>
       </section>
-      <section class="play-layout" aria-label="Cold Clear 2 game viewer">
-        <aside class="side-column left-column">
-          <section class="panel piece-panel">
-            <h2>HOLD</h2>
-            <div class="piece-preview" id="hold-piece" aria-label="Hold piece"></div>
-            <div class="clear-info" aria-label="B2B, COMBO and latest line clear">
-              <span id="hold-b2b" data-active="false">B2B —</span>
-              <span id="hold-ren" data-active="false">COMBO 0</span>
-              <span class="clear-name" id="hold-clear"></span>
-            </div>
+      <div class="analysis-layout">
+        <div class="analysis-board">
+          <section class="play-layout" aria-label="Cold Clear 2 game viewer">
+            <aside class="side-column left-column">
+              <section class="panel piece-panel">
+                <h2>HOLD</h2>
+                <div class="piece-preview" id="hold-piece" aria-label="Hold piece"></div>
+                <div class="clear-info" aria-label="B2B, COMBO and latest line clear">
+                  <span id="hold-b2b" data-active="false">B2B —</span>
+                  <span id="hold-ren" data-active="false">COMBO 0</span>
+                  <span class="clear-name" id="hold-clear"></span>
+                </div>
+              </section>
+              <section class="panel stat-panel">
+                <div><span>PIECES</span><strong id="pieces-count">0</strong></div>
+                <div><span>LINES</span><strong id="lines-count">0</strong></div>
+                <div><span>TIME</span><time id="game-clock">00:00.000</time></div>
+              </section>
+            </aside>
+    
+            <section class="field-column">
+              <div class="main-field-stage">
+                <div class="field-rate-stats field-rate-left" id="field-rate-left" aria-label="PPS, APM and APP"></div>
+                <div class="field-frame">
+                  <div class="field" id="field" role="img" aria-label="10 by 20 playfield"></div>
+                </div>
+                <div class="field-rate-stats field-rate-right" id="field-rate-right" aria-label="VS and Area"></div>
+              </div>
+              <div class="current-strip">
+                <span>CURRENT</span>
+                <strong id="current-piece">T</strong>
+                <span class="separator">/</span>
+                <span id="placing-label">配置中</span>
+                <strong id="placing-piece" class="placing">—</strong>
+                <span class="separator">/</span>
+                <span>MOVE</span>
+                <strong id="move-number">001</strong>
+              </div>
+            </section>
+    
+            <aside class="side-column right-column">
+              <section class="panel next-panel">
+                <h2>NEXT</h2>
+                <div id="next-pieces" class="next-list"></div>
+              </section>
+            </aside>
           </section>
-          <section class="panel stat-panel">
-            <div><span>PIECES</span><strong id="pieces-count">0</strong></div>
-            <div><span>LINES</span><strong id="lines-count">0</strong></div>
-            <div><span>TIME</span><time id="game-clock">00:00.000</time></div>
-          </section>
-        </aside>
+          <div class="analysis-transport" role="group" aria-label="解析の操作">
+            <button class="quiet" id="reset-button" type="button" title="最初の局面に戻します（リプレイから開いた局面ならその局面）"><span class="transport-icon" aria-hidden="true">|◀</span><span class="button-label">RESET</span><small>最初に戻す</small></button>
+            <button id="undo-button" type="button" disabled title="1 手前の局面に戻します"><span class="transport-icon" aria-hidden="true">◀</span><span class="button-label">BACK</span><small>1 手戻す</small></button>
+            <button class="primary" id="advance-button" type="button" disabled title="選んでいる候補で 1 手進めます。最初は AI の選択が選ばれています"><span class="transport-icon" aria-hidden="true">▶</span><span class="button-label">進む</span><small id="advance-detail">候補を計算中</small></button>
+            <button id="auto-button" type="button" aria-pressed="false" title="AI の選択で毎手進め続けます"><span class="transport-icon" aria-hidden="true">▶▶</span><span class="button-label">AUTO</span><small>自動</small></button>
+          </div>
+        </div>
 
-        <section class="field-column">
-          <div class="main-field-stage">
-            <div class="field-rate-stats field-rate-left" id="field-rate-left" aria-label="PPS, APM and APP"></div>
-            <div class="field-frame">
-              <div class="field" id="field" role="img" aria-label="10 by 20 playfield"></div>
-            </div>
-            <div class="field-rate-stats field-rate-right" id="field-rate-right" aria-label="VS and Area"></div>
+        <section class="candidate-deck" id="candidate-panel" aria-label="候補手の一覧">
+          <div class="candidate-heading">
+            <p class="deck-label">CANDIDATES</p>
+            <span id="candidate-status">READY</span>
           </div>
-          <div class="current-strip">
-            <span>CURRENT</span>
-            <strong id="current-piece">T</strong>
-            <span class="separator">/</span>
-            <span id="placing-label">配置中</span>
-            <strong id="placing-piece" class="placing">—</strong>
-            <span class="separator">/</span>
-            <span>MOVE</span>
-            <strong id="move-number">001</strong>
-          </div>
+          <p class="candidate-hint">クリックで選ぶと盤面に表示し、「進む」がその手になります。ダブルクリックでその手ですぐ進みます。</p>
+          <div class="candidate-list" id="candidate-list"></div>
         </section>
+      </div>
 
-        <aside class="side-column right-column">
-          <section class="panel next-panel">
-            <h2>NEXT</h2>
-            <div id="next-pieces" class="next-list"></div>
-          </section>
-        </aside>
-      </section>
-
-      <section class="control-deck">
+      <section class="control-deck" aria-label="選んでいる手の詳細">
         <div class="suggestion-copy">
           <p class="deck-label" id="suggestion-engine-label">RAW CC2 (MINUSKELVIN) SUGGESTION</p>
           <div class="suggestion-main">
             <strong id="suggestion-move">—</strong>
-            <span id="suggestion-detail">「THINK」で探索を開始</span>
+            <span id="suggestion-detail">候補を計算中</span>
           </div>
           <div class="metrics">
             <span>NODES <strong id="nodes-value">—</strong></span>
             <span>NPS <strong id="nps-value">—</strong></span>
-            <span>THINK <strong><span id="think-value">500</span>ms</strong></span>
-          </div>
-          <div class="comparison-grid" aria-label="Same-position AI comparison">
-            <div>
-              <span id="comparison-engine-label">RAW CC2 (MINUSKELVIN) · S2 VERIFIED</span>
-              <strong id="raw-score">—</strong>
-              <small id="raw-comparison-status">未評価</small>
-            </div>
-            <div>
-              <span>S2 SEARCH REFERENCE</span>
-              <strong id="s2-best-move">—</strong>
-              <small id="s2-score">未評価</small>
-            </div>
-            <div>
-              <span>SCORE GAP</span>
-              <strong id="score-gap">—</strong>
-              <small>同じ局面どうしでのみ比較できます</small>
-            </div>
           </div>
         </div>
-        <div class="buttons">
-          <button class="primary" id="think-button"><span class="button-label">THINK</span><small>考える</small></button>
-          <button id="candidates-button" aria-pressed="false"><span class="button-label">CANDIDATES</span><small>候補</small></button>
-          <button id="apply-button" disabled><span class="button-label">APPLY</span><small>提案を適用</small></button>
-          <button id="auto-button" aria-pressed="false"><span class="button-label">AUTOPLAY</span><small>自動再生</small></button>
-          <button class="quiet" id="reset-button"><span class="button-label">RESET</span><small>リセット</small></button>
+        <div class="comparison-grid" aria-label="Same-position AI comparison">
+          <div>
+            <span id="comparison-engine-label">RAW CC2 (MINUSKELVIN) · S2 VERIFIED</span>
+            <strong id="raw-score">—</strong>
+            <small id="raw-comparison-status">未評価</small>
+          </div>
+          <div>
+            <span>S2 SEARCH REFERENCE</span>
+            <strong id="s2-best-move">—</strong>
+            <small id="s2-score">未評価</small>
+          </div>
+          <div>
+            <span>SCORE GAP</span>
+            <strong id="score-gap">—</strong>
+            <small>同じ局面どうしでのみ比較できます</small>
+          </div>
         </div>
-        <label class="think-control">
-          ANALYSIS BOT
-          <select id="analysis-bot">
-            <option value="cc2-raw" selected>Raw CC2 — MinusKelvin upstream (deterministic port)</option>
-            <option value="cc2-chouhy">CC2 — chouhy fork b20a92b (deterministic port)</option>
-            <option value="cc2-s2-f14">CC2 S2 — F14 post-tank rescue</option>
-            <option value="cc2-s2-champion-legacy">CC2 S2 — F14 rescue + 180° rotation (former champion)</option>
-            <option value="cc2-s2-champion-profile-b">CC2 S2 — F14 core re-rank (former champion)</option>
-            <option value="cc2-s2-champion-previous">CC2 S2 — gated leaf-conversion κ0.25 (former champion)</option>
-            <option value="cc2-s2-champion-spsa-v1">CC2 S2 — SPSA-tuned v1 (former champion)</option>
-            <option value="cc2-s2-champion-spsa-v2">CC2 S2 — SPSA-tuned v2 (former champion)</option>
-            <option value="cc2-s2-champion-ren-gain">CC2 S2 — REN attack gain gated leaf-conversion (former champion)</option>
-            <option value="cc2-s2-champion-backup">Sold Slear 1.0 — Legacy backup consistency (former champion)</option>
-            <option value="cc2-s2-champion-tree-reuse">Sold Slear 1.1 — 2,048 selections with tree reuse (former champion)</option>
-            <option value="cc2-s2-champion-spsa-v7">Sold Slear 1.2 — SPSA v7 APP-tuned weights (former champion)</option>
-            <option value="cc2-s2-champion-spsa-v10">Sold Slear 1.3 — SPSA v10 guarded shape and height weights (former champion)</option>
-            <option value="cc2-s2-champion-spsa-v11">Sold Slear 1.4 — SPSA v11 guarded clear and B2B weights (former champion)</option>
-            <option value="cc2-s2-champion-clear-speculation">Sold Slear 1.5 — clear-aware next-piece speculation (former champion)</option>
-            <option value="cc2-s2-champion">Sold Slear 1.6 — PPS-band RG-CB re-rank (current champion)</option>
-          </select>
-        </label>
-        <label class="think-control">
-          探索時間
-          <input id="think-ms" type="range" min="100" max="2000" step="100" value="500">
-        </label>
-        <label class="think-control">
-          候補数
-          <select id="candidate-count">
-            <option value="3">上位 3 手</option>
-            <option value="5" selected>上位 5 手</option>
-            <option value="8">上位 8 手</option>
-            <option value="12">上位 12 手</option>
-            <option value="16">上位 16 手</option>
-          </select>
-        </label>
-      </section>
-
-      <section class="candidate-deck" id="candidate-panel" aria-label="候補手の一覧" hidden>
-        <div class="candidate-heading">
-          <p class="deck-label">CANDIDATE PLACEMENTS</p>
-          <span id="candidate-status">READY</span>
-        </div>
-        <div class="candidate-list" id="candidate-list"></div>
       </section>
     </div>
 
@@ -594,11 +610,12 @@
           <section data-help-mode="analysis">
             <h3>SINGLE ANALYSIS（1手解析）</h3>
             <ul>
-              <li>ANALYSIS BOTを選んで <strong>THINK</strong> → その局面の1手を提案</li>
-              <li><strong>CANDIDATES</strong>：候補手を一覧表示。クリックで盤面プレビュー</li>
-              <li><strong>APPLY</strong>：提案手を確定</li>
-              <li><strong>AUTOPLAY</strong>：提案と確定を自動で繰り返す</li>
-              <li><strong>RESET</strong>：盤面を初期化（リプレイから開いた局面ではその局面に戻る）</li>
+              <li>局面が変わるたびに、ANALYSIS BOT の候補を自動で計算して右（狭い画面では下）に一覧表示します</li>
+              <li><strong>進む</strong>：選んでいる候補で 1 手進めます。最初は <strong>AI の選択</strong>（bot が実際に打つ手）が選ばれています</li>
+              <li>候補をクリックすると盤面に表示し、「進む」がその手になります。ダブルクリックでその手ですぐ進みます</li>
+              <li><strong>BACK</strong>：1 手戻す。<strong>AUTO</strong>：AI の選択で毎手進め続ける（もう一度押すと停止）</li>
+              <li><strong>RESET</strong>：最初の局面に戻す（リプレイから開いた局面ではその局面）</li>
+              <li><strong>ANALYSIS SETTINGS</strong>：探索時間と候補数。変えるといまの局面を計算し直します</li>
             </ul>
             <h4>候補の見方（champion 系の bot）</h4>
             <ul>
