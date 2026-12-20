@@ -31,6 +31,7 @@ test("only this app's coi-sw.js at the root or /preview/ scope is removed", () =
   assert.equal(isAppIsolationWorker(reg("/s2-bot-lab/sub/", "/s2-bot-lab/sub/coi-sw.js")), false);
   assert.equal(isAppIsolationWorker({ scope: "https://61bi-234469.github.io/s2-bot-lab/" }), false);
   assert.equal(isAppIsolationWorker(reg("/s2-bot-lab/?x=1", "/s2-bot-lab/coi-sw.js")), false, "a scope with a query is not this app's");
+  assert.equal(isAppIsolationWorker(reg("/s2-bot-lab/?", "/s2-bot-lab/coi-sw.js")), false, "nor one with an empty query");
   assert.equal(isAppIsolationWorker(reg("/s2-bot-lab/", "/s2-bot-lab/coi-sw.js?v=2")), false);
 });
 
@@ -63,9 +64,16 @@ test("the redirect page's script unregisters this app's workers before it replac
   }));
   assert.equal(await run(undefined), `${CLOUDFLARE_ORIGIN}/`);
   assert.equal(await run({ getRegistrations: async () => { throw new Error("blocked"); } }), `${CLOUDFLARE_ORIGIN}/`);
+  // One unregister fails and the other never answers: the page waits for the 3 s timer, not for the first failure.
   const stuck = { ...registrations[0], unregister: () => new Promise(() => {}) };
   const failing = { ...registrations[1], unregister: async () => { throw new Error("failed"); } };
-  assert.equal(await run({ getRegistrations: async () => [stuck, failing] }, (callback) => setTimeout(callback, 0)), `${CLOUDFLARE_ORIGIN}/`);
+  let fireTimer = null, early = null;
+  const waited = run({ getRegistrations: async () => [stuck, failing] }, (callback, ms) => { assert.equal(ms, 3000); fireTimer = callback; });
+  waited.then((href) => { early ??= href; });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(early, null, "no redirect before the timer");
+  fireTimer();
+  assert.equal(await waited, `${CLOUDFLARE_ORIGIN}/`);
   assert.equal(await run({ getRegistrations: () => new Promise(() => {}) }, (callback) => setTimeout(callback, 0)), `${CLOUDFLARE_ORIGIN}/`);
 });
 

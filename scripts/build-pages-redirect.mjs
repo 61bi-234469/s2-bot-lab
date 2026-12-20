@@ -31,9 +31,8 @@ export function redirectTarget({ pathname, search = "", hash = "" }, base = PAGE
 export function isAppIsolationWorker(registration, base = PAGES_BASE) {
   const worker = registration.active ?? registration.waiting ?? registration.installing;
   if (!worker) return false;
-  const scope = new URL(registration.scope), script = new URL(worker.scriptURL);
-  if (scope.search !== "" || scope.hash !== "" || script.origin !== scope.origin || script.search !== "") return false;
-  return (scope.pathname === base || scope.pathname === `${base}preview/`) && script.pathname === `${scope.pathname}coi-sw.js`;
+  const scope = String(registration.scope), origin = new URL(scope).origin;
+  return (scope === `${origin}${base}` || scope === `${origin}${base}preview/`) && String(worker.scriptURL) === `${scope}coi-sw.js`;
 }
 
 /** The page: unregister this app's coi-sw.js (at most 3 s), then location.replace() to the Cloudflare URL. */
