@@ -208,6 +208,8 @@ let candidateRows = [];
    previous proposal's numbers up. */
 let candidateReference = null;
 let candidateElapsedMs = 0;
+/* The latest comparison request: an older reply never overwrites a newer one. */
+let comparisonToken = 0;
 /* The replay position SINGLE ANALYSIS was opened on, or null for the normal
    scenario. RESET returns to it; its real move is only compared with the
    candidates while the board is still that position. */
@@ -1458,6 +1460,7 @@ function positionChanged() {
   clearCandidates();
   elements["suggestion-move"].textContent = "—";
   elements["suggestion-detail"].textContent = game.toppedOut ? "TOP OUT" : "候補を計算中";
+  elements["suggestion-detail"].title = "";
   elements["nodes-value"].textContent = "—";
   elements["nps-value"].textContent = "—";
   resetComparison();
@@ -1610,8 +1613,9 @@ function holdCandidate(index) {
   const attack = row.verification.transition.attackStages.outgoingBeforeCancel;
   elements["suggestion-move"].textContent = formatMove(pendingMove);
   const aiValue = Number.isFinite(row.ai?.value) ? ` · CC2 ${row.ai.value.toFixed(2)}` : "";
-  elements["suggestion-detail"].textContent =
-    `${candidateName(index)}${aiValue} · S2: ${clear} · ${attack} attack · CC2 label ${pendingMove.spin}`;
+  const detail = `${candidateName(index)}${aiValue} · S2: ${clear} · ${attack} attack · CC2 label ${pendingMove.spin}`;
+  elements["suggestion-detail"].textContent = detail;
+  elements["suggestion-detail"].title = detail;
   renderField();
   renderPlacingStrip();
   renderCandidateSelection();
@@ -1634,12 +1638,14 @@ function commitCandidate(index) {
   if (holdCandidate(index)) advance();
 }
 
-/* The comparison row describes whichever placement the deck holds, so an
-   adopted candidate is re-scored against the same-position S2 reference the
-   list was built from. */
+/* The comparison row describes whichever placement the deck holds, so a held
+   candidate is re-scored against the same-position S2 reference the list was
+   built from. The previous numbers stay up until the new ones arrive, rather
+   than blanking for a frame on every click, and only the reply for the row held
+   last is drawn. */
 async function scoreAdoptedCandidate(verification, generation) {
   if (candidateReference === null) return;
-  resetComparison();
+  const token = ++comparisonToken;
   try {
     const response = await fetch("/api/compare-simple", {
       method: "POST",
@@ -1647,11 +1653,12 @@ async function scoreAdoptedCandidate(verification, generation) {
       body: JSON.stringify({ baseline: verification.comparison, challenger: candidateReference }),
     });
     const comparison = await response.json();
-    if (generation !== analysisGeneration) return;
+    if (generation !== analysisGeneration || token !== comparisonToken) return;
     if (!response.ok) throw new Error(comparison.error ?? "comparison refused");
     renderComparison(verification, comparison);
   } catch (error) {
-    if (generation !== analysisGeneration) return;
+    if (generation !== analysisGeneration || token !== comparisonToken) return;
+    resetComparison();
     elements["s2-score"].textContent = error instanceof Error ? error.message : String(error);
   }
 }

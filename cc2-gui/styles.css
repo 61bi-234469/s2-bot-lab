@@ -141,6 +141,9 @@ h1::before { content: "> "; color: var(--green); }
 .current-strip strong { color: var(--text); font-size: 11px; }
 /* Names whichever mino the field is highlighting right now. */
 .current-strip .placing { color: var(--cyan); }
+/* Wide enough for "L ← HOLD", so the centred strip does not shift sideways as
+   the held candidate changes between the CURRENT and the HOLD piece. */
+.current-strip #placing-piece { display: inline-block; min-width: 9.5ch; }
 .separator { color: var(--line); }
 
 .next-list { display: grid; }
@@ -148,10 +151,13 @@ h1::before { content: "> "; color: var(--green); }
 .next-item:last-child { border: 0; }
 
 .control-deck { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(0, 1.5fr); gap: 12px 24px; align-items: start; margin-top: 14px; padding: 13px 15px; border: 1px solid var(--line); background: var(--panel); }
-.suggestion-main { display: flex; align-items: baseline; gap: 10px; margin-top: 5px; }
+/* The move and its detail keep one fixed height whatever row is held, so
+   clicking through the list never moves the lines under them. */
+.suggestion-main { display: grid; gap: 3px; margin-top: 5px; }
 .suggestion-main strong { font-size: clamp(18px, 2.4vw, 24px); font-weight: 700; letter-spacing: .04em; }
 .suggestion-main strong::before { content: "$ "; color: var(--green); font-weight: 400; }
-.suggestion-main span { color: var(--muted); font-size: 12px; }
+.suggestion-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggestion-main span { display: -webkit-box; overflow: hidden; min-height: calc(2 * 1.45em); color: var(--muted); font-size: 12px; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .metrics { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 9px; color: var(--muted); font-size: 10px; letter-spacing: .06em; }
 .metrics strong { color: var(--cyan); font-size: 11px; }
 .comparison-grid { display: grid; grid-template-columns: repeat(3, minmax(110px, 1fr)); gap: 0; border: 1px solid var(--line); }
@@ -186,7 +192,7 @@ button.quiet { border-color: var(--line-dim); background: transparent; color: va
 .analysis-transport button { display: grid; justify-items: center; align-content: center; gap: 2px; min-width: 0; padding: 7px 6px; }
 .analysis-transport .transport-icon { font-size: 15px; line-height: 1; letter-spacing: -.08em; }
 .analysis-transport .button-label { font-size: 11px; }
-.analysis-transport small { overflow: hidden; max-width: 100%; color: #6d746d; font-size: 9px; font-weight: 400; letter-spacing: 0; text-overflow: ellipsis; white-space: nowrap; }
+.analysis-transport small { display: block; overflow: hidden; width: 100%; text-align: center; color: #6d746d; font-size: 9px; font-weight: 400; letter-spacing: 0; text-overflow: ellipsis; white-space: nowrap; }
 .analysis-transport #advance-button { padding: 9px 8px; border-width: 2px; }
 .analysis-transport #advance-button .transport-icon { font-size: 19px; }
 .analysis-transport #advance-button .button-label { font-size: 13px; letter-spacing: .12em; }
