@@ -4,7 +4,9 @@
 // GitHub Pages ignores the file. The Pages workflow and a local check run the same assembly.
 //
 // The files in site-root/ (such as a search engine's site verification file) are served as they are at the site root,
-// so every deploy keeps them whichever stable build it serves.
+// so every deploy keeps them whichever stable build it serves. The Worker's `auto-trailing-slash` HTML handling
+// answers `/x.html` with a redirect to `/x` when the asset is `x.html`, so a root file `x.html` is written as the asset
+// `x.html.html`, which that handling serves at `/x.html` itself (200, the same bytes).
 //
 // The development pages are always isolated. The stable pages are isolated only with --isolate-stable: a stable build
 // older than this script offers the threaded WASM to every session on an isolated page, MULTITHREAD OFF included, so
@@ -25,6 +27,8 @@ export const ISOLATION_HEADERS = Object.freeze({
 const NOINDEX = "noindex, nofollow";
 /** The files served as they are at the site root (site-root/ beside scripts/). */
 export const SITE_ROOT_FILES = fileURLToPath(new URL("../site-root/", import.meta.url));
+/** The asset name that serves a root file at its own path under `auto-trailing-slash` (wrangler.jsonc). */
+export const rootAssetName = (name) => (name.endsWith(".html") ? `${name}.html` : name);
 
 /** The text of the site's `_headers` (Cloudflare Workers static assets): isolation on every page (`isolateStable`) or
  * on /preview/ only, and noindex on /preview/. */
@@ -99,7 +103,8 @@ export async function assembleSite({ stable, preview = null, out, isolateStable 
   if (rootFiles !== null && existsSync(rootFiles)) {
     for (const entry of await readdir(rootFiles, { withFileTypes: true })) {
       if (!entry.isFile()) throw new Error(`${join(rootFiles, entry.name)} is not a file`);
-      if (entry.name === "_headers" || entry.name === "preview" || existsSync(join(resolve(stable), entry.name))) {
+      const names = new Set([entry.name, rootAssetName(entry.name)]);
+      if (names.has("_headers") || names.has("preview") || [...names].some((name) => existsSync(join(resolve(stable), name)))) {
         throw new Error(`the root file ${entry.name} would replace a file of the site`);
       }
       rootNames.push(entry.name);
@@ -120,7 +125,7 @@ export async function assembleSite({ stable, preview = null, out, isolateStable 
     await cp(resolve(preview), previewDir, { recursive: true, dereference: true, filter: notHeaders });
     for (const path of await htmlFiles(previewDir)) await writeFile(path, withNoindexMeta(await readFile(path, "utf8")));
   }
-  for (const name of rootNames) await cp(join(rootFiles, name), join(outDir, name));
+  for (const name of rootNames) await cp(join(rootFiles, name), join(outDir, rootAssetName(name)));
   await writeFile(join(outDir, "_headers"), siteHeaders({ preview: preview !== null, isolateStable }));
   return outDir;
 }
