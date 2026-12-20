@@ -18,6 +18,8 @@ jobs:
   build:
     if: github.repository == '61bi-234469/s2-bot-lab'
     runs-on: ubuntu-latest
+    outputs:
+      develop-sha: ${{ steps.develop-sha.outputs.sha }}
     steps:
       - name: Check out stable source
         uses: actions/checkout@v4
@@ -29,6 +31,9 @@ jobs:
         with:
           ref: develop
           path: develop-src
+      - name: Record the development commit for the Cloudflare deploy
+        id: develop-sha
+        run: echo "sha=$(git -C develop-src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -63,18 +68,25 @@ jobs:
           # Threaded WASM for MULTITHREAD (used only when the page is cross-origin isolated).
           node scripts/build-wasm-threads.mjs
           node scripts/build-pages.mjs
+      # Stable build at the root, development build under /preview/ (noindex), and the `_headers` that make the pages
+      # cross-origin isolated on Cloudflare (GitHub Pages ignores the file). The stable pages are isolated only once the
+      # stable source has the assembly script, whose static runtime offers the threaded WASM to MULTITHREAD ON only.
       - name: Assemble stable and development URLs
         run: |
-          mkdir -p site/preview
-          cp -a main-src/_site/. site/
-          cp -a develop-src/_site/. site/preview/
-      - name: Keep the development URL out of search indexes
-        run: |
-          find site/preview -name '*.html' -exec sed -i 's|<head>|<head>\n<meta name="robots" content="noindex, nofollow">|' {} +
+          isolate_stable=""
+          if [ -f main-src/scripts/assemble-site.mjs ]; then isolate_stable="--isolate-stable"; fi
+          node develop-src/scripts/assemble-site.mjs --stable=main-src/_site --preview=develop-src/_site --out=site $isolate_stable
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
+      - name: Keep the assembled site for the Cloudflare deploy
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cloudflare-site
+          path: site
+          if-no-files-found: error
+          retention-days: 1
   deploy:
     if: github.repository == '61bi-234469/s2-bot-lab'
     needs: build
@@ -88,3 +100,34 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+  # The same site on an assets-only Cloudflare Worker (wrangler.jsonc), whose `_headers` make the pages cross-origin
+  # isolated without a service worker. Only this job gets the Cloudflare secrets, from the `cloudflare` environment
+  # (deployments limited to main and develop); it runs no build and no install scripts, and takes wrangler.jsonc and
+  # Wrangler from the development commit the site was built from.
+  deploy-cloudflare:
+    if: github.repository == '61bi-234469/s2-bot-lab'
+    needs: build
+    permissions:
+      contents: read
+    environment:
+      name: cloudflare
+      url: https://s2-bot-lab.61bi.workers.dev/
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.build.outputs.develop-sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: cloudflare-site
+          path: site
+      - name: Deploy to Cloudflare Workers
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy

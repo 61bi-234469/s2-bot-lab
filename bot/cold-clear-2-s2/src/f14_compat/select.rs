@@ -455,6 +455,12 @@ pub(crate) struct FinishedRootDecision {
     pub(crate) selection: F14Selection,
     pub(crate) counters: CoreDecisionCountersSnapshot,
     pub(crate) post_stage_counters: PostStageCountersSnapshot,
+    /// The selection limit the decision was published at: the profile budget,
+    /// or the per-move limit of the budget-gap rule (`budget_gap_t4`/`_t1`).
+    pub(crate) selection_limit: u64,
+    /// `search.budgetGap` of the search that published the decision; a
+    /// retained rerank reports it again, since it keeps that search's limit.
+    pub(crate) budget_gap: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -540,7 +546,12 @@ fn placement_identity(action: &Placement) -> Option<String> {
 pub(crate) struct RootObjectiveSession {
     context: PublicRootLockContext,
     decision_stage: RootDecisionStage,
-    selection_limit: u64,
+    /// The profile budget; under the budget-gap rule it is the checkpoint until
+    /// the rule decides, then the decided per-move limit.
+    selection_limit: AtomicU64,
+    /// Opt-in per-move budget (`budget_gap_t4`/`budget_gap_t1`); `None` keeps
+    /// the fixed profile budget.
+    budget_gap: Option<BudgetGapRule>,
     request_epoch: u64,
     public_context_digest: [u8; 32],
     allocation_mode: AllocationMode,
@@ -590,6 +601,52 @@ impl RootSelectionMapper for RootSelectionBinding<'_> {
     }
 }
 
+/// Opt-in per-move budget (`budget_gap_t4`/`budget_gap_t1`): at
+/// the checkpoint the root's value gap picks 2 x base (gap < t4), the
+/// checkpoint-or-floor limit (gap > t1) or the base budget (otherwise, ties
+/// included).
+struct BudgetGapRule {
+    t4: f64,
+    t1: f64,
+    base: u64,
+    floor: u64,
+    checkpoint: u64,
+    credited: u64,
+    outcome: Mutex<Option<BudgetGapOutcome>>,
+}
+
+struct BudgetGapOutcome {
+    gap: f64,
+    tier: u64,
+    checkpoint_selections: u64,
+    limit: u64,
+    credited: u64,
+    decided_at: &'static str,
+}
+
+/// The top root value minus the largest strictly smaller one (as f64, like
+/// the BA records' `q`); +inf with fewer than two distinct values.
+pub(crate) fn budget_gap_of(values: &[f32]) -> f64 {
+    let values: Vec<f64> = values.iter().map(|&value| f64::from(value)).filter(|value| !value.is_nan()).collect();
+    let Some(top) = values.iter().copied().reduce(f64::max) else { return f64::INFINITY };
+    match values.iter().copied().filter(|&value| value < top).reduce(f64::max) {
+        Some(second) => top - second,
+        None => f64::INFINITY,
+    }
+}
+
+/// The tier for a gap: gap < t4 -> 2 x base, gap > t1 -> base / 2,
+/// otherwise (ties included) base.
+pub(crate) fn budget_gap_tier(gap: f64, t4: f64, t1: f64, base: u64) -> u64 {
+    if gap < t4 {
+        base * 2
+    } else if gap > t1 {
+        base / 2
+    } else {
+        base
+    }
+}
+
 struct PendingRootDraw {
     work_index: u64,
     view: RootPrefixView,
@@ -607,7 +664,8 @@ impl RootObjectiveSession {
         Self {
             context: context.with_core_counters(Arc::clone(&counters)),
             decision_stage,
-            selection_limit,
+            selection_limit: AtomicU64::new(selection_limit),
+            budget_gap: None,
             request_epoch,
             public_context_digest,
             allocation_mode: AllocationMode::Off,
@@ -679,6 +737,90 @@ impl RootObjectiveSession {
             "schema": "cc2-s2-root-child-values/1",
             "draws": counts.total,
             "children": children,
+        }))
+    }
+
+    pub(crate) fn selection_limit(&self) -> u64 {
+        self.selection_limit.load(Ordering::Acquire)
+    }
+
+    /// Opt-in per-move budget. Call after `credit_inherited`.
+    /// The session first stops at the checkpoint, budget / 2 counted
+    /// selections (credit included); when the credit already reaches it, the
+    /// caller decides at once with `decide_budget_gap_now`.
+    /// Returns true when the credit already reaches the checkpoint.
+    pub(crate) fn enable_budget_gap(&mut self, t4: f64, t1: f64, floor: u64) -> bool {
+        let base = self.selection_limit();
+        let checkpoint = base / 2;
+        let credited = self.completed_selections.load(Ordering::Acquire);
+        self.budget_gap = Some(BudgetGapRule { t4, t1, base, floor, checkpoint, credited, outcome: Mutex::new(None) });
+        self.selection_limit.store(checkpoint.max(credited), Ordering::Release);
+        credited >= checkpoint
+    }
+
+    pub(crate) fn budget_gap_enabled(&self) -> bool {
+        self.budget_gap.is_some()
+    }
+
+    /// Decide before any new work (the credited selections reach the checkpoint).
+    pub(crate) fn decide_budget_gap_now(&self, values: &[f32]) {
+        let completed = self.completed_selections.load(Ordering::Acquire);
+        self.decide_budget_gap(completed, values, "prepare");
+    }
+
+    /// Called by the search right before `complete_work` with this work unit's
+    /// selections: once the counted selections reach the checkpoint, decide
+    /// the per-move limit from the root values (`suggest`, the same values a
+    /// published decision carries as `q`).
+    pub(crate) fn budget_gap_checkpoint<F>(&self, unit_selections: u64, suggest: F)
+    where
+        F: FnOnce() -> Vec<(Placement, f32)>,
+    {
+        let Some(rule) = self.budget_gap.as_ref() else { return };
+        if rule.outcome.lock().is_some() {
+            return;
+        }
+        let completed = self.completed_selections.load(Ordering::Acquire).saturating_add(unit_selections);
+        if completed < rule.checkpoint {
+            return;
+        }
+        let values: Vec<f32> = suggest().into_iter().map(|(_, value)| value).collect();
+        self.decide_budget_gap(completed, &values, "checkpoint");
+    }
+
+    fn decide_budget_gap(&self, completed: u64, values: &[f32], decided_at: &'static str) {
+        let Some(rule) = self.budget_gap.as_ref() else { return };
+        let mut outcome = rule.outcome.lock();
+        if outcome.is_some() {
+            return;
+        }
+        let gap = budget_gap_of(values);
+        let tier = budget_gap_tier(gap, rule.t4, rule.t1, rule.base);
+        let credited = rule.credited;
+        let limit = if tier == rule.base * 2 {
+            rule.base * 2
+        } else if tier == rule.base {
+            rule.base
+        } else {
+            rule.checkpoint.max(credited.saturating_add(rule.floor))
+        }
+        .max(completed);
+        self.selection_limit.store(limit, Ordering::Release);
+        *outcome = Some(BudgetGapOutcome { gap, tier, checkpoint_selections: completed, limit, credited, decided_at });
+    }
+
+    /// `search.budgetGap` once the rule decided; `None` without the keys.
+    pub(crate) fn budget_gap_json(&self) -> Option<Value> {
+        let rule = self.budget_gap.as_ref()?;
+        let outcome = rule.outcome.lock();
+        let outcome = outcome.as_ref()?;
+        Some(serde_json::json!({
+            "gap": if outcome.gap.is_finite() { serde_json::json!(outcome.gap) } else { Value::Null },
+            "tier": outcome.tier,
+            "checkpointSelections": outcome.checkpoint_selections,
+            "credited": outcome.credited,
+            "limit": outcome.limit,
+            "decidedAt": outcome.decided_at,
         }))
     }
 
@@ -838,7 +980,7 @@ impl RootObjectiveSession {
                         }
                         let signature_changed = after.signature_changes > before.signature_changes;
                         let top1_rejected = view.rejected_prefix_indices.contains(&0);
-                        let detail_saved = detail_required(first_ready, work_index, signature_changed, top1_rejected, self.selection_limit,
+                        let detail_saved = detail_required(first_ready, work_index, signature_changed, top1_rejected, self.selection_limit(),
                         );
                         RootAllocationTraceRow {
                             work_index,
@@ -1318,7 +1460,7 @@ impl RootObjectiveSession {
             .completed_nodes
             .fetch_add(stats.nodes, Ordering::AcqRel)
             .saturating_add(stats.nodes);
-        if completed_selections < self.selection_limit {
+        if completed_selections < self.selection_limit() {
             return Ok(());
         }
         self.publish_decision(completed_selections, nodes, build_native)
@@ -1403,6 +1545,8 @@ impl RootObjectiveSession {
             selection,
             counters: self.counters.snapshot(),
             post_stage_counters,
+            selection_limit: self.selection_limit(),
+            budget_gap: self.budget_gap_json(),
         }));
         Ok(())
     }

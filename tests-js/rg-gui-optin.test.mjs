@@ -4,8 +4,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createGuiInputMatchHandlers } from "../src-js/gui-input-match.mjs";
 
+// PPS BAND AUTO (on by default since Sold Slear 1.6) is off on these sides: at this PPS LIMIT it would start an RG-CB
+// pool on a side without RG, and these tests are about the pools of the side's own setting.
 const championParameters = (rgEnabled) => ({ ppsEnabled: true, pps: 1, selectionEnabled: true, selectionLimit: 2048, thinkTimeEnabled: false,
-  thinkMs: 250, queueDepth: 14, ...(rgEnabled ? { rgEnabled: true } : {}) });
+  thinkMs: 250, queueDepth: 14, ppsBandAutoEnabled: false, ...(rgEnabled ? { rgEnabled: true } : {}) });
 const startBody = (left, right, extra = {}) => ({ left: "cc2-s2-champion", right: "cc2-s2-champion", seed: 7, maxTurns: null,
   leftParameters: championParameters(left), rightParameters: championParameters(right), ...extra });
 const start = (handlers, body) => handlers.handle({ method: "POST", path: "/api/input-match/start", body });
@@ -19,7 +21,7 @@ test("RG (EXPERIMENTAL): only the current champion offers it, off by default and
   assert.equal(normalizeBotParameters("cc2-s2-champion", { rgEnabled: true }).rgEnabled, true);
   assert.equal(Object.hasOwn(fairComparisonBotParameters("cc2-s2-champion", { rgEnabled: true }), "rgEnabled"), false);
   assert.ok(botParameterCapability("cc2-s2-champion").parameters.some((p) => p.key === "rgEnabled"));
-  for (const former of ["cc2-s2-champion-spsa-v11", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-profile-b"]) {
+  for (const former of ["cc2-s2-champion-clear-speculation", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-profile-b"]) {
     assert.throws(() => normalizeBotParameters(former, { rgEnabled: true }), /unsupported .* parameter rgEnabled/);
   }
 });
@@ -29,10 +31,8 @@ test("RG (EXPERIMENTAL): a round starts a pool per ON side and closes it when re
   const started = [], closed = [];
   const factory = async (id) => { const pool = { id, request: async () => assert.fail("not searched"), close: async () => { closed.push(id); } }; started.push(id); return pool; };
   const handlers = createGuiInputMatchHandlers({ runtime, championRgSpikeFactory: factory });
-  const champion = (rgEnabled) => ({ ppsEnabled: true, pps: 1, selectionEnabled: true, selectionLimit: 2048, thinkTimeEnabled: false, thinkMs: 250, queueDepth: 14,
-    ...(rgEnabled ? { rgEnabled: true } : {}) });
   const start = (left, right) => handlers.handle({ method: "POST", path: "/api/input-match/start",
-    body: { left: "cc2-s2-champion", right: "cc2-s2-champion", seed: 7, maxTurns: null, leftParameters: champion(left), rightParameters: champion(right) } });
+    body: { left: "cc2-s2-champion", right: "cc2-s2-champion", seed: 7, maxTurns: null, leftParameters: championParameters(left), rightParameters: championParameters(right) } });
   const off = await start(false, false);
   assert.equal(off.status, 200, JSON.stringify(off.body));
   assert.deepEqual(started, []);
@@ -108,7 +108,7 @@ test("FRESH INCOMING: only the current champion offers it, off by default and le
   assert.equal(normalizeBotParameters("cc2-s2-champion", { freshIncomingEnabled: true }).freshIncomingEnabled, true);
   assert.equal(Object.hasOwn(fairComparisonBotParameters("cc2-s2-champion", { freshIncomingEnabled: true }), "freshIncomingEnabled"), false);
   assert.ok(botParameterCapability("cc2-s2-champion").parameters.some((p) => p.key === "freshIncomingEnabled"));
-  for (const former of ["cc2-s2-champion-spsa-v11", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-profile-b"]) {
+  for (const former of ["cc2-s2-champion-clear-speculation", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-profile-b"]) {
     assert.throws(() => normalizeBotParameters(former, { freshIncomingEnabled: true }), /unsupported .* parameter freshIncomingEnabled/);
   }
 });
@@ -123,7 +123,7 @@ test("RG-CB (EXPERIMENTAL): only the current champion offers it, off by default,
   assert.throws(() => normalizeBotParameters("cc2-s2-champion", { rgEnabled: true, rgCbEnabled: true }), /cannot both be enabled/);
   assert.equal(Object.hasOwn(fairComparisonBotParameters("cc2-s2-champion", { rgCbEnabled: true }), "rgCbEnabled"), false);
   assert.ok(botParameterCapability("cc2-s2-champion").parameters.some((p) => p.key === "rgCbEnabled"));
-  for (const former of ["cc2-s2-champion-spsa-v11", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-profile-b"]) {
+  for (const former of ["cc2-s2-champion-clear-speculation", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-profile-b"]) {
     assert.throws(() => normalizeBotParameters(former, { rgCbEnabled: true }), /unsupported .* parameter rgCbEnabled/);
   }
   const boostParams = normalizeBotParameters("cc2-s2-champion", { ppsEnabled: true, pps: 3, selectionEnabled: true, selectionLimit: 2048, lowPpsBoostEnabled: true, rgCbEnabled: true });
@@ -149,23 +149,26 @@ test("RG-CB (EXPERIMENTAL): starts a pool in rg-cb mode, coexists with RG on the
   assert.equal(startedRes.body.bots[1].inputExecution.rg.cbChanged, 0);
   await handlers.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: startedRes.body.sessionId } });
   assert.deepEqual(closed.sort(), ["left", "right"]);
-  // PPS BAND AUTO at PPS LIMIT 1 starts the same RG-CB pool with FRESH INCOMING, at 10 the pool alone; above 10 none.
+  // PPS BAND AUTO (the default of Sold Slear 1.6; the left side has it off) at PPS LIMIT 1 starts the same RG-CB pool
+  // with FRESH INCOMING, at 10 the pool alone; above 10 none.
+  const plain = { ...base, ppsBandAutoEnabled: false };
   for (const [pps, form, pools] of [[1, "rg-cb-fresh", ["right"]], [10, "rg-cb", ["right"]], [11, "none", []]]) {
     started.length = 0;
     const res = await handlers.handle({ method: "POST", path: "/api/input-match/start",
       body: { left: "cc2-s2-champion", right: "cc2-s2-champion", seed: 7, maxTurns: null,
-        leftParameters: base, rightParameters: { ...base, pps, ppsBandAutoEnabled: true } } });
+        leftParameters: plain, rightParameters: { ...base, pps } } });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.deepEqual(started, pools);
     assert.equal(res.body.bots[1].inputExecution.ppsBandAuto, form);
     assert.equal(res.body.bots[1].inputExecution.rg?.mode, form === "none" ? undefined : "rg-cb");
     assert.equal("incomingRedecisions" in res.body.bots[1].inputExecution, form === "rg-cb-fresh");
     assert.equal("incomingRedecisions" in res.body.bots[0].inputExecution, false);
+    assert.equal("ppsBandAuto" in res.body.bots[0].inputExecution, false);
     await handlers.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: res.body.sessionId } });
   }
   const none = await createGuiInputMatchHandlers({ runtime }).handle({ method: "POST", path: "/api/input-match/start",
     body: { left: "cc2-s2-champion", right: "cc2-s2-champion", seed: 7, maxTurns: null,
-      leftParameters: base, rightParameters: { ...base, rgCbEnabled: true } } });
+      leftParameters: plain, rightParameters: { ...base, rgCbEnabled: true } } });
   assert.notEqual(none.status, 200);
   assert.match(JSON.stringify(none.body), /RG-CB \(EXPERIMENTAL\) is unavailable on this host/);
   const tooltip = formatInputExecutionTooltip({
@@ -177,6 +180,47 @@ test("RG-CB (EXPERIMENTAL): starts a pool in rg-cb mode, coexists with RG on the
     rg: { mode: "rg-cb", decisions: 10, changed: 2, cbInvoked: 3, cbChanged: 1, ms: 350, cached: 4 },
   });
   assert.match(tooltip, /RG-CB（実験的）: 判断 10回 \/ 手を変えた 2回 \(20\.0%\)（うち CB 1回 \/ CB 発動 3回）/);
+});
+
+// The band is the default of Sold Slear 1.6, so RG-CB that the band chose must not fail the round: without a spike pool
+// the side plays the round as with the band off (Sold Slear 1.5) and says so. RG-CB the side turned on itself still fails.
+test("PPS BAND AUTO: when its RG-CB cannot start, the side plays the round without the band; the side's own RG-CB still fails", async () => {
+  const runtime = { closeSessions: async () => {} };
+  const base = { ppsEnabled: true, pps: 1, selectionEnabled: true, selectionLimit: 2048, thinkTimeEnabled: false, thinkMs: 250, queueDepth: 14 };
+  const start = (handlers, leftParameters, rightParameters) => handlers.handle({ method: "POST", path: "/api/input-match/start",
+    body: { left: "cc2-s2-champion", right: "cc2-s2-champion", seed: 7, maxTurns: null, leftParameters, rightParameters } });
+  const withoutBand = (execution) => {
+    assert.equal(execution.ppsBandAuto, "unavailable");
+    assert.equal("rg" in execution, false);
+    assert.equal("incomingRedecisions" in execution, false);
+  };
+  // A host without a spike factory: both default sides (PPS LIMIT 1 and 3) play without the band.
+  const noFactory = createGuiInputMatchHandlers({ runtime });
+  const first = await start(noFactory, base, { ...base, pps: 3 });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  first.body.bots.forEach((bot) => withoutBand(bot.inputExecution));
+  await noFactory.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: first.body.sessionId } });
+  // A factory that fails for the right side only: the left side keeps its band and its pool, the right side goes without.
+  const started = [], closed = [];
+  const failing = createGuiInputMatchHandlers({ runtime, championRgSpikeFactory: async (id) => {
+    if (id === "right") throw new Error("no workers");
+    started.push(id);
+    return fakePool(id, closed);
+  } });
+  const second = await start(failing, base, base);
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.deepEqual(started, ["left"]);
+  assert.equal(second.body.bots[0].inputExecution.ppsBandAuto, "rg-cb-fresh");
+  assert.equal(second.body.bots[0].inputExecution.rg.mode, "rg-cb");
+  withoutBand(second.body.bots[1].inputExecution);
+  await failing.handle({ method: "POST", path: "/api/input-match/close", body: { sessionId: second.body.sessionId } });
+  assert.deepEqual(closed, ["left"]);
+  // RG-CB (EXPERIMENTAL) that the side turned on itself fails the start as before, and the pool already started is closed.
+  started.length = 0; closed.length = 0;
+  const third = await start(failing, base, { ...base, rgCbEnabled: true });
+  assert.notEqual(third.status, 200);
+  assert.match(JSON.stringify(third.body), /RG-CB \(EXPERIMENTAL\) could not start: no workers/);
+  assert.deepEqual(closed, started);
 });
 
 test("RG (EXPERIMENTAL): a pool that can lease is kept between rounds, closes when idle or failed, and dispose closes it", async () => {

@@ -285,6 +285,23 @@ const cc2Engines = Object.freeze({
     wasmSha256: fileSha256IfPresent(options.f14Wasm),
     config: loadS2Config("fixtures/tuning/cc2-s2-spawn-integrity-substrate-v2.json"),
   }),
+  "cc2-s2-champion-clear-speculation": Object.freeze({
+    botType: "cc2-s2-champion-clear-speculation",
+    // Sold Slear 1.4, 1.5 and the current champion share one base profile (they differ only in TTRM INPUT), so the
+    // role names them apart.
+    engineId: f14CoreEngineId("cold-clear-2-s2-former-champion-clear-speculation", "cc2-s2-champion-clear-speculation"),
+    label: BOT_PARAMETER_DEFINITIONS["cc2-s2-champion-clear-speculation"].label,
+    repository: "https://github.com/61bi-234469/s2-bot-lab",
+    commit: "local-former-champion-f14-leaf-conversion-gated-b-clear-speculation",
+    comparisonSource: "cold-clear-2-s2-clear-speculation-champion-gated-final-placement",
+    protocolName: "Cold Clear 2 S2",
+    binary: options.f14ChampionBinary,
+    wasm: options.f14Wasm,
+    f14Compat: options.f14ChampionBinary !== null,
+    f14WasmCompat: options.f14ChampionBinary === null && options.f14Wasm !== null,
+    wasmSha256: fileSha256IfPresent(options.f14Wasm),
+    config: loadS2Config("fixtures/tuning/cc2-s2-spawn-integrity-substrate-v2.json"),
+  }),
   "cc2-s2-champion": Object.freeze({
     botType: "cc2-s2-champion",
     engineId: f14CoreEngineId("cold-clear-2-s2-development-champion", "cc2-s2-champion"),
@@ -1230,17 +1247,19 @@ async function closeCc2MatchSessions(session) {
 }
 
 function assertBotType(value) {
-  if (!["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion", "s2-simple", "human"].includes(value)) throw new Error(`unsupported match bot ${value}`);
+  if (!["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion", "s2-simple", "human"].includes(value)) throw new Error(`unsupported match bot ${value}`);
   if (value in cc2Engines) requireCc2Engine(value);
   if (value in cc2Engines && !isPublicInputQualifiedType(value)) throw new Error("public-input-qualified resolver required");
   return value;
 }
 
 /* The pinned gated native `--f14-champion` binary has selection budgets only;
-   THINK TIME runs on the WASM core. */
+   THINK TIME and PER-MOVE BUDGET run on the WASM core. */
 function nativeChampionParameters(parameters) {
   assertChampionParameters(parameters);
   if (parameters.thinkTimeEnabled) throw new Error("CC2 S2 champion THINK TIME needs the WASM core (omit --f14-champion)");
+  // The pinned binary predates the per-move budget keys and refuses them.
+  if (parameters.perMoveBudgetEnabled === true) throw new Error("CC2 S2 champion PER-MOVE BUDGET needs the WASM core (omit --f14-champion)");
   return parameters;
 }
 

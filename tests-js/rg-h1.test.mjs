@@ -169,7 +169,9 @@ test("H1 INPUT match: the H1 side reads the opponent's B2B at its request frame 
   const handlers = createGuiInputMatchHandlers({ runtime: { ...runtime, decideF14: wrap("decideF14"), rerankF14: wrap("rerankF14") }, championRgSpike: (id) => (id === "right" ? spike : null), championRgH1: (id) => id === "right",
     championRgAudit: (id, r) => { (r.kind === "apply" ? applied : prepared).push({ id, ...structuredClone(r) });
       events.push({ kind: r.kind, piece: piece(r.request), opp: r.opponentB2b }); } });
-  const start = await handlers.handle({ method: "POST", path: "/api/input-match/start", body: { left: "cc2-s2-champion", right: "cc2-s2-champion", seed: 7, maxTurns: null } });
+  // PPS BAND AUTO (on by default since Sold Slear 1.6) is off here: at the default PPS LIMIT it would turn the sides to RG-CB.
+  const start = await handlers.handle({ method: "POST", path: "/api/input-match/start", body: { left: "cc2-s2-champion", right: "cc2-s2-champion", seed: 7, maxTurns: null,
+    leftParameters: { ppsBandAutoEnabled: false }, rightParameters: { ppsBandAutoEnabled: false } } });
   assert.equal(start.status, 200, JSON.stringify(start.body));
   let view = start.body;
   const leftB2b = [view.bots[0].b2b];

@@ -49,7 +49,7 @@ impl ReuseReport {
             "reused": self.reused,
             "inherited": self.inherited,
             "credited": self.credited,
-            "newSelections": budget - self.credited,
+            "newSelections": budget.saturating_sub(self.credited),
             "reason": self.reason,
             "micros": self.micros,
         })
@@ -286,6 +286,13 @@ fn prepare_inner(
         if let Some(report) = reuse.as_ref() {
             session.credit_inherited(report.credited);
         }
+        if let Some((t4, t1)) = profile.budget_gap_thresholds() {
+            if session.enable_budget_gap(t4, t1, reuse_floor) {
+                // The credited selections already reach the checkpoint.
+                let values: Vec<f32> = bot.suggest().into_iter().map(|(_, value)| value).collect();
+                session.decide_budget_gap_now(&values);
+            }
+        }
         Some(Arc::new(session))
     } else {
         None
@@ -331,7 +338,11 @@ pub(crate) fn finish_with_hook(
     ended: FinishEnd,
     hook: Option<&f14::F14CancelHook>,
 ) -> Json {
-    let reuse = prepared.reuse.as_ref().map(|report| report.to_json(prepared.profile.budget.selections));
+    // The budget-gap rule's decided limit replaces the profile budget.
+    let budget_gap_session = prepared.root_session.as_ref().filter(|session| session.budget_gap_enabled());
+    let selection_limit = budget_gap_session.map_or(prepared.profile.budget.selections, |session| session.selection_limit());
+    let budget_gap = budget_gap_session.and_then(|session| session.budget_gap_json());
+    let reuse = prepared.reuse.as_ref().map(|report| report.to_json(selection_limit));
     let root_child_values = prepared
         .root_session
         .as_ref()
@@ -346,6 +357,11 @@ pub(crate) fn finish_with_hook(
     if let Some(reuse) = reuse {
         if response["search"].is_object() {
             response["search"]["reuse"] = reuse;
+        }
+    }
+    if let Some(budget_gap) = budget_gap {
+        if response["search"].is_object() {
+            response["search"]["budgetGap"] = budget_gap;
         }
     }
     response

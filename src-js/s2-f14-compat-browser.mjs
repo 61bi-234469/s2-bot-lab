@@ -50,6 +50,7 @@ export const F14_TUNABLE_WEIGHT_KEYS = Object.freeze([
   "hole_columns", "leaf_ren_attack_gain",
   "root_danger_solvency_cap", "root_danger_solvency_gain", "legacy_backup_consistency",
   "rescue_topout_fallback", "tree_reuse_floor", "search_batch_size", "search_threads",
+  "budget_gap_t4", "budget_gap_t1",
 ]);
 const CANONICAL_SIGNED_DECIMAL = /^-?(?:0|[1-9]\d*)(?:\.\d*[1-9])?$/u;
 
@@ -81,6 +82,14 @@ function canonicalWeightOverrides(overrides) {
       throw new Error("F14 weightOverrides search_threads must be an integer in [2, 16]");
     }
     canonical[key] = value;
+  }
+  // Per-move budget: both keys together, 0 < t4 < t1 (the core also requires a selection budget >= 2).
+  const gap = ["budget_gap_t4", "budget_gap_t1"].map((key) => canonical[key]);
+  if (gap.some((value) => value !== undefined)) {
+    const [t4, t1] = gap.map(Number);
+    if (gap.some((value) => value === undefined) || !(Number.isFinite(t4) && Number.isFinite(t1) && t4 > 0 && t4 < t1)) {
+      throw new Error("F14 weightOverrides budget_gap_t4 and budget_gap_t1 must be set together with 0 < t4 < t1");
+    }
   }
   if (canonical.search_threads !== undefined && canonical.search_batch_size === undefined) {
     throw new Error("F14 weightOverrides search_threads needs search_batch_size");
@@ -393,6 +402,23 @@ export function assertF14LeafConversionGatedB2bChargeProfile(profile) {
   }
 }
 
+/**
+ * Whether a move response's `search.actualSelections` meets the request's budget: a selection budget exactly, a time
+ * budget within [1, cap], and with the per-move budget keys (`budget_gap_t4`/`_t1`) the per-move limit the response reports
+ * in `search.budgetGap` (B / 2 .. 2B for a selection budget B).
+ */
+export function f14SelectionBudgetMet(request, response) {
+  const budget = request.execution.budget;
+  const actual = response.search?.actualSelections;
+  if (response.search?.requestedSelections !== budget.selections) return false;
+  if (budget.mode === "time") return Number.isSafeInteger(actual) && actual >= 1 && actual <= budget.selections;
+  if (request.execution.weightOverrides?.budget_gap_t4 === undefined) return actual === budget.selections;
+  const gap = response.search?.budgetGap;
+  const half = Math.floor(budget.selections / 2);
+  return gap != null && typeof gap === "object" && [half, budget.selections, 2 * budget.selections].includes(gap.tier)
+    && Number.isSafeInteger(gap.limit) && gap.limit >= half && gap.limit <= 2 * budget.selections && actual === gap.limit;
+}
+
 export function assertF14Response(request, response) {
   if (response?.type !== "f14_decision" || response.schemaVersion !== 1
       || response.requestId !== request.requestId || response.positionId !== request.positionId
@@ -433,10 +459,7 @@ export function assertF14Response(request, response) {
     const timeBudget = request.execution.budget.mode === "time";
     if (response.reason !== (timeBudget ? "time-budget" : "selection-budget")) throw new Error("invalid F14 move contract");
     if (stableJson(response.execution) !== stableJson(request.execution)) throw new Error("F14 execution/profile mismatch");
-    const actual = response.search?.actualSelections;
-    if (response.search?.requestedSelections !== request.execution.budget.selections
-        || (timeBudget ? !Number.isSafeInteger(actual) || actual < 1 || actual > request.execution.budget.selections
-          : actual !== request.execution.budget.selections)) throw new Error("F14 selection budget not met");
+    if (!f14SelectionBudgetMet(request, response)) throw new Error("F14 selection budget not met");
     if (typeof response.selectedIdentity !== "string" || response.selectedIdentity.length === 0) throw new Error("invalid F14 selectedIdentity");
     const identities = response.ranking?.identities;
     if (!Array.isArray(identities) || !identities.includes(response.selectedIdentity)) throw new Error("F14 selected identity is not in ranking");

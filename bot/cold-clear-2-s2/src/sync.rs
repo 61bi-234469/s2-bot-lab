@@ -71,7 +71,7 @@ impl BotSyncronizer {
             state.stats = Statistics { selections: credited, ..Default::default() };
             state.nodes_since_start = 0;
             state.start = Instant::now();
-            state.selection_limit = initial_state.search_selection_limit();
+            state.selection_limit = initial_state.effective_selection_limit();
             state.failure = None;
             let retired = {
                 let mut bot = self.bot.write();
@@ -283,12 +283,18 @@ impl BotSyncronizer {
             let remaining = state.selection_limit.saturating_sub(state.stats.selections);
             drop(state);
             let result = bot.do_work_up_to(remaining);
+            // The opt-in budget-gap rule may set this request's limit at its
+            // checkpoint; without it the limit stays as started.
+            let budget_gap_limit = bot.budget_gap_selection_limit();
             drop(bot_guard);
 
             state = self.state.lock();
             match result {
                 Ok(new_stats) => {
                     state.stats.accumulate(new_stats);
+                    if let Some(limit) = budget_gap_limit {
+                        state.selection_limit = limit;
+                    }
                     state.nodes_since_start += new_stats.nodes;
                     self.blocker.notify_all();
                 }

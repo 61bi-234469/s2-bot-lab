@@ -4,6 +4,8 @@
 /node_modules/
 /dist/
 /_site/
+/site/
+/.wrangler/
 /AGENTS.local.md
 /reference-clones/
 /research/

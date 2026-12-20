@@ -58,6 +58,29 @@ test("a document from an older defaults revision drops the champion's stored SEL
   assert.equal(current.botParameters.right["cc2-s2-champion"].selectionLimit, 640);
 });
 
+// PPS BAND AUTO became the current champion's default on 2026-12-19 (Sold Slear 1.6). The builds before stored the key
+// only while it was ON, so a stored document cannot say "explicitly off": no key reads as the new default.
+test("a champion document saved before PPS BAND AUTO became the default reads as ON, and a stored OFF stays OFF", () => {
+  const champion = defaultBotParameters("cc2-s2-champion");
+  assert.equal(champion.ppsBandAutoEnabled, true);
+  const { ppsBandAutoEnabled: _band, ...before } = champion;
+  for (const botDefaultsRevision of [undefined, BOT_DEFAULTS_REVISION]) {
+    const read = (values) => sanitizePreferences({ botDefaultsRevision, botParameters: { left: { "cc2-s2-champion": values } } },
+      normalizeBotParameters).botParameters.left["cc2-s2-champion"];
+    assert.deepEqual(read(before), champion);
+    assert.deepEqual(read({ ...before, ppsBandAutoEnabled: true }), champion);
+    assert.deepEqual(read({ ...before, ppsBandAutoEnabled: false }), { ...champion, ppsBandAutoEnabled: false });
+    // The other saved settings stay as they were stored.
+    assert.deepEqual(read({ ...before, pps: 3, rgCbEnabled: true }), { ...champion, pps: 3, rgCbEnabled: true });
+  }
+  // What is saved from now on carries the key either way, so a later read keeps an OFF.
+  const saved = sanitizePreferences({ botDefaultsRevision: BOT_DEFAULTS_REVISION,
+    botParameters: { right: { "cc2-s2-champion": normalizeBotParameters("cc2-s2-champion", { ppsBandAutoEnabled: false }) } } }, normalizeBotParameters);
+  assert.equal(saved.botParameters.right["cc2-s2-champion"].ppsBandAutoEnabled, false);
+  // The former-champion bot of Sold Slear 1.5 has no such setting.
+  assert.equal(Object.hasOwn(defaultBotParameters("cc2-s2-champion-clear-speculation"), "ppsBandAutoEnabled"), false);
+});
+
 test("an unreadable or foreign document leaves every control on its default", () => {
   for (const input of [null, undefined, 7, "match", [], { controls: [], toggles: null, botParameters: 3 }]) {
     assert.deepEqual(sanitizePreferences(input, normalizeBotParameters), emptyPreferences());

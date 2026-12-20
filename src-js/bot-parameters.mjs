@@ -39,13 +39,14 @@ const F14_CORE_PARAMETERS = Object.freeze(CC2_PARAMETERS.map((parameter) =>
 
 // The current champion and the former champions from the tree-reuse one on
 // search 2,048 selections by default (with tree reuse); the older F14-core
-// bots keep 512.
+// bots keep 512. The former champions have MULTITHREAD only; the other
+// settings below belong to the current champion.
 // MULTITHREAD (2026-10-23): batched expansion of 8 leaves on 4 threads. Off by default and left out of the
 // parameters while off, so saved settings, requests and engine ids of the OFF bots stay as they were.
 export const MULTITHREAD_PARAMETER = Object.freeze({
   key: "multithreadEnabled",
   label: "MULTITHREAD",
-  group: "budget",
+  group: "search-opt-in",
   type: "boolean",
   defaultValue: false,
   omitDefault: true,
@@ -83,7 +84,7 @@ export const RG_CB_PARAMETER = Object.freeze({
 export const FRESH_INCOMING_PARAMETER = Object.freeze({
   key: "freshIncomingEnabled",
   label: "FRESH INCOMING",
-  group: "input",
+  group: "input-opt-in",
   type: "boolean",
   defaultValue: false,
   omitDefault: true,
@@ -95,24 +96,24 @@ export const FRESH_INCOMING_PARAMETER = Object.freeze({
 export const LOW_PPS_BOOST_PARAMETER = Object.freeze({
   key: "lowPpsBoostEnabled",
   label: "LOW PPS BOOST",
-  group: "input",
+  group: "input-opt-in",
   type: "boolean",
   defaultValue: false,
   omitDefault: true,
-  description: "既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。PPS が ON で PPS LIMIT が 3 以下のとき、SELECTION LIMIT が 4,096 より小さければ 4,096 に上げます（THINK TIME が ON なら、その時間で先に止まることがあります）。PPS LIMIT の設定は変わりませんが、探索が間に合わないと置くのが遅れることがあります。PPS LIMIT が 3 より大きいとき、PPS が OFF のとき、SELECTION が OFF のとき、MULTITHREAD・FRESH INCOMING・RG・RG-CB のどれかが ON のときは何もしません。1 PPS と 3 PPS の、時間を仮想的に進める自己対戦で確かめた設定です。",
+  description: "既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。PPS が ON で PPS LIMIT が 3 以下のとき、SELECTION LIMIT が 4,096 より小さければ 4,096 に上げます（THINK TIME が ON なら、その時間で先に止まることがあります）。PPS LIMIT の設定は変わりませんが、探索が間に合わないと置くのが遅れることがあります。PPS LIMIT が 3 より大きいとき、PPS が OFF のとき、SELECTION が OFF のとき、MULTITHREAD・FRESH INCOMING・RG・RG-CB・PER-MOVE BUDGET のどれかが ON のときは何もしません。1 PPS と 3 PPS の、時間を仮想的に進める自己対戦で確かめた設定です。",
 });
-// PPS BAND AUTO (2026-12-06; RG-CB bands since 2026-12-17): in TTRM INPUT, a side with none of FRESH INCOMING, LOW PPS BOOST, RG, RG-CB or MULTITHREAD on plays RG-CB and FRESH INCOMING
-// at PPS LIMIT 1 or below and RG-CB above 1 up to 10
-// (src-js/gui-input-match.mjs `ppsBandAutoParameters`). Off by default and left out of the
-// parameters while off, as MULTITHREAD.
+// PPS BAND AUTO (2026-12-06; RG-CB bands since 2026-12-17; on by default since 2026-12-19, which is what makes the
+// current champion Sold Slear 1.6): in TTRM INPUT, a side with none of FRESH INCOMING, LOW PPS BOOST, RG, RG-CB,
+// MULTITHREAD or PER-MOVE BUDGET on plays RG-CB and FRESH INCOMING at PPS LIMIT 1 or below and RG-CB above 1 up to 10
+// (src-js/gui-input-match.mjs `ppsBandAutoParameters`). Always present in the current champion's parameters: a
+// document saved before it became the default has no key or `true`, and both read as ON.
 export const PPS_BAND_AUTO_PARAMETER = Object.freeze({
   key: "ppsBandAutoEnabled",
   label: "PPS BAND AUTO",
-  group: "input",
+  group: "auto",
   type: "boolean",
-  defaultValue: false,
-  omitDefault: true,
-  description: "既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。対局の開始のときの PPS LIMIT で、使う形を選びます。PPS が ON で、PPS LIMIT が 1 以下なら RG-CB (EXPERIMENTAL) と FRESH INCOMING の両方を ON にしたとき、1 より大きく 10 以下なら RG-CB (EXPERIMENTAL) を ON にしたときと同じ動きになります（1 手ごとに少し計算の時間が増えます）。PPS LIMIT が 10 より大きいとき、PPS が OFF のとき、FRESH INCOMING・LOW PPS BOOST・RG・RG-CB・MULTITHREAD のどれかが ON のときは何もしません。開発用の自己対戦で RG-CB が勝ち越したのは 1・3・10 PPS、1 PPS では FRESH INCOMING を足すとさらに勝ち越しました。最高速では速さが落ちるため使いません。",
+  defaultValue: true,
+  description: "既定は ON で、現チャンピオンの TTRM INPUT の対局でのみ動きます。対局の開始のときの PPS LIMIT で、使う形を選びます。PPS が ON で、PPS LIMIT が 1 以下なら RG-CB (EXPERIMENTAL) と FRESH INCOMING の両方を ON にしたとき、1 より大きく 10 以下なら RG-CB (EXPERIMENTAL) を ON にしたときと同じ動きになります（1 手ごとに少し計算の時間が増えます）。PPS LIMIT が 10 より大きいとき、PPS が OFF のとき、ターン制の対局、FRESH INCOMING・LOW PPS BOOST・RG・RG-CB・MULTITHREAD・PER-MOVE BUDGET のどれかが ON のときは何もせず、OFF のとき（Sold Slear 1.5）と同じ動きになります。RG-CB の探索を起動できなかった対局も、OFF のときと同じ動きで続けます。開発用の自己対戦で RG-CB が勝ち越したのは 1・3・10 PPS、1 PPS では FRESH INCOMING を足すとさらに勝ち越しました。最高速では速さが落ちるため使いません。",
 });
 // CRISIS PACE (2026-12-17): in TTRM INPUT, a side paced at PPS LIMIT 3 or below banks up to one interval by locking
 // slightly late on calm boards and spends it to lock early on high or lethal boards, so its own targets never run
@@ -122,13 +123,28 @@ export const PPS_BAND_AUTO_PARAMETER = Object.freeze({
 export const CRISIS_PACE_PARAMETER = Object.freeze({
   key: "crisisPaceEnabled",
   label: "CRISIS PACE",
-  group: "pace",
+  group: "input-opt-in",
   type: "boolean",
   defaultValue: false,
   omitDefault: true,
   description: "既定は OFF で、現チャンピオンの TTRM INPUT の対局でのみ動きます。PPS が ON で PPS LIMIT が 3 以下のとき、危ない盤面では早めに置きます。危なくない盤面では PPS の間隔より 1 割ほど遅く置き、PPS の間隔 1 手分まで時間を貯めます。盤面の高さが 14 段以上のとき、または高さとせり上がりの予告（8 段まで）の合計が 16 段以上のときに、貯めた時間の分だけ早く置きます。この設定が PPS LIMIT の予定より先に置かせることはありません（自然落下で固まる前に置く動きは、OFF のときと同じく働きます）。前の手との間隔は、PPS の間隔のおよそ 4 分の 1（フレーム単位）より短くなりません。PPS LIMIT が 3 より大きいとき、PPS が OFF のとき、ターン制の対局では何もしません。開発用の自己対戦では、1 PPS で OFF とのはっきりした差は見られませんでした。1 PPS より速いときの強さの比較はしていません。",
 });
-const CURRENT_CHAMPION_PARAMETERS = Object.freeze([...CHAMPION_PARAMETERS, FRESH_INCOMING_PARAMETER, LOW_PPS_BOOST_PARAMETER, PPS_BAND_AUTO_PARAMETER, RG_PARAMETER, RG_CB_PARAMETER, CRISIS_PACE_PARAMETER]);
+// PER-MOVE BUDGET (EXPERIMENTAL, 2026-12-19): the opt-in per-move budget keys (`budget_gap_t4` / `budget_gap_t1`,
+// BUDGET_GAP_CHAMPION_KEYS) on the current champion's selection-budgeted searches, in every path (analysis, legacy match,
+// TTRM INPUT). With SELECTION LIMIT 4,096, MULTITHREAD and RG-CB (EXPERIMENTAL) it has the settings of the native
+// development champion (RG-CB with these keys). Off by default and left out
+// of the parameters while off, as MULTITHREAD. The core admits the keys on a selection budget of 2 or more only, so it
+// cannot be on together with THINK TIME and needs SELECTION LIMIT 2 or more.
+export const PER_MOVE_BUDGET_PARAMETER = Object.freeze({
+  key: "perMoveBudgetEnabled",
+  label: "PER-MOVE BUDGET (EXPERIMENTAL)",
+  group: "search-opt-in",
+  type: "boolean",
+  defaultValue: false,
+  omitDefault: true,
+  description: "実験的な機能です。既定は OFF で、現チャンピオンでのみ動きます（解析・対局・TTRM INPUT）。前の手から引き継いだ探索の分も数えて SELECTION LIMIT の半分まで探索したところで、評価がいちばん高い候補手と、それより低い中でいちばん高い候補手の差を見て、その手の探索数を決め直します。差が大きければ SELECTION LIMIT の半分で打ち切り（引き継いだ探索があるときは、新しい探索を最低限は行います）、小さければ 2 倍まで探索し、どちらでもなければ SELECTION LIMIT のままです。手ごとの考える時間がばらつきます。SELECTION LIMIT 4,096・MULTITHREAD・RG-CB (EXPERIMENTAL) と一緒に ON にすると、開発用の champion と同じ設定になります（RG-CB は TTRM INPUT でのみ動きます）。開発用の探索数を揃えた自己対戦では勝ち越しましたが、Sold Slear 1.5 に足した形は、TTRM INPUT の最高速では置く速さが落ちて負け、1 PPS でははっきりした差は見られませんでした。THINK TIME と同時には ON にできず、SELECTION LIMIT が 2 以上のときだけ使えます。",
+});
+const CURRENT_CHAMPION_PARAMETERS = Object.freeze([...CHAMPION_PARAMETERS, FRESH_INCOMING_PARAMETER, LOW_PPS_BOOST_PARAMETER, PPS_BAND_AUTO_PARAMETER, RG_PARAMETER, RG_CB_PARAMETER, CRISIS_PACE_PARAMETER, PER_MOVE_BUDGET_PARAMETER]);
 
 /* Each GUI bot's display name and settings introduction, shared by both hosts.
    The project bots run oldest to newest; names describe the design, and only
@@ -261,12 +277,21 @@ export const BOT_PARAMETER_DEFINITIONS = Object.freeze({
     ].join("\n"),
     parameters: CHAMPION_PARAMETERS,
   }),
-  "cc2-s2-champion": Object.freeze({
-    label: "Sold Slear 1.5 — clear-aware next-piece speculation (current champion)",
+  "cc2-s2-champion-clear-speculation": Object.freeze({
+    label: "Sold Slear 1.5 — clear-aware next-piece speculation (former champion)",
     description: [
-      "由来：2026年12月16日からの現チャンピオンです。SPSA v11 版（Sold Slear 1.4）を土台にしています。",
+      "由来：2026年12月16日〜19日のチャンピオンです。SPSA v11 版（Sold Slear 1.4）を土台にしています。",
       "調整・意図：TTRM INPUT では、いまの駒を動かしている間に次の駒の探索を先に始めます（先読み）。1.4 は、このロックで届いているおじゃまがせり上がる場面では先読みしませんでした。1.5 は、選んだ手がラインを消すならおじゃまはせり上がらないので、その場面でも先読みします。",
       "特徴：評価の重み・救済・探索の設定（2,048 selections、tree reuse）は 1.4 と同じで、違いは TTRM INPUT で次の探索を始める時機だけです。探索量は SELECTION で、置く間隔は PPS で調整できます。開発版で、正式な評価（release-qualified）は受けていません。",
+    ].join("\n"),
+    parameters: CHAMPION_PARAMETERS,
+  }),
+  "cc2-s2-champion": Object.freeze({
+    label: "Sold Slear 1.6 — PPS-band RG-CB re-rank (current champion)",
+    description: [
+      "由来：2026年12月19日からの現チャンピオンです。Sold Slear 1.5 を土台にしています。",
+      "調整・意図：TTRM INPUT で PPS を制限して置くときは、1 手ごとの時間に余裕があります。その余裕を、探索が選んだ手の選び直しに使います（PPS BAND AUTO、既定で ON）。PPS LIMIT が 10 以下なら、評価の近い候補手を、大きなせり上がりへの耐性と反撃の火力で選び直します（RG-CB）。1 以下なら、置き始める前にせり上がりの予告が変わったときの決め直し（FRESH INCOMING）も使います。",
+      "特徴：評価の重み・救済・探索の設定（2,048 selections、tree reuse）は 1.5 と同じです。PPS LIMIT が 10 より大きいとき、PPS が OFF のとき、ターン制の対局、FAIR COMPARISON、解析では 1.5 と同じ動きです。PPS BAND AUTO を OFF にしても 1.5 と同じ動きになります。開発版で、正式な評価（release-qualified）は受けていません。",
     ].join("\n"),
     parameters: CURRENT_CHAMPION_PARAMETERS,
   }),
@@ -352,6 +377,12 @@ export function normalizeBotParameters(botType, input = {}) {
   if (normalized.rgEnabled === true && normalized.rgCbEnabled === true) {
     throw new Error("RG (EXPERIMENTAL) and RG-CB (EXPERIMENTAL) cannot both be enabled");
   }
+  if (normalized.perMoveBudgetEnabled === true && normalized.thinkTimeEnabled === true) {
+    throw new Error("PER-MOVE BUDGET (EXPERIMENTAL) and THINK TIME cannot both be enabled");
+  }
+  if (normalized.perMoveBudgetEnabled === true && normalized.selectionLimit < 2) {
+    throw new Error("PER-MOVE BUDGET (EXPERIMENTAL) needs SELECTION LIMIT 2 or more");
+  }
   return Object.freeze(normalized);
 }
 
@@ -381,6 +412,9 @@ export function fairComparisonBotParameters(botType, input = {}) {
   // CRISIS PACE is TTRM INPUT only as well (FAIR owns the pace).
   const crisis = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === CRISIS_PACE_PARAMETER.key)
     ? { [CRISIS_PACE_PARAMETER.key]: false } : {};
+  // FAIR keeps the plain 512-selection search: PER-MOVE BUDGET changes each move's selection count.
+  const perMove = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === PER_MOVE_BUDGET_PARAMETER.key)
+    ? { [PER_MOVE_BUDGET_PARAMETER.key]: false } : {};
   return normalizeBotParameters(botType, {
     ...input,
     ppsEnabled: false,
@@ -394,6 +428,7 @@ export function fairComparisonBotParameters(botType, input = {}) {
     ...boost,
     ...band,
     ...crisis,
+    ...perMove,
   });
 }
 

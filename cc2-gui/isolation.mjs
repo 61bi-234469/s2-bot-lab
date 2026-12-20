@@ -3,6 +3,10 @@
    The local GUI server runs the engines itself, so it never needs this. */
 const RELOAD_FLAG = "s2-bot-lab.isolation-reload";
 
+/** Sent on the page by cc2-gui/static-host.mjs when a session that asked for the threaded WASM came up on the
+ * single-thread build (the threaded build failed to load or start); the GUI then turns MULTITHREAD OFF. */
+export const MULTITHREAD_UNAVAILABLE_EVENT = "cc2-multithread-unavailable";
+
 /** "isolated" | "not-needed" (local server) | "reload-needed" | "reload-failed" | "unsupported" */
 export function multithreadIsolationState() {
   if (globalThis.crossOriginIsolated === true) return "isolated";

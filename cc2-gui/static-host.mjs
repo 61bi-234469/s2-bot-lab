@@ -2,6 +2,7 @@ import { createGuiRequestHandlers } from "../src-js/gui-request-handlers.mjs";
 import { inputDecisionFingerprint as amountOnlyDecisionFingerprint } from "../src-js/input-decision-request.mjs";
 import { compileSpikeWasm, createSpikeWorkerPool, webWorkerSpikePort } from "../src-js/spike-wasm-client.mjs";
 import { importedMemoryLimits } from "../src-js/cc2-wasm-threads.mjs";
+import { MULTITHREAD_UNAVAILABLE_EVENT } from "./isolation.mjs";
 
 let installed = false;
 
@@ -65,13 +66,19 @@ function jsonApiResponse(status, text) {
   return Object.freeze({ ok: status >= 200 && status <= 299, status, json: async () => JSON.parse(text) });
 }
 
-/** `threads: "auto"` lets F14-core bots use the threaded WASM when the page is cross-origin isolated (decisions are
- * the same; the profile's `search_threads` sets the helper count); `"off"` always uses the single-thread build.
+/** True when an F14 profile asks for helper threads: MULTITHREAD is ON in the parameters the request was built from
+ * (after FAIR COMPARISON, which forces it OFF). Only such sessions use the threaded WASM. */
+export const profileWantsThreads = (profile) => profile?.weightOverrides?.search_threads !== undefined;
+
+/** `threads: "auto"` lets an F14-core session whose profile asks for helper threads (`profileWantsThreads`) use the
+ * threaded WASM when the page is cross-origin isolated; every other session, and every session with `"off"`, uses the
+ * single-thread build. The kind is part of a session's identity: a request whose profile wants the other kind gets a
+ * fresh worker, and kept workers are matched by it.
  *
  * Closing named sessions (a finished or replaced round) keeps their workers for the next round instead of ending
  * them: each kept worker is reset first (the WASM's `op: "stop"` drops RETAINED_TREE / RETAINED_F14 and any search;
  * the requests still waiting are rejected and their late answers dropped), then waits, at most `idleTimeoutMs` and
- * at most `maxIdleWorkers` of them, for a new session of the same engine, selection budget and kind. A worker that
+ * at most `maxIdleWorkers` of them, for a new session of the same engine, selection budget, kind and WASM build. A worker that
  * failed, a threaded session, a worker still starting and `closeSessions()` without keys end as before. */
 export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTimeoutMs = 60_000, threads = "auto", maxIdleWorkers = 4 } = {}) {
   if (typeof WorkerType !== "function" || typeof WebAssembly !== "object") throw new Error("CC2 WASM is unavailable in this browser");
@@ -82,7 +89,7 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
   const idleWorkers = [];
   const resetting = new Set();
   let keptEpoch = 0;
-  const workerKey = (engine, selectionLimit, resolverOnly) => JSON.stringify([engine, selectionLimit, resolverOnly]);
+  const workerKey = (engine, selectionLimit, resolverOnly, threaded = false) => JSON.stringify([engine, selectionLimit, resolverOnly, threaded]);
   function takeIdleWorker(key) {
     const k = idleWorkers.findIndex((idle) => idle.key === key);
     if (k < 0) return null;
@@ -93,7 +100,9 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
     return idle.session;
   }
   function keepWorker(key, workerSession) {
-    if (workerSession.threaded || typeof workerSession.recycle !== "function") return workerSession.close();
+    // A threaded worker is never kept, and neither is one that fell back to the single-thread build: a later threaded
+    // session must offer the threaded build again (and tell the page again if it still cannot start).
+    if (workerSession.threaded || workerSession.threadedFallback || typeof workerSession.recycle !== "function") return workerSession.close();
     const epoch = keptEpoch;
     resetting.add(workerSession);
     const slow = setTimeout(() => { void workerSession.close(); }, idleTimeoutMs);
@@ -174,14 +183,15 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
       if (engine?.botType !== type || engine?.engineId !== type) {
         throw new Error(`CC2 F14 engine identity mismatch for ${type}`);
       }
+      const threaded = profileWantsThreads(payload.profile);
       let entry = sessions.get(sessionKey);
       // Like propose: a key reused for another bot (the analysis deck switching
-      // to the champion) gets a fresh worker instead of an identity error.
-      if (entry !== undefined && (entry.engine !== type || entry.inputCandidates || entry.selectionLimit !== null)) {
+      // to the champion), or for the other WASM build, gets a fresh worker instead of an identity error.
+      if (entry !== undefined && (entry.engine !== type || entry.inputCandidates || entry.selectionLimit !== null || entry.threaded !== threaded)) {
         await closeEntry(sessionKey, entry);
         entry = undefined;
       }
-      if (entry === undefined) entry = createSessionEntry(sessionKey, type, false, null);
+      if (entry === undefined) entry = createSessionEntry(sessionKey, type, false, null, threaded);
       if (entry.engine !== type) {
         throw new Error(`CC2 F14 engine identity mismatch for ${type}`);
       }
@@ -208,7 +218,8 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
         throw new Error(`CC2 F14 engine identity mismatch for ${type}`);
       }
       const entry = sessions.get(sessionKey);
-      if (entry === undefined || entry.engine !== type || entry.inputCandidates || entry.selectionLimit !== null) {
+      if (entry === undefined || entry.engine !== type || entry.inputCandidates || entry.selectionLimit !== null
+        || entry.threaded !== profileWantsThreads(payload.profile)) {
         throw new Error("CC2 F14 speculation is unavailable");
       }
       if (entry.workerSession === null) await entry.initializing;
@@ -225,7 +236,7 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
       }
       const entry = sessions.get(sessionKey);
       if (entry === undefined) throw new Error("CC2 F14 rerank is unavailable: session not initialized");
-      if (entry.engine !== type || entry.inputCandidates || entry.selectionLimit !== null) {
+      if (entry.engine !== type || entry.inputCandidates || entry.selectionLimit !== null || entry.threaded !== profileWantsThreads(payload.profile)) {
         throw new Error(`CC2 F14 engine identity mismatch for ${type}`);
       }
       clearIdleClose(entry);
@@ -263,13 +274,14 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
     },
 
     /** Starts, before a round's first decision, the entries that decision would open: for each side
-     * `{ sessionKey, type, f14, selectionLimit, inputCandidates }` (the key decideF14 or propose then finds), plus the
-     * INPUT resolution worker. Failures are left to the first decision, which meets the same failed entry. */
+     * `{ sessionKey, type, f14, selectionLimit, inputCandidates, threaded }` (the key decideF14 or propose then finds;
+     * `threaded`: the F14 profile will ask for helper threads), plus the INPUT resolution worker. Failures are left to
+     * the first decision, which meets the same failed entry; a first decision of the other build replaces the entry. */
     async prepareSessions({ sessions: wanted = [] } = {}) {
       const started = [];
-      for (const { sessionKey, type, f14 = false, selectionLimit = null, inputCandidates = false } of wanted) {
+      for (const { sessionKey, type, f14 = false, selectionLimit = null, inputCandidates = false, threaded = false } of wanted) {
         if (typeof sessionKey !== "string" || sessionKey.length === 0 || sessions.has(sessionKey)) continue;
-        const entry = createSessionEntry(sessionKey, type, f14 ? false : inputCandidates, f14 ? null : selectionLimit);
+        const entry = createSessionEntry(sessionKey, type, f14 ? false : inputCandidates, f14 ? null : selectionLimit, f14 && threaded === true);
         entry.resolver ??= startResolver(entry);
         void entry.resolver.catch(() => {});
         // An entry the round never uses is closed like any idle one; the first use clears the timer.
@@ -303,11 +315,12 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
     entry.idleTimer = null;
   }
 
-  function createSessionEntry(sessionKey, engine, inputCandidates, selectionLimit) {
+  function createSessionEntry(sessionKey, engine, inputCandidates, selectionLimit, threaded = false) {
     const entry = {
       engine,
       inputCandidates,
       selectionLimit,
+      threaded,
       workerSession: null,
       resolver: null,
       idleTimer: null,
@@ -317,13 +330,13 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
     // Workers still starting are stopped by closeEntry at once instead of waiting for their init reply.
     entry.cancels = new Set();
     entry.track = (cancel) => { entry.cancels.add(cancel); return () => entry.cancels.delete(cancel); };
-    const kept = takeIdleWorker(workerKey(engine, selectionLimit, false));
+    const kept = takeIdleWorker(workerKey(engine, selectionLimit, false, threaded));
     if (kept !== null) {
       entry.workerSession = kept;
       entry.initializing = Promise.resolve(kept);
       return entry;
     }
-    entry.initializing = createWorkerSession({ WorkerType, engine, selectionLimit, threads, onStart: entry.track }).then(async workerSession => {
+    entry.initializing = createWorkerSession({ WorkerType, engine, selectionLimit, threads, threaded, onStart: entry.track }).then(async workerSession => {
       initialized.workerSession = workerSession;
       if (sessions.get(sessionKey) !== initialized) {
         await workerSession.close();
@@ -344,7 +357,7 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
     for (const cancel of [...(entry.cancels ?? [])]) cancel();
     // Keeping does not wait for the reset (it follows any search still running in the worker).
     const end = (workerSession, key) => (keep ? void keepWorker(key, workerSession) : workerSession.close());
-    if (entry.workerSession) await end(entry.workerSession, workerKey(entry.engine, entry.selectionLimit, false));
+    if (entry.workerSession) await end(entry.workerSession, workerKey(entry.engine, entry.selectionLimit, false, entry.threaded));
     const resolver = await entry.resolver?.catch(() => null);
     if (resolver) await end(resolver, workerKey(entry.engine, null, true));
   }
@@ -380,7 +393,7 @@ function compiledWasmModuleIfReady(wasm, { threaded = false } = {}) {
   return entry?.module ? entry : null;
 }
 
-async function createWorkerSession({ WorkerType, engine, selectionLimit, resolverOnly = false, threads = "auto", onStart = null }) {
+async function createWorkerSession({ WorkerType, engine, selectionLimit, resolverOnly = false, threads = "auto", threaded = false, onStart = null }) {
   const wasm = engine === "cc2-raw" ? "./cold_clear_2_upstream.wasm" : engine === "cc2-chouhy" ? "./cold_clear_2_chouhy.wasm" : "./cold_clear_2_s2.wasm";
   const workerUrl = new URL("./cc2-worker.bundle.js", import.meta.url);
   workerUrl.searchParams.set("v", globalThis.__CC2_WORKER_VERSION__ ?? "dev");
@@ -429,14 +442,15 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
     try { worker.postMessage({ id, type, payload }); }
     catch (error) { pending.delete(id); owner?.delete(id); reject(error); }
   });
-  const configUrl = ["cc2-s2-champion", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-previous", "cc2-s2-champion-profile-b", "cc2-s2-champion-legacy"].includes(engine)
+  const configUrl = ["cc2-s2-champion", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion-previous", "cc2-s2-champion-profile-b", "cc2-s2-champion-legacy"].includes(engine)
     ? "./cc2-s2-spawn-integrity-substrate-v2.json"
     : !engine.startsWith("cc2-s2")
       ? null
       : "./cc2-s2-spin-value-aligned.json";
-  // The threaded build is offered only to the F14-core bots (the substrate-v2 config) and only used by the worker
-  // when the page is cross-origin isolated; otherwise the worker keeps the import-free build.
-  const threadedWasm = threads === "auto" && configUrl === "./cc2-s2-spawn-integrity-substrate-v2.json"
+  // The threaded build is offered only to an F14-core bot (the substrate-v2 config) whose profile asks for helper
+  // threads, and only on a cross-origin isolated page; every other session keeps the import-free build.
+  const threadedWasm = threads === "auto" && threaded === true && !resolverOnly
+    && configUrl === "./cc2-s2-spawn-integrity-substrate-v2.json"
     && globalThis.crossOriginIsolated === true ? "./cold_clear_2_s2_threads.wasm" : undefined;
   let initialized;
   try {
@@ -460,6 +474,9 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
   }
   started = true;
   untrack();
+  // The worker fell back to the single-thread build: the search still runs, batched on one thread.
+  const threadedFallback = threadedWasm !== undefined && initialized?.threaded !== true;
+  if (threadedFallback) notifyMultithreadUnavailable();
   async function close() {
     if (closed) return;
     const canNotifyWorker = workerFailure === null;
@@ -480,6 +497,7 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
     const call = (type, payload) => (open ? request(type, payload, owned) : Promise.reject(new Error("CC2 worker session is closed")));
     return Object.freeze({
       threaded: initialized?.threaded === true,
+      threadedFallback,
       suggest: ({ state, thinkMs }) => call("suggest", { state, thinkMs }),
       resolve: (payload) => call("resolve", payload),
       decideF14: (payload) => call("decideF14", payload),
@@ -507,6 +525,11 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
     });
   };
   return facade();
+}
+
+function notifyMultithreadUnavailable() {
+  if (typeof globalThis.dispatchEvent !== "function" || typeof CustomEvent !== "function") return;
+  globalThis.dispatchEvent(new CustomEvent(MULTITHREAD_UNAVAILABLE_EVENT));
 }
 
 /** RG (EXPERIMENTAL) on the page: each call starts a pool of three spike Web Workers (spike-worker.bundle.js) over the

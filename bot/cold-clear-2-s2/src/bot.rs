@@ -595,6 +595,20 @@ impl Bot {
         self.options.config.search_selection_limit
     }
 
+    /// The per-move limit of the opt-in budget-gap rule (`budget_gap_t4`/`_t1`),
+    /// which can change at its checkpoint; `None` without the keys.
+    pub(crate) fn budget_gap_selection_limit(&self) -> Option<u64> {
+        self.root_session
+            .as_ref()
+            .filter(|session| session.budget_gap_enabled())
+            .map(|session| session.selection_limit())
+    }
+
+    /// The selection limit the work loops stop at.
+    pub fn effective_selection_limit(&self) -> u64 {
+        self.budget_gap_selection_limit().unwrap_or_else(|| self.search_selection_limit())
+    }
+
     pub fn amount_only_extra_json(&self, omitted: u64, no_move: bool) -> Option<String> {
         if !self.options.config.enable_s2_amount_only_incoming {
             return None;

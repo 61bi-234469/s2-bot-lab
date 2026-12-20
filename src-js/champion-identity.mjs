@@ -153,11 +153,25 @@ export const SPSA_V11_CHAMPION_PROFILE_ARGS = Object.freeze({
   }),
 });
 
-// The current champion (Sold Slear 1.5, 2026-12-16): the SPSA v11 champion's
-// profile, unchanged. Only TTRM INPUT differs (src-js/gui-input-match.mjs): the
-// next search also starts early when garbage is due at this lock and the chosen
-// placement clears lines.
-export const CHAMPION_PROFILE_ARGS = SPSA_V11_CHAMPION_PROFILE_ARGS;
+/** The opt-in per-move budget keys (PER-MOVE BUDGET in the GUI). */
+export const BUDGET_GAP_CHAMPION_KEYS = Object.freeze({
+  budget_gap_t4: "2.2204132080078125",
+  budget_gap_t1: "3.2486114501953125",
+});
+
+// Sold Slear 1.5 (GUI / INPUT champion 2026-12-16..12-19): the SPSA v11
+// champion's profile, unchanged. Only TTRM INPUT differs
+// (src-js/gui-input-match.mjs): the next search also starts early when garbage is
+// due at this lock and the chosen placement clears lines. The former-champion GUI
+// bot cc2-s2-champion-clear-speculation since 2026-12-19.
+export const CLEAR_SPECULATION_CHAMPION_PROFILE_ARGS = SPSA_V11_CHAMPION_PROFILE_ARGS;
+
+// The current champion (Sold Slear 1.6, 2026-12-19): Sold Slear 1.5 with PPS BAND
+// AUTO on by default. In TTRM INPUT a paced side inside the band plays the form its
+// PPS LIMIT picks (src-js/gui-input-match.mjs `ppsBandAutoParameters`); outside the
+// band, with PPS OFF, in a turn match and under FAIR COMPARISON it plays as Sold
+// Slear 1.5. The base profile is still the SPSA v11 champion's.
+export const CHAMPION_PROFILE_ARGS = CLEAR_SPECULATION_CHAMPION_PROFILE_ARGS;
 
 /** The champion's gated profile at its default budget (the SPSA v11 champion's profile: 2,048 selections, tree reuse). */
 export function createChampionBaseProfile() {
