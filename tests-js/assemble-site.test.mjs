@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { ISOLATION_HEADERS, assembleSite, siteHeaders } from "../scripts/assemble-site.mjs";
+import { ISOLATION_HEADERS, SITE_ROOT_FILES, assembleSite, siteHeaders } from "../scripts/assemble-site.mjs";
 
 function pageBuild(root, name, files = {}) {
   const dir = join(root, name);
@@ -87,4 +87,33 @@ test("wrangler.jsonc serves the assembled site as plain static assets", () => {
   assert.equal(config.main, undefined, "assets only: no Worker script");
   assert.deepEqual(config.assets, { directory: "./site", html_handling: "auto-trailing-slash", not_found_handling: "none" });
   assert.deepEqual(Object.keys(ISOLATION_HEADERS), ["Cross-Origin-Opener-Policy", "Cross-Origin-Embedder-Policy", "Cross-Origin-Resource-Policy"]);
+});
+
+test("the root files are served as they are at the site root, and never replace a file of the site", async () => {
+  const root = mkdtempSync(join(tmpdir(), "assemble-site-"));
+  try {
+    const stable = pageBuild(root, "stable", { "app.bundle.js": "stable" });
+    const preview = pageBuild(root, "preview");
+    // The repository's own root files, by default: the Search Console verification file, byte for byte.
+    const out = await assembleSite({ stable, preview, out: join(root, "site"), isolateStable: true });
+    const verification = "google47229da306c3f676.html";
+    assert.deepEqual(readFileSync(join(out, verification)), readFileSync(join(SITE_ROOT_FILES, verification)));
+    assert.equal(readFileSync(join(out, verification), "utf8"), `google-site-verification: ${verification}`);
+    assert.equal(existsSync(join(out, "preview", verification)), false);
+    // A root file with the name of a stable file, the headers, or /preview/ is refused.
+    for (const name of ["app.bundle.js", "index.html", "_headers", "preview"]) {
+      const files = join(root, `root-${name}`);
+      mkdirSync(files);
+      writeFileSync(join(files, name), "x");
+      await assert.rejects(assembleSite({ stable, preview, out, rootFiles: files }), /would replace a file of the site/);
+    }
+    // A refused assembly leaves the earlier one in place.
+    assert.equal(existsSync(join(out, verification)), true);
+    const nested = join(root, "root-nested");
+    mkdirSync(join(nested, "dir"), { recursive: true });
+    await assert.rejects(assembleSite({ stable, out, rootFiles: nested }), /is not a file/);
+    // No root files.
+    await assembleSite({ stable, out, rootFiles: null });
+    assert.equal(existsSync(join(out, verification)), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
