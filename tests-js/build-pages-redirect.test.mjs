@@ -2,7 +2,7 @@
 // Cloudflare site after removing this app's coi-sw.js service worker, and its other files stay.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
@@ -30,6 +30,8 @@ test("only this app's coi-sw.js at the root or /preview/ scope is removed", () =
   assert.equal(isAppIsolationWorker(reg("/s2-bot-lab/", "/s2-bot-lab/other-sw.js")), false);
   assert.equal(isAppIsolationWorker(reg("/s2-bot-lab/sub/", "/s2-bot-lab/sub/coi-sw.js")), false);
   assert.equal(isAppIsolationWorker({ scope: "https://61bi-234469.github.io/s2-bot-lab/" }), false);
+  assert.equal(isAppIsolationWorker(reg("/s2-bot-lab/?x=1", "/s2-bot-lab/coi-sw.js")), false, "a scope with a query is not this app's");
+  assert.equal(isAppIsolationWorker(reg("/s2-bot-lab/", "/s2-bot-lab/coi-sw.js?v=2")), false);
 });
 
 test("the redirect page's script unregisters this app's workers before it replaces the location", async () => {
@@ -54,9 +56,17 @@ test("the redirect page's script unregisters this app's workers before it replac
     "unregister https://61bi-234469.github.io/s2-bot-lab/preview/",
     `replace ${CLOUDFLARE_ORIGIN}/preview/?a=1`,
   ]);
-  // Without service workers the page still goes on.
-  const moved = new Promise((resolve) => vm.runInNewContext(script, { location: { pathname: "/s2-bot-lab/", search: "", hash: "", replace: resolve }, navigator: {}, setTimeout, URL, Promise }));
-  assert.equal(await moved, `${CLOUDFLARE_ORIGIN}/`);
+  // The page goes on without service workers, when listing them fails, and when one unregister fails or another
+  // never answers (after at most 3 s; the timer here runs at once).
+  const run = (serviceWorker, timer = setTimeout) => new Promise((resolve) => vm.runInNewContext(script, {
+    location: { pathname: "/s2-bot-lab/", search: "", hash: "", replace: resolve }, navigator: { serviceWorker }, setTimeout: timer, URL, Promise,
+  }));
+  assert.equal(await run(undefined), `${CLOUDFLARE_ORIGIN}/`);
+  assert.equal(await run({ getRegistrations: async () => { throw new Error("blocked"); } }), `${CLOUDFLARE_ORIGIN}/`);
+  const stuck = { ...registrations[0], unregister: () => new Promise(() => {}) };
+  const failing = { ...registrations[1], unregister: async () => { throw new Error("failed"); } };
+  assert.equal(await run({ getRegistrations: async () => [stuck, failing] }, (callback) => setTimeout(callback, 0)), `${CLOUDFLARE_ORIGIN}/`);
+  assert.equal(await run({ getRegistrations: () => new Promise(() => {}) }, (callback) => setTimeout(callback, 0)), `${CLOUDFLARE_ORIGIN}/`);
 });
 
 test("the redirect build replaces the pages, keeps the other files, and never deletes what it did not write", async () => {
@@ -86,5 +96,43 @@ test("the redirect build replaces the pages, keeps the other files, and never de
     await assert.rejects(buildRedirectSite({ site, out: other }), /not an earlier redirect build/);
     await assert.rejects(buildRedirectSite({ site, out: join(site, "pages") }), /may not contain one another/);
     assert.equal(readFileSync(join(other, "keep.txt"), "utf8"), "keep");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a directory that is a link in the site is copied as a directory, so its page is never written through", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pages-redirect-"));
+  try {
+    const site = join(root, "site"), elsewhere = join(root, "elsewhere");
+    mkdirSync(site);
+    mkdirSync(elsewhere);
+    writeFileSync(join(site, "index.html"), "<html><head></head>app</html>");
+    writeFileSync(join(elsewhere, "index.html"), "<html><head></head>preview</html>");
+    symlinkSync(elsewhere, join(site, "preview"), "junction");
+    const out = await buildRedirectSite({ site, out: join(root, "pages-site") });
+    assert.equal(readFileSync(join(elsewhere, "index.html"), "utf8"), "<html><head></head>preview</html>");
+    assert.match(readFileSync(join(out, "preview", "index.html"), "utf8"), /rel="canonical" href="https:\/\/s2-bot-lab\.61bi\.workers\.dev\/preview\/"/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// File links need a privilege on Windows; the test runs where the system allows them (Linux CI).
+const fileLinks = (() => {
+  const dir = mkdtempSync(join(tmpdir(), "file-link-"));
+  try { writeFileSync(join(dir, "a"), ""); symlinkSync(join(dir, "a"), join(dir, "b"), "file"); return true; }
+  catch { return false; }
+  finally { rmSync(dir, { recursive: true, force: true }); }
+})();
+
+test("a page that is a link in the site is replaced in the copy, never written through", { skip: !fileLinks && "file links are not allowed here" }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "pages-redirect-"));
+  try {
+    const site = join(root, "site");
+    mkdirSync(join(site, "preview"), { recursive: true });
+    writeFileSync(join(site, "index.html"), "<html><head></head>app</html>");
+    const real = join(root, "real-index.html");
+    writeFileSync(real, "<html><head></head>real</html>");
+    symlinkSync(real, join(site, "preview", "index.html"), "file");
+    const out = await buildRedirectSite({ site, out: join(root, "pages-site") });
+    assert.equal(readFileSync(real, "utf8"), "<html><head></head>real</html>");
+    assert.match(readFileSync(join(out, "preview", "index.html"), "utf8"), /rel="canonical"/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

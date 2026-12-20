@@ -31,9 +31,9 @@ export function redirectTarget({ pathname, search = "", hash = "" }, base = PAGE
 export function isAppIsolationWorker(registration, base = PAGES_BASE) {
   const worker = registration.active ?? registration.waiting ?? registration.installing;
   if (!worker) return false;
-  const scope = new URL(registration.scope).pathname;
-  const script = new URL(worker.scriptURL).pathname;
-  return (scope === base || scope === `${base}preview/`) && script === `${scope}coi-sw.js`;
+  const scope = new URL(registration.scope), script = new URL(worker.scriptURL);
+  if (scope.search !== "" || scope.hash !== "" || script.origin !== scope.origin || script.search !== "") return false;
+  return (scope.pathname === base || scope.pathname === `${base}preview/`) && script.pathname === `${scope.pathname}coi-sw.js`;
 }
 
 /** The page: unregister this app's coi-sw.js (at most 3 s), then location.replace() to the Cloudflare URL. */
@@ -55,7 +55,7 @@ ${GENERATED}
   const go = () => location.replace(redirectTarget(location, ${JSON.stringify(PAGES_BASE)}, ${JSON.stringify(CLOUDFLARE_ORIGIN)}));
   const unregister = (async () => {
     const registrations = await navigator.serviceWorker?.getRegistrations?.() ?? [];
-    await Promise.all(registrations.filter((registration) => isAppIsolationWorker(registration, ${JSON.stringify(PAGES_BASE)}))
+    await Promise.allSettled(registrations.filter((registration) => isAppIsolationWorker(registration, ${JSON.stringify(PAGES_BASE)}))
       .map((registration) => registration.unregister()));
   })().catch(() => {});
   Promise.race([unregister, new Promise((resolve) => setTimeout(resolve, 3000))]).then(go, go);
@@ -84,10 +84,15 @@ export async function buildRedirectSite({ site, out }) {
     if (!earlier && (await readdir(outDir)).length > 0) throw new Error(`${out} is not empty and is not an earlier redirect build`);
     await rm(outDir, { recursive: true, force: true });
   }
-  await cp(siteDir, outDir, { recursive: true, filter: (source) => !source.endsWith("_headers") });
+  // Links in the site are copied as the files they point to, and each page is removed before it is written, so a
+  // redirect page never writes through a link.
+  await cp(siteDir, outDir, { recursive: true, dereference: true, filter: (source) => !source.endsWith("_headers") });
   const pages = [["index.html", `${CLOUDFLARE_ORIGIN}/`], ["404.html", `${CLOUDFLARE_ORIGIN}/`]];
   if (existsSync(join(siteDir, "preview", "index.html"))) pages.push([join("preview", "index.html"), `${CLOUDFLARE_ORIGIN}/preview/`]);
-  for (const [path, canonical] of pages) await writeFile(join(outDir, path), redirectPage({ canonical }));
+  for (const [path, canonical] of pages) {
+    await rm(join(outDir, path), { force: true });
+    await writeFile(join(outDir, path), redirectPage({ canonical }));
+  }
   return outDir;
 }
 

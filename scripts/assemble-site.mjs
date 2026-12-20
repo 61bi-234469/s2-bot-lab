@@ -96,10 +96,11 @@ export async function assembleSite({ stable, preview = null, out, isolateStable 
   }
   await mkdir(outDir, { recursive: true });
   const notHeaders = (source) => !source.endsWith("_headers");
-  await cp(resolve(stable), outDir, { recursive: true, filter: notHeaders });
+  // Links in a build are copied as the files they point to, so rewriting a copied page never writes through a link.
+  await cp(resolve(stable), outDir, { recursive: true, dereference: true, filter: notHeaders });
   if (preview !== null) {
     const previewDir = join(outDir, "preview");
-    await cp(resolve(preview), previewDir, { recursive: true, filter: notHeaders });
+    await cp(resolve(preview), previewDir, { recursive: true, dereference: true, filter: notHeaders });
     for (const path of await htmlFiles(previewDir)) await writeFile(path, withNoindexMeta(await readFile(path, "utf8")));
   }
   await writeFile(join(outDir, "_headers"), siteHeaders({ preview: preview !== null, isolateStable }));
