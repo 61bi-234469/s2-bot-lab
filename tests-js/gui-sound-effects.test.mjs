@@ -18,12 +18,12 @@ const markup = readFileSync(new URL('../cc2-gui/index.html', import.meta.url), '
 const cueKeys = SOUND_CUES.map(([key]) => key);
 
 test('the GUI presets are development candidates and every cue of every set is a finite, deterministic sound at its peak', () => {
-  assert.deepEqual(GUI_SOUND_PRESETS.map(({ id }) => id), ['pulse']);
+  assert.deepEqual(GUI_SOUND_PRESETS.map(({ id }) => id), ['pulse', 'tap']);
   for (const { id, label } of GUI_SOUND_PRESETS) {
     assert.ok(SOUND_SETS.some(([setId]) => setId === id), id);
     assert.match(label, /開発候補/);
   }
-  assert.deepEqual(SOUND_SETS.map(([id]) => id), ['felt', 'pulse', 'prism']);
+  assert.deepEqual(SOUND_SETS.map(([id]) => id), ['felt', 'pulse', 'prism', 'tap']);
   assert.equal(new Set(cueKeys).size, cueKeys.length);
   for (const [setId] of SOUND_SETS) {
     for (const [key, , peak] of SOUND_CUES) {
@@ -37,6 +37,24 @@ test('the GUI presets are development candidates and every cue of every set is a
   assert.deepEqual(synthesizeCue('pulse', 'quad'), synthesizeCue('pulse', 'quad'));
   assert.throws(() => synthesizeCue('pulse', 'nope'), /unknown sound cue/);
   assert.throws(() => synthesizeCue('nope', 'quad'), /unknown sound set/);
+});
+
+test('Tap retains the short frame-based cues from the minimal preview', () => {
+  const frameCounts = {
+    select: 4, confirm: 8, back: 7, pause: 9, count: 9, go: 11,
+    move: 4, rotate: 5, hold: 9, soft: 2, drop: 11, lock: 8,
+    single: 14, double: 20, triple: 26, quad: 42, spin: 19, perfect: 39,
+    combo: 7, b2b: 13, attack: 12, garbage: 14, win: 34, lose: 54, draw: 22,
+  };
+  for (const [key] of SOUND_CUES) {
+    const samples = synthesizeCue('tap', key);
+    assert.equal(samples.length, frameCounts[key] * 800, key);
+    assert.notEqual(samples[0], 0, `${key} starts immediately`);
+  }
+  assert.deepEqual(synthesizeCue('tap', 'quad'), synthesizeCue('tap', 'quad'));
+  assert.equal(synthesizeCue('tap', 'quad', 44100).length, 42 * 735);
+  const rms = (samples) => Math.sqrt(samples.reduce((sum, x) => sum + x*x, 0) / samples.length);
+  assert.ok(rms(synthesizeCue('tap', 'soft')) < rms(synthesizeCue('tap', 'move')));
 });
 
 test('every 1P action key sends a known cue', () => {
@@ -142,6 +160,11 @@ test('the player is silent until a preset is chosen and a gesture has made its c
   log.context.currentTime = 1;
   assert.equal(player.play('lock', { side: 'right' }), true);
   assert.equal(log.pans.at(-1).value, 0.35);
+  player.setPreset('tap');
+  assert.equal(player.preset, 'tap');
+  log.context.currentTime = 1.1;
+  assert.equal(player.play('lock', { side: 'right' }), true);
+  assert.equal(log.started.at(-1).buffer.length, 8 * 800, 'switching presets replaces cached audio');
   player.setVolume(0);
   log.context.currentTime = 2;
   assert.equal(player.play('lock', { side: 'right' }), false);
@@ -175,6 +198,7 @@ test('SOUND is a masthead preset list, blank first and selected, saved with the 
   const stored = sanitizePreferences({ controls: { 'sound-preset': 'pulse', 'sound-volume': '35' } }, normalizeBotParameters);
   assert.equal(stored.controls['sound-preset'], 'pulse');
   assert.equal(stored.controls['sound-volume'], '35');
+  assert.equal(sanitizePreferences({ controls: { 'sound-preset': 'tap' } }, normalizeBotParameters).controls['sound-preset'], 'tap');
   const blank = sanitizePreferences({ controls: { 'sound-preset': '' } }, normalizeBotParameters);
   assert.equal('sound-preset' in blank.controls, false, 'blank is the markup default, not a stored value');
 });

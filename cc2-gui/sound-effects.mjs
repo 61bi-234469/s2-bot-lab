@@ -4,18 +4,21 @@
    Every cue is synthesized from the numbers below, so the page ships no audio
    files and needs no media source in its Content-Security-Policy. The presets
    are development candidates, not a settled sound design: the list offers blank
-   and Pulse. scripts/gui-sound-sketches.mjs renders all three sets from the same
+   and the Pulse and Tap candidates. scripts/gui-sound-sketches.mjs renders the sets from the same
    function into WAV files for the offline comparison page, so what is heard
    there is what the GUI plays.
 
    The module has no browser dependency until a player is created: the cue
    synthesis and the match-view comparison run in Node tests as they are. */
 
+import { synthesizeTapCue } from "./tap-sound.mjs";
+
 export const SOUND_SAMPLE_RATE = 48000;
 /* The presets the SOUND list offers after its blank entry, in list order. Each id
    is a set of SOUND_SETS; the label is the option text. */
 export const GUI_SOUND_PRESETS = Object.freeze([
   Object.freeze({ id: "pulse", label: "Pulse（開発候補）" }),
+  Object.freeze({ id: "tap", label: "Tap（開発候補）" }),
 ]);
 
 // Id, name, description, accent colour of the comparison page. The order is
@@ -24,6 +27,7 @@ export const SOUND_SETS = Object.freeze([
   Object.freeze(["felt", "Felt", "木の打音と丸い低音。連続操作を控えめに。", "#ffbe83"]),
   Object.freeze(["pulse", "Pulse", "短い矩形波と素早い音程変化。入力の輪郭を強調。", "#72edcc"]),
   Object.freeze(["prism", "Prism", "ガラスの響きと広がる和音。消去の余韻を長めに。", "#beaaff"]),
+  Object.freeze(["tap", "Tap", "軽い電子クリック。短い2A03の効果音。", "#a5dcff"]),
 ]);
 
 // Key, UI label, relative peak, note length and spacing (ms), MIDI notes.
@@ -79,6 +83,7 @@ export function synthesizeCue(setId, cueKey, rate = SOUND_SAMPLE_RATE) {
   const cue = CUES_BY_KEY.get(cueKey);
   if (cue === undefined) throw new Error(`unknown sound cue ${cueKey}`);
   const [, , peak, length, gap, ...notes] = cue;
+  if (setId === "tap") return synthesizeTapCue(cueKey, rate, peak);
   const samples = (ms) => Math.round(rate * ms / 1000);
   const duration = length * [1, .82, 1.55][style];
   const n = samples(duration);
