@@ -26,6 +26,15 @@
         <p class="subtitle">TETR.IO Season 2 再現ルールでBot vs Bot / 1P vs Bot</p>
       </div>
       <div class="header-actions">
+        <div class="sound-controls" role="group" aria-label="効果音">
+          <label class="sound-preset" title="対戦の効果音プリセット（開発候補）。初期設定は空白（効果音なし）">SOUND
+            <select id="sound-preset" aria-label="効果音プリセット">
+              <option value="" selected></option>
+              <option value="pulse">Pulse（開発候補）</option>
+            </select>
+          </label>
+          <input id="sound-volume" type="range" min="0" max="100" step="5" value="60" aria-label="効果音の音量" title="効果音の音量">
+        </div>
         <button class="help-button" id="help-button" type="button" aria-haspopup="dialog" aria-controls="help-dialog">? HELP</button>
         <div class="engine-status" id="engine-status" data-state="idle" hidden>
           <span class="status-light"></span>

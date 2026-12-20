@@ -80,7 +80,7 @@ test('TTRM INPUT greys the bot names it cannot run without hiding an unavailable
 test('FT3 automatically schedules game two after saving an Engine-completed input round', async () => {
   let scheduled;
   let starts = 0;
-  const app = vm.createContext({ matchRunning: true, matchRoundFinalization: null,
+  const app = vm.createContext({ matchRunning: true, matchRoundFinalization: null, playRoundResultSound() {},
     matchGeneration: 1, matchClock: {}, performance: { now: () => 0 }, matchAutoplay: true,
     matchSeries: { rounds: [], completed: 0, totalTurns: 0, leftWins: 0, rightWins: 0, draws: 0 },
     setMatchClockRunning: () => ({}), cancelHumanMatchBotStep() {}, inputModeActive: () => true,
@@ -493,6 +493,7 @@ function paintHarness() {
   const painted = [];
   const raf = [];
   const context = vm.createContext({
+    sound: { play() { return false; } }, matchSoundCues: () => [],
     lastMatchView: null, matchPaintView: null, matchPaintRequested: false,
     matchGeneration: 1, matchComputeLimited: false, matchRoundStatus: "",
     human: null, matchClock: {},

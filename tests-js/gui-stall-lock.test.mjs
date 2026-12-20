@@ -28,6 +28,7 @@ function extract(context, ...names) {
    policy. */
 function harness({ pps = 2, enabled = true, penalty = 'penalty-line', inputMode = false } = {}) {
   const context = vm.createContext({
+    playHumanSound() {},
     FRAME_DURATION_MS,
     STALL_LOCK_POLL_MS: POLL_MS,
     stallLockTimer: null,

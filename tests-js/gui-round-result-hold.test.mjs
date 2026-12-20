@@ -21,6 +21,7 @@ function extract(context, ...names) {
 
 function harness({ seriesOver = false } = {}) {
   const context = vm.createContext({
+    playRoundResultSound() {},
     matchRunning: true,
     matchRoundFinalization: null,
     matchGeneration: 1,

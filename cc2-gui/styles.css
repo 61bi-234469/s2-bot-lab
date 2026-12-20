@@ -38,6 +38,15 @@ h1::before { content: "> "; color: var(--green); }
 .subtitle { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
 .header-actions { display: flex; align-items: center; gap: 8px; }
 .help-button { padding: 4px 10px; font-size: 11px; }
+.sound-controls { display: flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--line); font-size: 11px; letter-spacing: .1em; }
+.sound-preset { display: flex; align-items: center; gap: 5px; color: var(--muted); }
+.sound-preset:has(option:checked:not([value=""])) { color: var(--text); }
+.sound-preset select { padding: 1px 4px; font-size: 11px; }
+/* The masthead keeps the list, the slider and HELP on one line each; on a narrow
+   page the actions wrap as whole items instead of breaking HELP in two. */
+.header-actions { flex-wrap: wrap; justify-content: flex-end; }
+.sound-controls, .help-button { white-space: nowrap; }
+.sound-controls input[type="range"] { width: 64px; }
 .engine-status { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border: 1px solid var(--line); color: var(--muted); font-size: 11px; letter-spacing: .1em; }
 .engine-status[hidden] { display: none; }
 .status-light { width: 7px; height: 7px; background: #4a504a; }

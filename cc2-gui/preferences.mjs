@@ -35,6 +35,8 @@ export const CONTROL_PREFERENCE_IDS = Object.freeze([
   "match-stall-lock-penalty",
   "match-turn-order",
   "replay-speed",
+  "sound-preset",
+  "sound-volume",
 ]);
 export const TOGGLE_PREFERENCE_IDS = Object.freeze([
   "match-fair-comparison",

@@ -15,6 +15,7 @@ import {
   synchronizeMatchClock,
 } from "./match-clock.mjs";
 import { calculatePlayerMetrics, formatGameClock } from "./player-metrics.mjs";
+import { INPUT_ACTION_SOUND_CUES, createSoundPlayer, matchSoundCues } from "./sound-effects.mjs";
 import {
   BOT_DEFAULTS_REVISION,
   CONTROL_PREFERENCE_IDS,
@@ -267,8 +268,12 @@ let matchPaintRequested = false;
    their original intended frame until the server accepts them. */
 let inputMatchState = null;
 let inputEventSequence = 0;
+/* SOUND (masthead preset list, blank by default): the development-candidate
+   presets of cc2-gui/sound-effects.mjs. */
+const sound = createSoundPlayer();
 
 applyStoredPreferences();
+syncSoundControls();
 render();
 initReplayView();
 for (const name of GUI_MODES) {
@@ -303,6 +308,7 @@ elements["reset-button"].addEventListener("click", reset);
 elements["match-run"].addEventListener("click", toggleMatchRun);
 elements["match-step"].addEventListener("click", stepMatch);
 elements["match-reset"].addEventListener("click", resetMatch);
+elements["match-reset"].addEventListener("click", () => sound.play("back"));
 elements["match-save-replay"].addEventListener("click", () => {
   if (elements["match-save-replay"].getAttribute("aria-disabled") === "true") return;
   saveMatchExport();
@@ -362,6 +368,30 @@ for (const side of BOT_SIDES) {
   elements[`${side}-bot-settings`].addEventListener("click", () => openBotSettings(side));
 }
 elements["bot-settings-form"].addEventListener("submit", saveBotSettings);
+elements["sound-preset"].addEventListener("change", () => {
+  syncSoundControls();
+  sound.unlock();
+  sound.play("confirm");
+  // A focused list would keep the 1P keys out of the game (isKeyboardEditingTarget).
+  elements["sound-preset"].blur();
+});
+function syncSoundControls() {
+  sound.setPreset(elements["sound-preset"].value);
+  sound.setVolume(Number(elements["sound-volume"].value) / 100);
+}
+
+function playHumanSound(key) {
+  sound.play(key, { side: selectedHumanSide() });
+}
+elements["sound-volume"].addEventListener("input", syncSoundControls);
+elements["sound-volume"].addEventListener("change", () => {
+  sound.play("select");
+  elements["sound-volume"].blur();
+});
+/* A browser starts audio only from a user gesture; a page reloaded with SOUND ON
+   resumes it on the first press. */
+window.addEventListener("pointerdown", () => sound.unlock(), { capture: true });
+window.addEventListener("keydown", () => sound.unlock(), { capture: true });
 window.addEventListener("keydown", handleHumanKeyDown);
 window.addEventListener("keyup", handleHumanKeyUp);
 /* A key released while the page is in the background never reports its keyup,
@@ -1270,6 +1300,7 @@ function selectMode(next) {
   if (mode === "analysis") stopAutoplay();
   else if (mode === "match") pauseMatchAutoplay();
   mode = next;
+  sound.play("select");
   renderMode();
   savePreferences();
 }
@@ -1758,6 +1789,7 @@ function humanMoveBy(dx) {
   const moved = shifted(placementGeometry, human.board, human.active, dx, 0);
   if (moved === null) return;
   human.active = moved;
+  playHumanSound("move");
   requestHumanRender();
 }
 
@@ -1766,6 +1798,7 @@ function humanMoveToEnd(dx) {
   const moved = shiftedToEnd(placementGeometry, human.board, human.active, dx);
   if (moved === human.active) return;
   human.active = moved;
+  playHumanSound("move");
   requestHumanRender();
 }
 
@@ -1774,6 +1807,7 @@ function humanSoftDropStep() {
   const moved = shifted(placementGeometry, human.board, human.active, 0, -1);
   if (moved === null) return;
   human.active = moved;
+  playHumanSound("soft");
   requestHumanRender();
 }
 
@@ -1782,6 +1816,7 @@ function humanSoftDropToFloor() {
   const landed = dropped(placementGeometry, human.board, human.active);
   if (landed === human.active) return;
   human.active = landed;
+  playHumanSound("soft");
   requestHumanRender();
 }
 
@@ -1790,6 +1825,7 @@ function humanRotate(amount) {
   const turned = rotated(placementGeometry, human.board, human.active, amount);
   if (turned === null) return;
   human.active = turned;
+  playHumanSound("rotate");
   pieceRepeat.cutDas(humanHandling(humanControls).dcdFrames);
   requestHumanRender();
 }
@@ -1810,6 +1846,7 @@ function humanHold() {
   human.hold = current;
   human.active = placement;
   human.holdUsed = true;
+  playHumanSound("hold");
   pieceRepeat.cutDas(humanHandling(humanControls).dcdFrames);
   requestHumanRender();
 }
@@ -1907,6 +1944,7 @@ async function humanHardDrop() {
     return;
   }
   if (!humanCanAct()) return;
+  playHumanSound("drop");
   await submitHumanLock(dropped(placementGeometry, human.board, human.active));
 }
 
@@ -2056,6 +2094,7 @@ async function submitHumanPenaltyTopOut() {
 function startHumanAction(action) {
   const handling = humanHandling(humanControls);
   if (inputHumanActive()) {
+    if (Object.hasOwn(INPUT_ACTION_SOUND_CUES, action)) playHumanSound(INPUT_ACTION_SOUND_CUES[action]);
     handleInputAction(action);
     return;
   }
@@ -2347,6 +2386,7 @@ function advanceStartCountdown() {
   if (countdown === null) return;
   const label = START_COUNTDOWN_LABELS[countdown.index] ?? null;
   renderStartCountdown(label);
+  if (label !== null) sound.play(label === "GO" ? "go" : "count");
   if (label === null) {
     startCountdown = null;
     return;
@@ -2868,6 +2908,7 @@ async function finishSeriesGame(view) {
     renderMatchSaveButton();
     return;
   }
+  playRoundResultSound(view);
   if (matchSeries === null) return;
   const generation = matchGeneration;
   elements["match-status"].textContent = "SAVING ROUND";
@@ -2928,6 +2969,13 @@ async function finishSeriesGame(view) {
   });
   renderMatchRunButton();
   renderMatchSaveButton();
+}
+
+/* A 1P game sounds its own result; a bot-only game sounds a win for either side. */
+function playRoundResultSound(view) {
+  const label = roundResultLabel(view);
+  if (label !== null) sound.play(({ WIN: "win", LOSE: "lose", DRAW: "draw" })[label] ?? "draw");
+  else sound.play(view.outcome.winnerBotId === null ? "draw" : "win");
 }
 
 async function finalizeCurrentRound() {
@@ -3200,14 +3248,17 @@ function matchSeriesActive() {
 function toggleMatchRun() {
   if (matchStarting || matchRoundFinalization !== null || seriesGamePreparing()) return;
   if (!matchSeriesActive()) {
+    sound.play("confirm");
     startMatch();
     return;
   }
   if (matchAutoplay) {
+    sound.play("pause");
     pauseMatchAutoplay();
     renderMatchStatus();
     return;
   }
+  sound.play("confirm");
   matchAutoplay = true;
   matchPlaybackDeadlineMs = performance.now();
   matchClock = setMatchClockRunning(matchClock, true, performance.now());
@@ -3961,6 +4012,7 @@ function requestMatchPaint(view) {
 }
 
 function renderMatch(view) {
+  for (const cue of matchSoundCues(lastMatchView, view)) sound.play(cue.key, { side: cue.side });
   acceptMatchView(view);
   requestMatchPaint(view);
 }
