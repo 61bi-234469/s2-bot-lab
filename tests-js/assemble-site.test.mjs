@@ -1,5 +1,5 @@
 // The hosted site (scripts/assemble-site.mjs, wrangler.jsonc): stable build at the root, development build under
-// /preview/ with noindex, and one `_headers` that makes every page cross-origin isolated.
+// /preview/ with noindex, and one `_headers` that makes the pages cross-origin isolated (the stable ones only when asked).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -21,18 +21,21 @@ test("the assembled site puts stable at the root, development under /preview/ wi
   try {
     const stable = pageBuild(root, "stable", { "app.bundle.js": "stable", "cold_clear_2_s2.wasm": "w" });
     const preview = pageBuild(root, "preview", { "app.bundle.js": "preview", _headers: "/*\n  X-Stray: 1\n" });
-    const out = await assembleSite({ stable, preview, out: join(root, "site") });
+    const out = await assembleSite({ stable, preview, out: join(root, "site"), isolateStable: true });
     assert.equal(readFileSync(join(out, "app.bundle.js"), "utf8"), "stable");
     assert.equal(readFileSync(join(out, "preview/app.bundle.js"), "utf8"), "preview");
     assert.doesNotMatch(readFileSync(join(out, "index.html"), "utf8"), /noindex/);
     assert.match(readFileSync(join(out, "preview/index.html"), "utf8"), /<head>\n<meta name="robots" content="noindex, nofollow">/);
     assert.equal(existsSync(join(out, "preview/_headers")), false, "only the root _headers is served");
     const headers = readFileSync(join(out, "_headers"), "utf8");
-    assert.equal(headers, siteHeaders({ preview: true }));
+    assert.equal(headers, siteHeaders({ preview: true, isolateStable: true }));
     assert.match(headers, /^\/\*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n  Cross-Origin-Resource-Policy: same-origin\n\/preview\/\*\n  X-Robots-Tag: noindex, nofollow\n$/m);
+    // Without isolateStable only /preview/ is isolated.
+    await assembleSite({ stable, preview, out });
+    assert.match(readFileSync(join(out, "_headers"), "utf8"), /^# Generated[^\n]*\n\/preview\/\*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n  Cross-Origin-Resource-Policy: same-origin\n  X-Robots-Tag: noindex, nofollow\n$/);
     // A later assembly replaces the earlier one.
     writeFileSync(join(out, "stale.js"), "old");
-    await assembleSite({ stable, out });
+    await assembleSite({ stable, out, isolateStable: true });
     assert.equal(existsSync(join(out, "stale.js")), false);
     assert.equal(existsSync(join(out, "preview")), false);
     assert.doesNotMatch(readFileSync(join(out, "_headers"), "utf8"), /preview/);
@@ -48,8 +51,16 @@ test("the assembly never deletes a directory it did not write, nor writes inside
     writeFileSync(join(other, "keep.txt"), "keep");
     await assert.rejects(assembleSite({ stable, out: other }), /not empty and is not an earlier assembly/);
     assert.equal(readFileSync(join(other, "keep.txt"), "utf8"), "keep");
-    await assert.rejects(assembleSite({ stable, out: stable }), /outside the page builds/);
-    await assert.rejects(assembleSite({ stable, out: join(stable, "site") }), /outside the page builds/);
+    await assert.rejects(assembleSite({ stable, out: stable }), /may not contain one another/);
+    await assert.rejects(assembleSite({ stable, out: join(stable, "site") }), /may not contain one another/);
+    // A page build inside an earlier assembly: replacing that assembly would delete the build.
+    const earlier = await assembleSite({ stable, out: join(root, "site") });
+    const nested = pageBuild(earlier, "build");
+    await assert.rejects(assembleSite({ stable: nested, out: earlier }), /may not contain one another/);
+    await assert.rejects(assembleSite({ stable: nested, out: root }), /may not contain one another/);
+    assert.equal(existsSync(join(nested, "index.html")), true);
+    // A sibling whose name starts with ".." is outside, not a parent.
+    await assembleSite({ stable, out: join(root, "..site") });
     await assert.rejects(assembleSite({ stable: other, out: join(root, "site") }), /not a page build/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

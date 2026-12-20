@@ -100,7 +100,9 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
     return idle.session;
   }
   function keepWorker(key, workerSession) {
-    if (workerSession.threaded || typeof workerSession.recycle !== "function") return workerSession.close();
+    // A threaded worker is never kept, and neither is one that fell back to the single-thread build: a later threaded
+    // session must offer the threaded build again (and tell the page again if it still cannot start).
+    if (workerSession.threaded || workerSession.threadedFallback || typeof workerSession.recycle !== "function") return workerSession.close();
     const epoch = keptEpoch;
     resetting.add(workerSession);
     const slow = setTimeout(() => { void workerSession.close(); }, idleTimeoutMs);
@@ -472,8 +474,9 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
   }
   started = true;
   untrack();
-  // The worker fell back to the single-thread build: the search still runs, batched on one thread (slower than OFF).
-  if (threadedWasm && initialized?.threaded !== true) notifyMultithreadUnavailable();
+  // The worker fell back to the single-thread build: the search still runs, batched on one thread.
+  const threadedFallback = threadedWasm !== undefined && initialized?.threaded !== true;
+  if (threadedFallback) notifyMultithreadUnavailable();
   async function close() {
     if (closed) return;
     const canNotifyWorker = workerFailure === null;
@@ -494,6 +497,7 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
     const call = (type, payload) => (open ? request(type, payload, owned) : Promise.reject(new Error("CC2 worker session is closed")));
     return Object.freeze({
       threaded: initialized?.threaded === true,
+      threadedFallback,
       suggest: ({ state, thinkMs }) => call("suggest", { state, thinkMs }),
       resolve: (payload) => call("resolve", payload),
       decideF14: (payload) => call("decideF14", payload),

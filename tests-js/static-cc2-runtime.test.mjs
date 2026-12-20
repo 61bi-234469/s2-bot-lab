@@ -543,6 +543,15 @@ test("a threaded session that comes up on the single-thread build tells the page
         await runtime.decideF14(f14Payload("g/left", THREADED_PROFILE));
         assert.equal(engineInits().at(-1).threadedWasm, "./cold_clear_2_s2_threads.wasm");
         assert.equal(events.length, 2);
+        // A round's named close keeps workers for the next round, but not one that fell back: the next threaded round
+        // starts a new worker, offers the threaded build again, and tells the page again.
+        await runtime.closeSessions({ sessionKeys: ["g/left"] });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const before = engineInits().length;
+        await runtime.decideF14(f14Payload("h/left", THREADED_PROFILE));
+        assert.equal(engineInits().length, before + 1, "the fallen-back worker was not reused");
+        assert.equal(engineInits().at(-1).threadedWasm, "./cold_clear_2_s2_threads.wasm");
+        assert.equal(events.length, 3);
       } finally { await runtime.closeSessions(); }
     });
   } finally {

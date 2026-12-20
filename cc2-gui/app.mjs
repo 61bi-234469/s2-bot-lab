@@ -1062,14 +1062,20 @@ async function applyMultithreadIsolation(side) {
 }
 
 /* The threaded WASM failed to load or start on an isolated page (cc2-gui/static-host.mjs): the round keeps running,
-   batched on one thread (slower than OFF), so MULTITHREAD is turned OFF for the next rounds and the user is told. */
+   batched on one thread, so MULTITHREAD is turned OFF for the next rounds and the user is told. A running match series
+   plays its next games from its own copy of the settings, so that copy is turned OFF too. */
 function turnOffUnavailableMultithread() {
   const sides = BOT_SIDES.filter((side) => botParameters[side]?.[elements[`${side}-bot`].value]?.multithreadEnabled === true);
-  if (sides.length === 0) return;
+  const config = matchSeries?.config ?? null;
+  const seriesSides = config === null ? [] : BOT_SIDES.filter((side) => config[`${side}Parameters`]?.multithreadEnabled === true);
+  if (sides.length === 0 && seriesSides.length === 0) return;
   for (const side of sides) {
     const botType = elements[`${side}-bot`].value;
     botParameters[side][botType] = { ...normalizeBotParameters(botType, { ...botParameters[side][botType], multithreadEnabled: false }) };
     renderBotSettingsSummary(side);
+  }
+  for (const side of seriesSides) {
+    config[`${side}Parameters`] = { ...normalizeBotParameters(config[side], { ...config[`${side}Parameters`], multithreadEnabled: false }) };
   }
   savePreferences();
   window.alert("このブラウザではマルチスレッドの WASM を起動できなかったため、MULTITHREAD を OFF にしました。次の対局から OFF で動きます。");
