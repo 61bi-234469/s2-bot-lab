@@ -64,7 +64,7 @@ async function htmlFiles(dir) {
 
 /** Writes the assembled site to `out`. An existing `out` is replaced only when it is an earlier assembly (it has the
  * generated `_headers`) or empty, so a mistyped path never deletes other files; `out` and the page builds may not
- * contain one another. */
+ * contain one another, by their paths as given or by their real paths (a link). */
 export async function assembleSite({ stable, preview = null, out, isolateStable = false }) {
   const outDir = resolve(out);
   const realOut = realPath(outDir);
@@ -72,7 +72,9 @@ export async function assembleSite({ stable, preview = null, out, isolateStable 
     const inputDir = resolve(input);
     if (!existsSync(join(inputDir, "index.html"))) throw new Error(`${input} is not a page build (no index.html)`);
     const realInput = realpathSync(inputDir);
-    if (within(realInput, realOut) || within(realOut, realInput)) throw new Error("--out and the page builds may not contain one another");
+    if (within(inputDir, outDir) || within(outDir, inputDir) || within(realInput, realOut) || within(realOut, realInput)) {
+      throw new Error("--out and the page builds may not contain one another");
+    }
   }
   if (existsSync(outDir)) {
     if (!(await stat(outDir)).isDirectory()) throw new Error(`${out} is not a directory`);

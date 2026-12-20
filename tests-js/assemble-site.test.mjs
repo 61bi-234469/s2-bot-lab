@@ -2,7 +2,7 @@
 // /preview/ with noindex, and one `_headers` that makes the pages cross-origin isolated (the stable ones only when asked).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -59,8 +59,15 @@ test("the assembly never deletes a directory it did not write, nor writes inside
     await assert.rejects(assembleSite({ stable: nested, out: earlier }), /may not contain one another/);
     await assert.rejects(assembleSite({ stable: nested, out: root }), /may not contain one another/);
     assert.equal(existsSync(join(nested, "index.html")), true);
-    // A sibling whose name starts with ".." is outside, not a parent.
+    // A name that starts with ".." is a child, not a parent: inside the build it is refused, beside it it is outside.
+    await assert.rejects(assembleSite({ stable, out: join(stable, "..site") }), /may not contain one another/);
     await assembleSite({ stable, out: join(root, "..site") });
+    // A link inside a build to an empty directory elsewhere is still inside the build.
+    const elsewhere = join(root, "elsewhere");
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, join(stable, "linked"), "junction");
+    await assert.rejects(assembleSite({ stable, out: join(stable, "linked") }), /may not contain one another/);
+    assert.equal(existsSync(join(stable, "linked")), true);
     await assert.rejects(assembleSite({ stable: other, out: join(root, "site") }), /not a page build/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
