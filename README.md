@@ -11,7 +11,8 @@ Each deployment assembles both branches: the stable build occupies the site root
 development build is published under `preview/`. The development URL is marked `noindex, nofollow`.
 The site is served by a Cloudflare Worker whose response headers make the pages cross-origin
 isolated, so MULTITHREAD needs no reload. The former address
-<https://61bi-234469.github.io/s2-bot-lab/> still serves the same site for now. GUI settings are
+<https://61bi-234469.github.io/s2-bot-lab/> redirects there, after trying to remove the service worker
+it had registered for MULTITHREAD. GUI settings are
 saved per site (the stable and development URLs of one site share them), so set MULTITHREAD, the
 bots and the controls again on workers.dev.
 
@@ -114,11 +115,11 @@ required in the browser.
 
 Browser threads need a cross-origin isolated page. The Cloudflare site sends the isolation headers
 itself, so its pages are isolated from the first load: a side with MULTITHREAD on uses the threaded
-S2 engine with no reload, and a side with it off keeps the single-thread engine. GitHub Pages cannot
-provide these response headers; there, when MULTITHREAD is turned on, the page asks once to reload
+S2 engine with no reload, and a side with it off keeps the single-thread engine. On a static host that
+cannot send these response headers, when MULTITHREAD is turned on, the page asks once to reload
 and registers a small service worker (`coi-sw.js`) that adds the isolation headers to the site's own
 responses. If the reload is declined or isolation is not available, MULTITHREAD is turned back off,
-and so it is when the threaded engine fails to start. On GitHub Pages nothing is registered and
+and so it is when the threaded engine fails to start. On such a host nothing is registered and
 nothing reloads while MULTITHREAD stays off.
 
 The S2-labeled entries are development snapshots for inspection and comparison. Their presence in
@@ -137,11 +138,15 @@ Open <http://localhost:4173/>. The local Node server can also use native engines
 path is used as a fallback. RG (EXPERIMENTAL) reads the spike-stress WASM from its build output
 (below), or from `--spike-wasm=<path>` / `CC2_SPIKE_WASM`; without it the server refuses that setting.
 
-To build the Pages artifact locally:
+To build the page build (`_site/`) locally:
 
 ```powershell
 npm run build-pages
 ```
+
+The deploy workflow assembles the hosted site from the stable and development builds with
+`scripts/assemble-site.mjs`, and the GitHub Pages redirect copy from it with
+`scripts/build-pages-redirect.mjs`.
 
 The spike-stress WASM of RG (EXPERIMENTAL) is required by `build-pages`:
 
