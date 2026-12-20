@@ -200,6 +200,9 @@ button.quiet { border-color: var(--line-dim); background: transparent; color: va
 .analysis-transport #advance-button:hover:not(:disabled) small { color: #100b00; }
 .analysis-transport #advance-button:disabled small { color: #4a504a; }
 .analysis-transport button[aria-pressed="true"] small { color: var(--green); }
+/* The previous position's cards while the new one is searched: kept for their
+   height, dimmed and unclickable. */
+.candidate-list[data-stale="true"] { opacity: .35; pointer-events: none; }
 .candidate-hint { margin-top: 4px; color: #6d746d; font-size: 9px; line-height: 1.4; }
 @media (min-width: 1000px) {
   .analysis-layout { grid-template-columns: minmax(0, 1fr) minmax(330px, 390px); align-items: start; }
@@ -215,8 +218,10 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
    rows the main field draws, at thumbnail scale, so a candidate is read against
    the stack it was proposed for rather than as a bare coordinate. */
 .candidate-deck { padding: 13px 15px; border: 1px solid var(--line); background: var(--panel); }
-.candidate-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
-.candidate-heading > span { color: var(--muted); font-size: 10px; letter-spacing: .08em; }
+/* The status sits under the label in a fixed three-line box, so a short
+   SEARCHING and a long result line take the same height. */
+.candidate-heading { display: grid; gap: 4px; }
+.candidate-heading > span { display: -webkit-box; overflow: hidden; min-height: calc(3 * 1.4em); color: var(--muted); font-size: 10px; line-height: 1.4; letter-spacing: .08em; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
 .candidate-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 7px; margin-top: 10px; }
 .candidate-item { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 9px; align-items: start; padding: 7px 8px; text-align: left; font-weight: 400; }
 .candidate-item[aria-pressed="true"] { border-color: var(--accent); background: #1c1a12; color: var(--accent); }

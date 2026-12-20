@@ -1205,7 +1205,7 @@ function scheduleAnalysis() {
   }
   const generation = analysisGeneration;
   analyzing = true;
-  elements["candidate-status"].textContent = "SEARCHING";
+  setCandidateStatus("SEARCHING");
   renderAnalysisControls();
   analysisQueue = analysisQueue.then(() => (generation === analysisGeneration ? analyze(generation) : undefined));
 }
@@ -1238,7 +1238,8 @@ async function analyze(generation) {
       onSelect: selectCandidate,
       onCommit: commitCandidate,
     });
-    elements["candidate-status"].textContent = candidateStatus(rows, count, proposal);
+    delete elements["candidate-list"].dataset.stale;
+    setCandidateStatus(candidateStatus(rows, count, proposal));
     const search = proposal.search;
     elements["nodes-value"].textContent = Number.isFinite(search?.nodes) ? compact(search.nodes) : "—";
     elements["nps-value"].textContent = Number.isFinite(search?.nps) ? compact(Math.round(search.nps)) : "—";
@@ -1255,9 +1256,10 @@ async function analyze(generation) {
     if (generation !== analysisGeneration) return;
     stopAutoplay();
     analyzing = false;
+    emptyCandidateList();
     const message = error instanceof Error ? error.message : String(error);
     elements["suggestion-detail"].textContent = message;
-    elements["candidate-status"].textContent = message;
+    setCandidateStatus(message);
     setStatus("error", "ERROR");
   } finally {
     if (generation === analysisGeneration) renderAnalysisControls();
@@ -1457,7 +1459,7 @@ function positionChanged() {
   pendingMove = null;
   pendingVerification = null;
   pendingThinkElapsedMs = 0;
-  clearCandidates();
+  clearCandidates({ keepStale: !game.toppedOut });
   elements["suggestion-move"].textContent = "—";
   elements["suggestion-detail"].textContent = game.toppedOut ? "TOP OUT" : "候補を計算中";
   elements["suggestion-detail"].title = "";
@@ -1672,12 +1674,31 @@ function renderCandidateSelection() {
   markCandidateSelection(elements["candidate-list"], selectedCandidateIndex());
 }
 
-function clearCandidates() {
+/* The rows on screen stop meaning anything the moment the board moves, but
+   emptying the list made it collapse and grow back on every move (a double
+   click looked like the list closing and opening). The old cards stay, dimmed
+   and unclickable, until the new list replaces them; only a position that will
+   not be searched (TOP OUT) or a failed search empties it. */
+function clearCandidates({ keepStale = true } = {}) {
   candidateRows = [];
   candidateReference = null;
   candidateElapsedMs = 0;
+  const list = elements["candidate-list"];
+  if (keepStale && list.childElementCount > 0) list.dataset.stale = "true";
+  else emptyCandidateList();
+  setCandidateStatus("—");
+}
+
+/* The status line has a fixed three-line box (styles.css) so the list under it
+   never moves; the whole text stays available as a tooltip. */
+function setCandidateStatus(text) {
+  elements["candidate-status"].textContent = text;
+  elements["candidate-status"].title = text;
+}
+
+function emptyCandidateList() {
   elements["candidate-list"].replaceChildren();
-  elements["candidate-status"].textContent = "—";
+  delete elements["candidate-list"].dataset.stale;
 }
 
 /* The control only offers widths this build supports, but a stored preference
