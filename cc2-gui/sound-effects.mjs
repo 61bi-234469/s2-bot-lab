@@ -1,12 +1,8 @@
 /* GUI sound effects: the SOUND preset list in the masthead, blank (no sound)
    by default.
 
-   Every cue is synthesized from the numbers below, so the page ships no audio
-   files and needs no media source in its Content-Security-Policy. The presets
-   are development candidates, not a settled sound design: the list offers blank
-   and the Pulse, Prism, Tap and Tap Soft candidates. scripts/gui-sound-sketches.mjs renders the sets from the same
-   function into WAV files for the offline comparison page, so what is heard
-   there is what the GUI plays.
+   Inlay uses a single recording loaded on demand. The other presets use
+   the same synthesis as scripts/gui-sound-sketches.mjs.
 
    The module has no browser dependency until a player is created: the cue
    synthesis and the match-view comparison run in Node tests as they are. */
@@ -14,14 +10,33 @@
 import { synthesizeTapCue } from "./tap-sound.mjs";
 
 export const SOUND_SAMPLE_RATE = 48000;
-/* The presets the SOUND list offers after its blank entry, in list order. Each id
-   is a set of SOUND_SETS; the label is the option text. */
+// The presets the SOUND list offers after its blank entry, in list order.
 export const GUI_SOUND_PRESETS = Object.freeze([
   Object.freeze({ id: "pulse", label: "Pulse（開発候補）" }),
   Object.freeze({ id: "prism", label: "Prism（開発候補）" }),
   Object.freeze({ id: "tap", label: "Tap（開発候補）" }),
   Object.freeze({ id: "tap-soft", label: "Tap Soft（開発候補）" }),
+  Object.freeze({ id: "inlay", label: "Inlay（開発候補）" }),
 ]);
+
+// Start and duration in milliseconds in inlay-v1.wav. decodeAudioData
+// resamples to the device rate, so use seconds for playback, not frame indices.
+const INLAY_CUES = {
+  select: [0, 73], confirm: [73, 139], back: [212, 226], pause: [438, 257],
+  count: [695, 343], go: [1038, 425],
+  move: [1463, 48], rotate: [1511, 66], hold: [1577, 164], soft: [1741, 80],
+  drop: [1821, 239], lock: [2060, 117],
+  single: [2177, 163], double: [2340, 245], triple: [2585, 528], quad: [3113, 555],
+  spin: [3668, 360], perfect: [4028, 780],
+  combo: [4808, 365], b2b: [5173, 302], attack: [5475, 193], garbage: [5668, 371],
+  win: [6039, 1357], lose: [7396, 1007], draw: [8403, 614],
+};
+
+async function loadInlay(context) {
+  const response = await fetch(new URL("./inlay-v1.wav", import.meta.url));
+  if (!response.ok) throw new Error("Could not load Inlay");
+  return context.decodeAudioData(await response.arrayBuffer());
+}
 
 // Id, name, description, accent colour of the comparison page. The order is
 // the synthesis style index.
@@ -196,13 +211,16 @@ const SIDE_PAN = Object.freeze({ left: -0.35, right: 0.35 });
    that has no AudioContext, or refuses one, leaves the GUI silent and otherwise
    unchanged. A cue that arrives while the context is missing or not running is
    dropped rather than queued for a later burst. */
-export function createSoundPlayer({ createContext = defaultAudioContext } = {}) {
+export function createSoundPlayer({ createContext = defaultAudioContext, loadRecording = loadInlay } = {}) {
   let context = null;
   let master = null;
   let failed = false;
   let preset = null;
   let volume = 0.6;
   let voices = 0;
+  let recording = null;
+  let loading = null;
+  let loadFailed = false;
   const buffers = new Map();
   const lastPlayed = new Map();
 
@@ -239,7 +257,10 @@ export function createSoundPlayer({ createContext = defaultAudioContext } = {}) 
     /* A GUI preset id, or anything else (the blank entry) for no sound. */
     setPreset(next) {
       const chosen = GUI_SOUND_PRESETS.some(({ id }) => id === next) ? next : null;
-      if (chosen !== preset) buffers.clear();
+      if (chosen !== preset) {
+        buffers.clear();
+        loadFailed = false;
+      }
       preset = chosen;
       if (preset === null && context?.state === "running") context.suspend?.()?.catch?.(() => {});
     },
@@ -250,10 +271,21 @@ export function createSoundPlayer({ createContext = defaultAudioContext } = {}) 
     unlock() {
       if (preset === null) return;
       const audio = ensureContext();
-      if (audio?.state === "suspended") audio.resume?.()?.catch?.(() => {});
+      if (audio === null) return;
+      const resumed = audio.state === "suspended" ? audio.resume?.()?.catch?.(() => {}) : undefined;
+      if (preset !== "inlay" || recording || loadFailed) return resumed;
+      // A failed load stays silent until the user selects the preset again.
+      loading ??= loadRecording(audio).then((buffer) => {
+        recording = buffer;
+      }).catch(() => {
+        loadFailed = true;
+        loading = null;
+      });
+      return resumed ? Promise.all([resumed, loading]) : loading;
     },
     play(key, { side = null } = {}) {
       if (preset === null || volume === 0 || !CUES_BY_KEY.has(key)) return false;
+      if (preset === "inlay" && !recording) return false;
       const audio = context;
       if (audio === null || audio.state !== "running") return false;
       const now = audio.currentTime;
@@ -262,7 +294,7 @@ export function createSoundPlayer({ createContext = defaultAudioContext } = {}) 
       if (voices >= MAX_VOICES) return false;
       lastPlayed.set(repeatKey, now);
       const source = audio.createBufferSource();
-      source.buffer = bufferFor(key);
+      source.buffer = preset === "inlay" ? recording : bufferFor(key);
       let output = source;
       const pan = SIDE_PAN[side];
       if (pan !== undefined && typeof audio.createStereoPanner === "function") {
@@ -278,7 +310,12 @@ export function createSoundPlayer({ createContext = defaultAudioContext } = {}) 
         output.disconnect();
         if (output !== source) source.disconnect();
       };
-      source.start();
+      if (preset === "inlay") {
+        const [start, duration] = INLAY_CUES[key];
+        source.start(0, start / 1000, duration / 1000);
+      } else {
+        source.start();
+      }
       return true;
     },
   };

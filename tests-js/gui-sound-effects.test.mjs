@@ -17,10 +17,10 @@ import { normalizeBotParameters } from '../src-js/bot-parameters.mjs';
 const markup = readFileSync(new URL('../cc2-gui/index.html', import.meta.url), 'utf8');
 const cueKeys = SOUND_CUES.map(([key]) => key);
 
-test('the GUI presets are development candidates and every cue of every set is a finite, deterministic sound at its peak', () => {
-  assert.deepEqual(GUI_SOUND_PRESETS.map(({ id }) => id), ['pulse', 'prism', 'tap', 'tap-soft']);
+test('the GUI presets are development candidates and each synthesized cue is finite and deterministic', () => {
+  assert.deepEqual(GUI_SOUND_PRESETS.map(({ id }) => id), ['pulse', 'prism', 'tap', 'tap-soft', 'inlay']);
   for (const { id, label } of GUI_SOUND_PRESETS) {
-    assert.ok(SOUND_SETS.some(([setId]) => setId === id), id);
+    if (id !== 'inlay') assert.ok(SOUND_SETS.some(([setId]) => setId === id), id);
     assert.match(label, /開発候補/);
   }
   assert.deepEqual(SOUND_SETS.map(([id]) => id), ['felt', 'pulse', 'prism', 'tap', 'tap-soft']);
@@ -142,7 +142,7 @@ function fakeAudio() {
       createBuffer: (channels, length, rate) => ({ channels, length, rate, copyToChannel() {} }),
       createStereoPanner: () => { const panner = { ...node(), pan: { value: 0 } }; log.pans.push(panner.pan); return panner; },
       createBufferSource: () => {
-        const source = { ...node(), buffer: null, onended: null, start() { log.started.push(source); } };
+        const source = { ...node(), buffer: null, onended: null, start(...args) { source.args = args; log.started.push(source); } };
         return source;
       },
       resume: async () => { log.resumed += 1; context.state = 'running'; },
@@ -200,6 +200,65 @@ test('the player is silent until a preset is chosen and a gesture has made its c
   assert.equal(player.play('confirm'), false);
 });
 
+test('Inlay loads once on a gesture and every cue plays its own nonempty slice of the WAV', async () => {
+  const { log, createContext } = fakeAudio();
+  const wav = readFileSync(new URL('../cc2-gui/inlay-v1.wav', import.meta.url));
+  assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
+  assert.equal(wav.readUInt16LE(22), 1);
+  assert.equal(wav.readUInt32LE(24), 48000);
+  assert.equal(wav.readUInt16LE(34), 16);
+  assert.equal(wav.toString('ascii', 36, 40), 'data');
+  let loads = 0;
+  const player = createSoundPlayer({ createContext, loadRecording: async () => { loads++; return wav; } });
+  player.unlock();
+  player.setPreset('inlay');
+  assert.equal(loads, 0);
+  const ready = player.unlock();
+  assert.equal(player.play('confirm'), false);
+  player.setPreset('');
+  player.setPreset('inlay');
+  await player.unlock();
+  await ready;
+  assert.equal(log.started.length, 0);
+  let offset = 44;
+  for (const key of cueKeys) {
+    assert.equal(player.play(key, { side: 'left' }), true, key);
+    const source = log.started.at(-1);
+    assert.equal(source.buffer, wav);
+    const [when, start, duration] = source.args;
+    assert.equal(when, 0);
+    assert.equal(44 + 2 * Math.round(start * 48000), offset, key);
+    const end = offset + 2 * Math.round(duration * 48000);
+    assert.ok(wav.subarray(offset, end).some(byte => byte !== 0), key);
+    assert.equal(wav.readInt16LE(offset), 0, key);
+    assert.equal(wav.readInt16LE(end - 2), 0, key);
+    offset = end;
+    source.onended();
+  }
+  assert.equal(offset, wav.length);
+  assert.equal(loads, 1);
+  assert.equal(log.pans.at(-1).value, -0.35);
+});
+
+test('an unavailable Inlay recording stays silent until reselected and leaves other presets usable', async () => {
+  const { createContext } = fakeAudio();
+  let loads = 0;
+  const player = createSoundPlayer({ createContext, loadRecording: async () => {
+    if (++loads === 1) throw new Error('offline');
+    return {};
+  } });
+  player.setPreset('inlay');
+  await player.unlock();
+  await player.unlock();
+  assert.equal(loads, 1);
+  assert.equal(player.play('hold'), false);
+  player.setPreset('tap');
+  assert.equal(player.play('move'), true);
+  player.setPreset('inlay');
+  await player.unlock();
+  assert.equal(player.play('hold'), true);
+});
+
 test('a browser without audio leaves the player silent', () => {
   const player = createSoundPlayer({ createContext: () => { throw new Error('blocked'); } });
   player.setPreset('pulse');
@@ -226,6 +285,7 @@ test('SOUND is a masthead preset list, blank first and selected, saved with the 
   assert.equal(sanitizePreferences({ controls: { 'sound-preset': 'prism' } }, normalizeBotParameters).controls['sound-preset'], 'prism');
   assert.equal(sanitizePreferences({ controls: { 'sound-preset': 'tap' } }, normalizeBotParameters).controls['sound-preset'], 'tap');
   assert.equal(sanitizePreferences({ controls: { 'sound-preset': 'tap-soft' } }, normalizeBotParameters).controls['sound-preset'], 'tap-soft');
+  assert.equal(sanitizePreferences({ controls: { 'sound-preset': 'inlay' } }, normalizeBotParameters).controls['sound-preset'], 'inlay');
   const blank = sanitizePreferences({ controls: { 'sound-preset': '' } }, normalizeBotParameters);
   assert.equal('sound-preset' in blank.controls, false, 'blank is the markup default, not a stored value');
 });

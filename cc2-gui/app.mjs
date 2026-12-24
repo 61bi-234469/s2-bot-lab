@@ -395,12 +395,14 @@ for (const side of BOT_SIDES) {
   elements[`${side}-bot-settings`].addEventListener("click", () => openBotSettings(side));
 }
 elements["bot-settings-form"].addEventListener("submit", saveBotSettings);
-elements["sound-preset"].addEventListener("change", () => {
+elements["sound-preset"].addEventListener("change", async () => {
   syncSoundControls();
-  sound.unlock();
-  sound.play("confirm");
+  const chosen = sound.preset;
+  const ready = sound.unlock();
   // A focused list would keep the 1P keys out of the game (isKeyboardEditingTarget).
   elements["sound-preset"].blur();
+  await ready;
+  if (sound.preset === chosen) sound.play("confirm");
 });
 function syncSoundControls() {
   sound.setPreset(elements["sound-preset"].value);
