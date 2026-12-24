@@ -775,9 +775,10 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   // PPS BAND AUTO chose RG-CB for this side and it failed during the round: from now on the side plays with the
   // parameters it has with the band off (Sold Slear 1.5), its pool is closed, and its statistics record the move. A round
   // that fell back mixes two forms, so its statistics say `ppsBandAuto: 'fallback'` instead of the band's form. False when
-  // the band did not choose the side's RG (RG or RG-CB turned on by itself): that failure still fails the round.
+  // the band did not choose the side's RG (RG or RG-CB turned on by itself): that failure still fails the round. False
+  // too once the round is over: closing its pools rejects the searches still running, which is no failure of the band.
   function bandFallback(session, id, error) {
-    if (!(id in (session.unbanded ?? {}))) return false;
+    if (!(id in (session.unbanded ?? {})) || !live(session)) return false;
     if (session.rg[id] === null) return true;
     session.rg[id] = null;
     session.parameters[id] = session.unbanded[id];
