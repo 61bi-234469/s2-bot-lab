@@ -3,6 +3,7 @@ import {
   applyS2Transition,
   clearLabel,
   createGame,
+  createGameFromReplayPosition,
   placementCells,
   toCc2State,
   toS2GuiState,
@@ -15,6 +16,7 @@ import {
   synchronizeMatchClock,
 } from "./match-clock.mjs";
 import { calculatePlayerMetrics, formatGameClock } from "./player-metrics.mjs";
+import { INPUT_ACTION_SOUND_CUES, createSoundPlayer, matchSoundCues } from "./sound-effects.mjs";
 import {
   BOT_DEFAULTS_REVISION,
   CONTROL_PREFERENCE_IDS,
@@ -34,6 +36,7 @@ import { canonicalPlacementToGuiMove } from "./analysis-proposal.mjs";
 import { MULTITHREAD_UNAVAILABLE_EVENT, multithreadIsolationState } from "./isolation.mjs";
 import {
   CANDIDATE_COUNT_LIMIT,
+  championCandidateRowsForDeck,
   markCandidateSelection,
   moveIdentity,
   renderCandidateList,
@@ -182,11 +185,19 @@ let pendingMove = null;
 let pendingVerification = null;
 let pendingThinkElapsedMs = 0;
 let gameMetricElapsedMs = 0;
-let thinking = false;
 let autoplay = false;
-// Invalidates an in-flight analysis whenever RESET or a bot change replaces
-// the position it was asked to evaluate.
+// Invalidates an in-flight analysis whenever 進む, 戻す, RESET or a settings
+// change replaces the position or the question it was asked about.
 let analysisGeneration = 0;
+/* A search for the position on screen is queued or in flight. */
+let analyzing = false;
+/* The position on screen has not been searched yet (it changed while the tab
+   was hidden, or the page has just loaded). */
+let analysisStale = true;
+/* Searches run one at a time, in order. */
+let analysisQueue = Promise.resolve();
+/* The positions 進む left, newest last, so 戻す can restore each exactly. */
+let analysisHistory = [];
 /* The proposer's ranked root placements for the position currently on screen,
    in the order it returned them. A placement only means anything against the
    field it was proposed for, so these are dropped whenever that field, or the
@@ -197,7 +208,12 @@ let candidateRows = [];
    previous proposal's numbers up. */
 let candidateReference = null;
 let candidateElapsedMs = 0;
-let candidatesLoading = false;
+/* The latest comparison request: an older reply never overwrites a newer one. */
+let comparisonToken = 0;
+/* The replay position SINGLE ANALYSIS was opened on, or null for the normal
+   scenario. RESET returns to it; its real move is only compared with the
+   candidates while the board is still that position. */
+let analysisOrigin = null;
 let matchRunning = false;
 let matchAutoplay = false;
 /* Only true while a start request is in flight, which is the one moment the
@@ -267,21 +283,28 @@ let matchPaintRequested = false;
    their original intended frame until the server accepts them. */
 let inputMatchState = null;
 let inputEventSequence = 0;
+/* SOUND (masthead preset list, blank by default): the development-candidate
+   presets of cc2-gui/sound-effects.mjs. */
+const sound = createSoundPlayer();
 
 applyStoredPreferences();
+syncSoundControls();
 render();
-initReplayView();
+initReplayView({ onAnalyze: openReplayPositionInAnalysis });
 for (const name of GUI_MODES) {
   elements[`mode-tab-${name}`].addEventListener("click", () => selectMode(name));
   elements[`mode-tab-${name}`].addEventListener("keydown", handleModeTabKeydown);
 }
 renderMode();
+window.addEventListener("dragover", handleReplayFileDragOver);
+window.addEventListener("drop", handleReplayFileDrop);
 for (const id of [...CONTROL_PREFERENCE_IDS, ...TOGGLE_PREFERENCE_IDS]) {
   elements[id].addEventListener("change", savePreferences);
 }
 elements["analysis-bot"].addEventListener("change", () => {
-  clearAnalysisProposal();
+  stopAutoplay();
   renderAnalysisEngineIdentity();
+  positionChanged();
 });
 elements["help-button"].addEventListener("click", () => {
   // Show only the help for the open tab.
@@ -290,19 +313,29 @@ elements["help-button"].addEventListener("click", () => {
   }
   elements["help-dialog"].showModal();
 });
-elements["think-button"].addEventListener("click", think);
-elements["candidates-button"].addEventListener("click", toggleCandidates);
-/* Changing the width while the list is open reloads it, because the number on
-   the control and the number of rows on screen have to be the same claim. */
+/* The width and the search time are part of the question, so changing either
+   searches the position on screen again. */
 elements["candidate-count"].addEventListener("change", () => {
-  if (!elements["candidate-panel"].hidden) loadCandidates();
+  stopAutoplay();
+  renderAnalysisSettingsSummary();
+  positionChanged();
 });
-elements["apply-button"].addEventListener("click", applyPending);
+elements["think-ms"].addEventListener("change", () => {
+  stopAutoplay();
+  positionChanged();
+});
+elements["advance-button"].addEventListener("click", advance);
+elements["undo-button"].addEventListener("click", undo);
 elements["auto-button"].addEventListener("click", toggleAutoplay);
 elements["reset-button"].addEventListener("click", reset);
+elements["analysis-origin-clear"].addEventListener("click", () => {
+  analysisOrigin = null;
+  reset();
+});
 elements["match-run"].addEventListener("click", toggleMatchRun);
 elements["match-step"].addEventListener("click", stepMatch);
 elements["match-reset"].addEventListener("click", resetMatch);
+elements["match-reset"].addEventListener("click", () => sound.play("back"));
 elements["match-save-replay"].addEventListener("click", () => {
   if (elements["match-save-replay"].getAttribute("aria-disabled") === "true") return;
   saveMatchExport();
@@ -362,6 +395,32 @@ for (const side of BOT_SIDES) {
   elements[`${side}-bot-settings`].addEventListener("click", () => openBotSettings(side));
 }
 elements["bot-settings-form"].addEventListener("submit", saveBotSettings);
+elements["sound-preset"].addEventListener("change", async () => {
+  syncSoundControls();
+  const chosen = sound.preset;
+  const ready = sound.unlock();
+  // A focused list would keep the 1P keys out of the game (isKeyboardEditingTarget).
+  elements["sound-preset"].blur();
+  await ready;
+  if (sound.preset === chosen) sound.play("confirm");
+});
+function syncSoundControls() {
+  sound.setPreset(elements["sound-preset"].value);
+  sound.setVolume(Number(elements["sound-volume"].value) / 100);
+}
+
+function playHumanSound(key) {
+  sound.play(key, { side: selectedHumanSide() });
+}
+elements["sound-volume"].addEventListener("input", syncSoundControls);
+elements["sound-volume"].addEventListener("change", () => {
+  sound.play("select");
+  elements["sound-volume"].blur();
+});
+/* A browser starts audio only from a user gesture; a page reloaded with SOUND ON
+   resumes it on the first press. */
+window.addEventListener("pointerdown", () => sound.unlock(), { capture: true });
+window.addEventListener("keydown", () => sound.unlock(), { capture: true });
 window.addEventListener("keydown", handleHumanKeyDown);
 window.addEventListener("keyup", handleHumanKeyUp);
 /* A key released while the page is in the background never reports its keyup,
@@ -390,10 +449,15 @@ renderMatchRunButton();
 renderEmptyMatchFields();
 for (const side of BOT_SIDES) renderBotSettingsSummary(side);
 renderAnalysisEngineIdentity();
-loadBotCapabilities();
+// The first search waits for the bot list, which may switch the analysis bot
+// away from one this host cannot run.
+loadBotCapabilities().then(() => {
+  if (analysisStale && !analyzing) scheduleAnalysis();
+});
 requestAnimationFrame(renderRealtimeMatchClock);
 elements["think-ms"].addEventListener("input", () => {
   elements["think-value"].textContent = elements["think-ms"].value;
+  renderAnalysisSettingsSummary();
 });
 
 /* Preferences are a convenience, never a requirement: a browser that refuses
@@ -1129,137 +1193,155 @@ function syncHumanMatchRuleSummary() {
   renderBotSettingsSummary("left");
 }
 
-async function think() {
-  if (thinking || candidatesLoading || game.toppedOut) return;
+/* One search per position. The bot's decision and its ranked root list come
+   back together; the deck holds the decision, and 進む plays whichever row is
+   held. Searches run one after another (`analysisQueue`), so a new position
+   never shares the host's analysis session with a reply still in flight, and a
+   reply that arrives after the board or the bot changed describes a position
+   that is no longer on screen, so it is dropped. Off the SINGLE ANALYSIS tab
+   nothing is searched: the position is only marked stale and searched when the
+   tab opens. */
+function scheduleAnalysis() {
+  analysisStale = true;
+  if (mode !== "analysis" || game.toppedOut) {
+    renderAnalysisControls();
+    return;
+  }
   const generation = analysisGeneration;
+  analyzing = true;
+  setCandidateStatus("SEARCHING");
+  renderAnalysisControls();
+  analysisQueue = analysisQueue.then(() => (generation === analysisGeneration ? analyze(generation) : undefined));
+}
+
+async function analyze(generation) {
+  analysisStale = false;
   const engine = elements["analysis-bot"].value;
-  // Both proposers and the verifier receive clones of this one position. Never
-  // read the mutable live game again after the first request has started.
+  const count = candidateCount();
+  // Every request receives a clone of this one position. Never read the
+  // mutable live game again after the first request has started.
   const cc2Snapshot = toCc2State(game);
   const s2Snapshot = toS2GuiState(game);
-  thinking = true;
-  pendingMove = null;
-  pendingVerification = null;
-  pendingThinkElapsedMs = 0;
-  resetComparison();
+  const board = game.board;
+  const currentPiece = game.queue[0] ?? null;
   setStatus("thinking", "THINKING");
-  renderAnalysisBusy();
-  elements["apply-button"].disabled = true;
   try {
-    const suggestionStartedAt = performance.now();
-    const simpleRequest = requestSimpleAnalysis(s2Snapshot, 5);
-    const [s2, response] = await Promise.all([simpleRequest, requestSuggestion(engine, cc2Snapshot, s2Snapshot)]);
-    const body = await response.json();
+    const startedAt = performance.now();
+    const [reference, proposal] = await Promise.all([
+      requestSimpleAnalysis(s2Snapshot, count),
+      requestAnalysisRows(engine, cc2Snapshot, s2Snapshot, count),
+    ]);
     if (generation !== analysisGeneration) return;
-    if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
-    const suggestionElapsedMs = Math.max(1, performance.now() - suggestionStartedAt);
-    pendingThinkElapsedMs = suggestionElapsedMs;
-
-    let verification;
-    pendingMove = body.suggestion.moves[0];
-    if (botCapabilities.get(engine)?.fixedDecision) {
-      verification = body.verification;
-      if (verification?.transition?.legality?.legal !== true) throw new Error("F14 native decision verification missing");
-    } else {
-      const verificationResponse = await fetch("/api/apply-s2", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          engine,
-          state: s2Snapshot,
-          move: pendingMove,
-          moves: engine.startsWith("cc2-s2") ? body.suggestion.moves : undefined,
-        }),
-      });
-      verification = await verificationResponse.json();
-      if (generation !== analysisGeneration) return;
-      if (!verificationResponse.ok) {
-        throw new Error(verification.reasons?.join(", ") ?? verification.error ?? "S2 verification failed");
-      }
-      if (engine.startsWith("cc2-s2")) pendingMove = verification.move;
-    }
-    pendingVerification = verification;
-    const comparisonResponse = await fetch("/api/compare-simple", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ baseline: verification.comparison, challenger: s2 }),
+    const rows = markActualCandidate(proposal.rows);
+    candidateElapsedMs = Math.max(1, performance.now() - startedAt);
+    candidateReference = reference;
+    candidateRows = rows;
+    renderCandidateList(elements["candidate-list"], rows, {
+      board,
+      currentPiece,
+      onSelect: selectCandidate,
+      onCommit: commitCandidate,
     });
-    const comparison = await comparisonResponse.json();
-    if (generation !== analysisGeneration) return;
-    if (!comparisonResponse.ok) throw new Error(comparison.error ?? "comparison refused");
-    renderComparison(verification, comparison);
-
-    const lock = verification.transition.lockResult;
-    const attack = verification.transition.attackStages.outgoingBeforeCancel;
-    const clear = clearLabel(lock.spin, lock.lines, lock.perfectClear) || "NO CLEAR";
-    const cc2Diagnostic = ` · CC2 label ${pendingMove.spin}`;
-    // An F14 core decision reports its search in nativeDecision, not move_info.
-    const info = body.suggestion.move_info ?? { nodes: body.nativeDecision?.search?.nodes };
-    elements["nodes-value"].textContent = Number.isFinite(info.nodes) ? compact(info.nodes) : "—";
-    elements["nps-value"].textContent = Number.isFinite(info.nps) ? compact(Math.round(info.nps)) : "—";
-    elements["suggestion-move"].textContent = formatMove(pendingMove);
-    elements["suggestion-detail"].textContent = `S2: ${clear} · ${attack} attack${cc2Diagnostic}`;
+    delete elements["candidate-list"].dataset.stale;
+    setCandidateStatus(candidateStatus(rows, count, proposal));
+    const search = proposal.search;
+    elements["nodes-value"].textContent = Number.isFinite(search?.nodes) ? compact(search.nodes) : "—";
+    elements["nps-value"].textContent = Number.isFinite(search?.nps) ? compact(Math.round(search.nps)) : "—";
+    analyzing = false;
     setStatus("ready", "SUGGESTED");
-    elements["apply-button"].disabled = false;
-    renderField();
-    renderPlacingStrip();
-    renderCandidateSelection();
-    if (autoplay) setTimeout(applyPending, 180);
+    // The deck starts on the move the bot itself plays, which is what THINK
+    // used to propose: 進む without touching the list is the bot's own game.
+    holdCandidate(rows.findIndex((row) => row.ai?.selected === true && row.verification !== null));
+    if (autoplay) {
+      if (pendingMove === null) stopAutoplay();
+      else setTimeout(() => { if (generation === analysisGeneration && autoplay) advance(); }, 180);
+    }
   } catch (error) {
     if (generation !== analysisGeneration) return;
     stopAutoplay();
-    elements["suggestion-detail"].textContent = error instanceof Error ? error.message : String(error);
+    analyzing = false;
+    emptyCandidateList();
+    const message = error instanceof Error ? error.message : String(error);
+    elements["suggestion-detail"].textContent = message;
+    setCandidateStatus(message);
     setStatus("error", "ERROR");
   } finally {
-    if (generation === analysisGeneration) {
-      thinking = false;
-      renderAnalysisBusy();
-    }
+    if (generation === analysisGeneration) renderAnalysisControls();
   }
 }
 
-async function applyPending() {
-  if (pendingMove === null || thinking) return;
+// What a proposer publishes is its own decision: the deterministic upstream
+// ports answer with the single move they play, so the list reports what was
+// asked for and what actually came back rather than only the row count.
+function candidateStatus(rows, count, { rootChildValues, search }) {
+  const verified = rows.filter((row) => row.verification !== null).length;
+  const parts = [`TOP ${count} REQUESTED · ${rows.length} RETURNED · ${verified} VERIFIED`];
+  if (rootChildValues !== null) {
+    parts.push(`ROOT ${rootChildValues.children} MOVES · ${rootChildValues.draws.toLocaleString("en-US")} DRAWS · CC2 VALUE ORDER`);
+  } else if (rows.some((row) => Number.isInteger(row.ai?.cc2Rank))) {
+    parts.push("CC2 RANK ORDER (NO ROOT VALUES)");
+  }
+  if (Number.isFinite(search?.nodes)) parts.push(`${compact(search.nodes)} NODES`);
+  if (analysisOriginIsOnBoard()) {
+    parts.push(rows.some((row) => row.actual) ? "実戦の手を含む" : `実戦の手は上位 ${rows.length} 手の外`);
+  }
+  return parts.join(" · ");
+}
+
+/* 進む commits the held row. The position it leaves is kept, so 戻す can put
+   it back exactly as it was, clock included. */
+function advance() {
+  if (analyzing || pendingMove === null || pendingVerification === null || game.toppedOut) return;
+  const before = { game: structuredClone(game), elapsedMs: gameMetricElapsedMs };
   try {
-    const body = pendingVerification;
-    if (body === null) throw new Error("S2 verification is missing or stale");
-    const transition = applyS2Transition(game, pendingMove, body);
-    gameMetricElapsedMs += pendingThinkElapsedMs;
-    // The board has moved on, so every candidate proposed against the previous
-    // one is now about a position that no longer exists.
-    clearCandidates();
-    pendingMove = null;
-    pendingVerification = null;
-    pendingThinkElapsedMs = 0;
-    elements["apply-button"].disabled = true;
-    elements["suggestion-move"].textContent = "—";
-    const lock = transition.lockResult;
-    const clear = clearLabel(lock.spin, lock.lines, lock.perfectClear) || "NO CLEAR";
-    elements["suggestion-detail"].textContent = game.toppedOut
-      ? "TOP OUT"
-      : `S2 Simulator: ${clear} · ${transition.attackStages.outgoingBeforeCancel} attack · B2B ${transition.chain.b2bAfter} · combo ${transition.chain.comboAfter} · ${transition.cancelResult.outgoingAfterCancel} garbage · score ${body.comparison.score.toFixed(2)} (${body.status})`;
-    setStatus(game.toppedOut ? "error" : "idle", game.toppedOut ? "TOP OUT" : "READY");
-    render();
-    renderAnalysisBusy();
-    if (autoplay && !game.toppedOut) setTimeout(think, 220);
+    applyS2Transition(game, pendingMove, pendingVerification);
   } catch (error) {
+    game = before.game;
     stopAutoplay();
     elements["suggestion-detail"].textContent = error instanceof Error ? error.message : String(error);
     setStatus("error", "DESYNC");
+    return;
   }
+  analysisHistory.push(before);
+  gameMetricElapsedMs = before.elapsedMs + pendingThinkElapsedMs;
+  positionChanged();
 }
 
+function undo() {
+  const previous = analysisHistory.pop();
+  if (previous === undefined) return;
+  stopAutoplay();
+  game = previous.game;
+  gameMetricElapsedMs = previous.elapsedMs;
+  positionChanged();
+}
+
+/* AUTO plays the bot's own choice on every move, whatever row the viewer was
+   looking at: it is the bot's game, not a replay of the viewer's picks. */
 function toggleAutoplay() {
-  autoplay = !autoplay;
-  elements["auto-button"].setAttribute("aria-pressed", String(autoplay));
-  setAnalysisActionLabel("auto-button", autoplay ? "STOP" : "AUTOPLAY", autoplay ? "停止" : "自動再生");
-  if (autoplay && !thinking) pendingMove === null ? think() : applyPending();
+  if (autoplay) {
+    stopAutoplay();
+    return;
+  }
+  if (game.toppedOut) return;
+  autoplay = true;
+  renderAutoButton();
+  // A search in flight advances on its own when it answers.
+  if (analyzing) return;
+  if (candidateRows.length === 0) {
+    scheduleAnalysis();
+    return;
+  }
+  if (holdCandidate(candidateRows.findIndex((row) => row.ai?.selected === true && row.verification !== null))) advance();
+  else stopAutoplay();
 }
 
-function setAnalysisActionLabel(id, label, japanese) {
-  const button = elements[id];
-  button.querySelector(".button-label").textContent = label;
-  button.querySelector("small").textContent = japanese;
+function renderAutoButton() {
+  const button = elements["auto-button"];
+  button.setAttribute("aria-pressed", String(autoplay));
+  button.querySelector(".transport-icon").textContent = autoplay ? "■" : "▶▶";
+  button.querySelector(".button-label").textContent = autoplay ? "STOP" : "AUTO";
+  button.querySelector("small").textContent = autoplay ? "停止" : "自動";
 }
 
 /* Switching modes hides a panel, so whichever loop the leaving mode was running
@@ -1270,8 +1352,11 @@ function selectMode(next) {
   if (mode === "analysis") stopAutoplay();
   else if (mode === "match") pauseMatchAutoplay();
   mode = next;
+  sound.play("select");
   renderMode();
   savePreferences();
+  // A position that changed while the tab was hidden is searched now.
+  if (mode === "analysis" && analysisStale && !analyzing) scheduleAnalysis();
 }
 
 function renderMode() {
@@ -1303,146 +1388,189 @@ function handleModeTabKeydown(event) {
 
 function stopAutoplay() {
   autoplay = false;
-  elements["auto-button"].setAttribute("aria-pressed", "false");
-  setAnalysisActionLabel("auto-button", "AUTOPLAY", "自動再生");
+  renderAutoButton();
 }
 
 function reset() {
-  gameMetricElapsedMs = 0;
-  game = createGame();
-  clearAnalysisProposal();
+  stopAutoplay();
+  analysisHistory = [];
+  if (analysisOrigin !== null) {
+    game = createGameFromReplayPosition(analysisOrigin.position);
+    gameMetricElapsedMs = analysisOrigin.position.frame * 1000 / 60;
+  } else {
+    gameMetricElapsedMs = 0;
+    game = createGame();
+  }
+  positionChanged();
 }
 
-// Changing proposer must not change the position being compared. It only
-// invalidates the old asynchronous reply and its preview; board, queue and
-// HOLD remain available for the next bot to evaluate.
-function clearAnalysisProposal() {
+/* REPLAY's ANALYZE hands over the position its left player faced before the
+   turn on screen. The bot, settings and list width stay as they are; only the
+   board changes, exactly as a RESET would change it. */
+function openReplayPositionInAnalysis({ position, source }) {
+  analysisOrigin = { position, source };
+  reset();
+  selectMode("analysis");
+}
+
+function analysisOriginIsOnBoard() {
+  return analysisOrigin !== null && game.pieces === analysisOrigin.position.piecesPlaced;
+}
+
+function renderAnalysisOrigin() {
+  const panel = elements["analysis-origin"];
+  panel.hidden = analysisOrigin === null;
+  if (analysisOrigin === null) return;
+  const { position, source } = analysisOrigin;
+  const actual = position.actual;
+  const clear = actual.clear === null ? "" : clearLabel(actual.clear.spin, actual.clear.lines, actual.clear.perfectClear);
+  elements["analysis-origin-title"].textContent =
+    `${position.username ?? "PLAYER"} · ROUND ${source.round} · TURN ${position.turn} の直前`;
+  const moved = game.pieces - position.piecesPlaced;
+  const parts = [
+    `実戦の手: ${actual.piece}${actual.fromHold ? " ← HOLD" : ""} · ${clear || "NO CLEAR"} · ${actual.attack} ATK`,
+    game.queueSource === "replay-bag" ? "NEXT は試合と同じ 7-bag" : "記録外の NEXT は自前生成",
+    position.garbage.packets.length > 0
+      ? `受信中 garbage ${position.garbage.packets.reduce((sum, packet) => sum + packet.amount, 0)} 段`
+      : "受信中 garbage なし",
+  ];
+  if (position.notes.includes("incoming-garbage-not-recorded")) parts.push("garbage の記録なし");
+  if (source.optionWarnings > 0) parts.push(`OPTION WARNINGS ${source.optionWarnings}`);
+  if (moved > 0) parts.push(`起点から ${moved} 手進めた局面（解析では相手の新しい攻撃は届きません）`);
+  elements["analysis-origin-detail"].textContent = parts.join(" · ");
+}
+
+/* A candidate is the move actually played when it puts the same piece on the
+   same four cells: both boards count rows from the bottom. */
+function markActualCandidate(rows) {
+  if (!analysisOriginIsOnBoard()) return rows;
+  const { actual } = analysisOrigin.position;
+  const key = (cells) => cells.map(([x, y]) => `${x}:${y}`).sort().join("|");
+  const target = key(actual.cells);
+  return rows.map((row) => ({
+    ...row,
+    actual: row.move.location.type === actual.piece && key(placementCells(row.move)) === target,
+  }));
+}
+
+/* The board moved (進む, 戻す, RESET) or the question changed (bot, width,
+   search time): every candidate and the held proposal were about the old one,
+   so they are dropped and the position on screen is searched again. Board,
+   queue, HOLD and the 戻す history are left as they are. */
+function positionChanged() {
   analysisGeneration += 1;
-  thinking = false;
-  candidatesLoading = false;
-  clearCandidates();
-  stopAutoplay();
+  analyzing = false;
   pendingMove = null;
   pendingVerification = null;
   pendingThinkElapsedMs = 0;
+  clearCandidates({ keepStale: !game.toppedOut });
   elements["suggestion-move"].textContent = "—";
-  elements["suggestion-detail"].textContent = "「THINK」で探索を開始";
+  elements["suggestion-detail"].textContent = game.toppedOut ? "TOP OUT" : "候補を計算中";
+  elements["suggestion-detail"].title = "";
   elements["nodes-value"].textContent = "—";
   elements["nps-value"].textContent = "—";
   resetComparison();
-  elements["apply-button"].disabled = true;
-  renderAnalysisBusy();
-  setStatus("idle", "READY");
+  if (game.toppedOut) {
+    stopAutoplay();
+    setStatus("error", "TOP OUT");
+  } else {
+    setStatus("idle", "READY");
+  }
   render();
+  renderAnalysisOrigin();
+  scheduleAnalysis();
 }
 
 function renderAnalysisEngineIdentity() {
   const botType = elements["analysis-bot"].value;
   const capability = botCapabilities.get(botType);
   const label = capability?.label ?? elements["analysis-bot"].selectedOptions[0]?.textContent ?? botType;
-  elements["suggestion-engine-label"].textContent = `${label.toUpperCase()} SUGGESTION`;
+  elements["suggestion-engine-label"].textContent = `${label.toUpperCase()} · SELECTED MOVE`;
   elements["comparison-engine-label"].textContent = `${label.toUpperCase()} · S2 VERIFIED`;
   const fixed = capability?.fixedDecision === true;
   elements["think-ms"].disabled = fixed;
   elements["think-ms"].title = fixed
     ? `championの単体解析は既定設定（${defaultBotParameters(botType).selectionLimit.toLocaleString("en-US")} selections）で判断します。対戦時の設定は SETTINGS で変更できます`
     : "";
-  const count = elements["candidate-count"];
-  if (fixed && count.value !== "1") {
-    count.dataset.previousCount = count.value;
-    if (![...count.options].some(option => option.value === "1")) count.add(new Option("確定 1 手", "1"));
-    count.value = "1";
-  } else if (!fixed && count.value === "1") count.value = count.dataset.previousCount ?? "5";
-  count.disabled = fixed;
+  renderAnalysisSettingsSummary();
 }
 
-/* 考える and 候補 ask the same proposer about the same position, so only one of
-   them is in flight at a time and both buttons report that together. */
-function renderAnalysisBusy() {
-  const busy = thinking || candidatesLoading;
-  elements["think-button"].disabled = busy || game.toppedOut;
-  elements["candidates-button"].disabled = busy || game.toppedOut;
+/* The closed disclosure still says what the next search will use, as MATCH
+   SETTINGS does for a match. */
+function renderAnalysisSettingsSummary() {
+  const botType = elements["analysis-bot"].value;
+  const fixed = botCapabilities.get(botType)?.fixedDecision === true;
+  const budget = fixed
+    ? `${defaultBotParameters(botType).selectionLimit.toLocaleString("en-US")} SELECTIONS`
+    : `THINK ${elements["think-ms"].value} ms`;
+  elements["analysis-settings-state"].textContent = `${budget} · 候補 ${candidateCount()} 手`;
+  elements["analysis-bot-summary"].textContent = fixed ? `既定設定で判断 · ${budget}` : budget;
+  elements["analysis-settings-note"].textContent = fixed
+    ? "champion 系は既定設定で判断するため、探索時間は使いません。対戦時の設定は BOT vs BOT の SETTINGS で変えられます。"
+    : "設定を変えると、いまの局面を計算し直します。";
 }
 
-function toggleCandidates() {
-  const open = !elements["candidate-panel"].hidden;
-  /* An open panel whose list an apply, RESET or bot change invalidated is
-     reloaded rather than closed: the button always answers "the candidates for
-     the position on screen", and only closes a list that is showing one. */
-  if (open && candidateRows.length === 0 && !candidatesLoading) {
-    loadCandidates();
-    return;
-  }
-  if (open) {
-    elements["candidate-panel"].hidden = true;
-    elements["candidates-button"].setAttribute("aria-pressed", "false");
-    return;
-  }
-  elements["candidate-panel"].hidden = false;
-  elements["candidates-button"].setAttribute("aria-pressed", "true");
-  loadCandidates();
+/* The transport always says what 進む would play, so the held row can be read
+   off the button without looking for the highlighted card. */
+function renderAnalysisControls() {
+  const index = selectedCandidateIndex();
+  elements["advance-button"].disabled = analyzing || pendingMove === null || game.toppedOut;
+  elements["undo-button"].disabled = analysisHistory.length === 0;
+  elements["auto-button"].disabled = game.toppedOut && !autoplay;
+  elements["advance-detail"].textContent = game.toppedOut ? "TOP OUT"
+    : analyzing ? "候補を計算中"
+      : pendingMove === null ? (candidateRows.length > 0 ? "候補を選んでください" : "候補なし")
+        : index >= 0 ? candidateName(index) : formatMove(pendingMove);
 }
 
-/* One proposer request for the ranked root list, then one canonical
-   verification per candidate, all against the single snapshot taken here. A
-   reply that arrives after RESET or a bot change describes a position the deck
-   no longer shows, so it is discarded rather than rendered. */
-async function loadCandidates() {
-  if (thinking || candidatesLoading || game.toppedOut) return;
-  const generation = analysisGeneration;
-  const engine = elements["analysis-bot"].value;
-  const count = candidateCount();
-  const cc2Snapshot = toCc2State(game);
-  const s2Snapshot = toS2GuiState(game);
-  const board = game.board;
-  const currentPiece = game.queue[0] ?? null;
-  candidatesLoading = true;
-  candidateRows = [];
-  candidateReference = null;
-  elements["candidate-list"].replaceChildren();
-  elements["candidate-status"].textContent = "SEARCHING";
-  renderAnalysisBusy();
-  try {
-    const startedAt = performance.now();
-    const reference = await requestSimpleAnalysis(s2Snapshot, count);
-    const rows = await requestCc2CandidateRows(engine, cc2Snapshot, s2Snapshot, count);
-    if (generation !== analysisGeneration) return;
-    candidateElapsedMs = Math.max(1, performance.now() - startedAt);
-    candidateReference = reference;
-    candidateRows = rows;
-    renderCandidateList(elements["candidate-list"], rows, {
-      board,
-      currentPiece,
-      onSelect: selectCandidate,
-    });
-    renderCandidateSelection();
-    const verified = rows.filter((row) => row.verification !== null).length;
-    // What a proposer publishes is its own decision: the deterministic upstream
-    // ports answer with the single move they play, so the list reports what was
-    // asked for and what actually came back rather than only the row count.
-    elements["candidate-status"].textContent =
-      `TOP ${count} REQUESTED · ${rows.length} RETURNED · ${verified} VERIFIED`;
-  } catch (error) {
-    if (generation !== analysisGeneration) return;
-    elements["candidate-status"].textContent = error instanceof Error ? error.message : String(error);
-  } finally {
-    if (generation === analysisGeneration) {
-      candidatesLoading = false;
-      renderAnalysisBusy();
-    }
-  }
+function candidateName(index) {
+  const row = candidateRows[index];
+  return row?.ai?.selected === true ? `#${index + 1} AI の選択` : `#${index + 1} ${formatMove(row.move)}`;
 }
 
-async function requestCc2CandidateRows(engine, cc2State, s2State, count) {
-  const response = await requestSuggestion(engine, cc2State, s2State);
+/* An F14-core bot answers with its own ranked list: its decision plus every
+   root move it searched, with the value CC2 backed up to it and its share of
+   the search (`src-js/champion-analysis-candidates.mjs`). The other proposers
+   publish moves only: each is verified here, and the move the bot plays is
+   verified the way THINK always verified it, then marked as its choice. */
+async function requestAnalysisRows(engine, cc2State, s2State, count) {
+  const fixed = botCapabilities.get(engine)?.fixedDecision === true;
+  const response = await requestSuggestion(engine, cc2State, s2State, fixed ? { candidates: count } : {});
   const body = await response.json();
   if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
-  if (botCapabilities.get(engine)?.fixedDecision) {
+  if (fixed) {
     if (body.verification?.transition?.legality?.legal !== true) throw new Error("F14 native decision verification missing");
-    return [{ move: body.suggestion.moves[0], verification: body.verification }];
+    const rows = Array.isArray(body.candidateRows)
+      ? championCandidateRowsForDeck(body.candidateRows)
+      : [{ move: body.suggestion.moves[0], verification: body.verification, ai: { selected: true } }];
+    return { rows, rootChildValues: body.rootChildValues ?? null, search: body.nativeDecision?.search ?? null };
   }
-  return Promise.all(body.suggestion.moves.slice(0, count)
-    .map((move) => verifyCandidate(engine, s2State, move)));
+  const moves = body.suggestion.moves;
+  const [decision, ...rows] = await Promise.all([
+    verifyDecision(engine, s2State, moves),
+    ...moves.slice(0, count).map((move) => verifyCandidate(engine, s2State, move)),
+  ]);
+  const at = rows.findIndex((row) => row.verification !== null && moveIdentity(row.move) === moveIdentity(decision.move));
+  const chosen = { ...decision, ai: { selected: true } };
+  if (at >= 0) rows[at] = { ...rows[at], ...chosen };
+  else rows.unshift(chosen);
+  return { rows, rootChildValues: null, search: body.suggestion.move_info ?? null };
+}
+
+/* An S2 selector (cc2-s2-*) is handed the engine's whole list and answers with
+   the placement it actually witnesses, which is the move it plays. */
+async function verifyDecision(engine, state, moves) {
+  const selector = engine.startsWith("cc2-s2");
+  const response = await fetch("/api/apply-s2", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ engine, state, move: moves[0], moves: selector ? moves : undefined }),
+  });
+  const verification = await response.json();
+  if (!response.ok || verification.transition?.legality?.legal !== true) {
+    throw new Error(refusalOf(verification) ?? "S2 verification failed");
+  }
+  return { move: selector ? verification.move : moves[0], verification };
 }
 
 /* Each candidate is verified on its own, so a row reports what the Simulator
@@ -1476,38 +1604,54 @@ function refusalOf(body) {
   return reasons ?? body?.error ?? body?.transition?.legality?.reason ?? null;
 }
 
-/* Adopting a candidate replaces the proposal the deck is holding, exactly as a
-   search reply does: the field previews it and 提案を適用 commits it. Nothing on
-   the board changes until then. */
-async function selectCandidate(index) {
+/* Holding a row is what the list does on a click: the field previews it and
+   進む will play it. Nothing on the board changes until then. */
+function holdCandidate(index) {
   const row = candidateRows[index];
-  if (row === undefined || row.verification === null || thinking) return;
-  const generation = analysisGeneration;
-  stopAutoplay();
+  if (row === undefined || row.verification === null) return false;
   pendingMove = row.move;
   pendingVerification = row.verification;
   // The list cost one search for the whole set, so whichever candidate is
-  // adopted carries that search's time into the game clock.
+  // played carries that search's time into the game clock.
   pendingThinkElapsedMs = candidateElapsedMs;
   const lock = row.verification.transition.lockResult;
   const clear = clearLabel(lock.spin, lock.lines, lock.perfectClear) || "NO CLEAR";
   const attack = row.verification.transition.attackStages.outgoingBeforeCancel;
   elements["suggestion-move"].textContent = formatMove(pendingMove);
-  elements["suggestion-detail"].textContent = `候補 #${index + 1} · S2: ${clear} · ${attack} attack`;
-  elements["apply-button"].disabled = false;
-  setStatus("ready", "SUGGESTED");
+  const aiValue = Number.isFinite(row.ai?.value) ? ` · CC2 ${row.ai.value.toFixed(2)}` : "";
+  const detail = `${candidateName(index)}${aiValue} · S2: ${clear} · ${attack} attack · CC2 label ${pendingMove.spin}`;
+  elements["suggestion-detail"].textContent = detail;
+  elements["suggestion-detail"].title = detail;
   renderField();
   renderPlacingStrip();
   renderCandidateSelection();
-  await scoreAdoptedCandidate(row.verification, generation);
+  renderAnalysisControls();
+  void scoreAdoptedCandidate(row.verification, analysisGeneration);
+  return true;
 }
 
-/* The comparison row describes whichever placement the deck holds, so an
-   adopted candidate is re-scored against the same-position S2 reference the
-   list was built from. */
+/* A click is the viewer taking over, so it also stops AUTO. */
+function selectCandidate(index) {
+  if (analyzing) return;
+  stopAutoplay();
+  holdCandidate(index);
+}
+
+/* A double click plays the row at once. */
+function commitCandidate(index) {
+  if (analyzing) return;
+  stopAutoplay();
+  if (holdCandidate(index)) advance();
+}
+
+/* The comparison row describes whichever placement the deck holds, so a held
+   candidate is re-scored against the same-position S2 reference the list was
+   built from. The previous numbers stay up until the new ones arrive, rather
+   than blanking for a frame on every click, and only the reply for the row held
+   last is drawn. */
 async function scoreAdoptedCandidate(verification, generation) {
   if (candidateReference === null) return;
-  resetComparison();
+  const token = ++comparisonToken;
   try {
     const response = await fetch("/api/compare-simple", {
       method: "POST",
@@ -1515,27 +1659,50 @@ async function scoreAdoptedCandidate(verification, generation) {
       body: JSON.stringify({ baseline: verification.comparison, challenger: candidateReference }),
     });
     const comparison = await response.json();
-    if (generation !== analysisGeneration) return;
+    if (generation !== analysisGeneration || token !== comparisonToken) return;
     if (!response.ok) throw new Error(comparison.error ?? "comparison refused");
     renderComparison(verification, comparison);
   } catch (error) {
-    if (generation !== analysisGeneration) return;
+    if (generation !== analysisGeneration || token !== comparisonToken) return;
+    resetComparison();
     elements["s2-score"].textContent = error instanceof Error ? error.message : String(error);
   }
 }
 
-function renderCandidateSelection() {
-  const selected = pendingMove === null ? -1 : candidateRows.findIndex((row) =>
+function selectedCandidateIndex() {
+  return pendingMove === null ? -1 : candidateRows.findIndex((row) =>
     row.verification !== null && moveIdentity(row.move) === moveIdentity(pendingMove));
-  markCandidateSelection(elements["candidate-list"], selected);
 }
 
-function clearCandidates() {
+function renderCandidateSelection() {
+  markCandidateSelection(elements["candidate-list"], selectedCandidateIndex());
+}
+
+/* The rows on screen stop meaning anything the moment the board moves, but
+   emptying the list made it collapse and grow back on every move (a double
+   click looked like the list closing and opening). The old cards stay, dimmed
+   and unclickable, until the new list replaces them; only a position that will
+   not be searched (TOP OUT) or a failed search empties it. */
+function clearCandidates({ keepStale = true } = {}) {
   candidateRows = [];
   candidateReference = null;
   candidateElapsedMs = 0;
+  const list = elements["candidate-list"];
+  if (keepStale && list.childElementCount > 0) list.dataset.stale = "true";
+  else emptyCandidateList();
+  setCandidateStatus("—");
+}
+
+/* The status line has a fixed three-line box (styles.css) so the list under it
+   never moves; the whole text stays available as a tooltip. */
+function setCandidateStatus(text) {
+  elements["candidate-status"].textContent = text;
+  elements["candidate-status"].title = text;
+}
+
+function emptyCandidateList() {
   elements["candidate-list"].replaceChildren();
-  elements["candidate-status"].textContent = "NO LIST FOR THIS POSITION";
+  delete elements["candidate-list"].dataset.stale;
 }
 
 /* The control only offers widths this build supports, but a stored preference
@@ -1558,12 +1725,13 @@ async function requestSimpleAnalysis(state, n) {
   return analysis;
 }
 
-function requestSuggestion(engine, cc2State, s2State = null) {
+function requestSuggestion(engine, cc2State, s2State = null, { candidates = null } = {}) {
   return fetch("/api/suggest", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       engine,
+      ...(candidates === null ? {} : { candidates }),
       parameters: {
         ...defaultBotParameters(engine),
         selectionEnabled: botCapabilities.get(engine)?.fixedDecision === true,
@@ -1758,6 +1926,7 @@ function humanMoveBy(dx) {
   const moved = shifted(placementGeometry, human.board, human.active, dx, 0);
   if (moved === null) return;
   human.active = moved;
+  playHumanSound("move");
   requestHumanRender();
 }
 
@@ -1766,6 +1935,7 @@ function humanMoveToEnd(dx) {
   const moved = shiftedToEnd(placementGeometry, human.board, human.active, dx);
   if (moved === human.active) return;
   human.active = moved;
+  playHumanSound("move");
   requestHumanRender();
 }
 
@@ -1774,6 +1944,7 @@ function humanSoftDropStep() {
   const moved = shifted(placementGeometry, human.board, human.active, 0, -1);
   if (moved === null) return;
   human.active = moved;
+  playHumanSound("soft");
   requestHumanRender();
 }
 
@@ -1782,6 +1953,7 @@ function humanSoftDropToFloor() {
   const landed = dropped(placementGeometry, human.board, human.active);
   if (landed === human.active) return;
   human.active = landed;
+  playHumanSound("soft");
   requestHumanRender();
 }
 
@@ -1790,6 +1962,7 @@ function humanRotate(amount) {
   const turned = rotated(placementGeometry, human.board, human.active, amount);
   if (turned === null) return;
   human.active = turned;
+  playHumanSound("rotate");
   pieceRepeat.cutDas(humanHandling(humanControls).dcdFrames);
   requestHumanRender();
 }
@@ -1810,6 +1983,7 @@ function humanHold() {
   human.hold = current;
   human.active = placement;
   human.holdUsed = true;
+  playHumanSound("hold");
   pieceRepeat.cutDas(humanHandling(humanControls).dcdFrames);
   requestHumanRender();
 }
@@ -1907,6 +2081,7 @@ async function humanHardDrop() {
     return;
   }
   if (!humanCanAct()) return;
+  playHumanSound("drop");
   await submitHumanLock(dropped(placementGeometry, human.board, human.active));
 }
 
@@ -2056,6 +2231,7 @@ async function submitHumanPenaltyTopOut() {
 function startHumanAction(action) {
   const handling = humanHandling(humanControls);
   if (inputHumanActive()) {
+    if (Object.hasOwn(INPUT_ACTION_SOUND_CUES, action)) playHumanSound(INPUT_ACTION_SOUND_CUES[action]);
     handleInputAction(action);
     return;
   }
@@ -2347,6 +2523,7 @@ function advanceStartCountdown() {
   if (countdown === null) return;
   const label = START_COUNTDOWN_LABELS[countdown.index] ?? null;
   renderStartCountdown(label);
+  if (label !== null) sound.play(label === "GO" ? "go" : "count");
   if (label === null) {
     startCountdown = null;
     return;
@@ -2868,6 +3045,7 @@ async function finishSeriesGame(view) {
     renderMatchSaveButton();
     return;
   }
+  playRoundResultSound(view);
   if (matchSeries === null) return;
   const generation = matchGeneration;
   elements["match-status"].textContent = "SAVING ROUND";
@@ -2928,6 +3106,13 @@ async function finishSeriesGame(view) {
   });
   renderMatchRunButton();
   renderMatchSaveButton();
+}
+
+/* A 1P game sounds its own result; a bot-only game sounds a win for either side. */
+function playRoundResultSound(view) {
+  const label = roundResultLabel(view);
+  if (label !== null) sound.play(({ WIN: "win", LOSE: "lose", DRAW: "draw" })[label] ?? "draw");
+  else sound.play(view.outcome.winnerBotId === null ? "draw" : "win");
 }
 
 async function finalizeCurrentRound() {
@@ -3200,14 +3385,17 @@ function matchSeriesActive() {
 function toggleMatchRun() {
   if (matchStarting || matchRoundFinalization !== null || seriesGamePreparing()) return;
   if (!matchSeriesActive()) {
+    sound.play("confirm");
     startMatch();
     return;
   }
   if (matchAutoplay) {
+    sound.play("pause");
     pauseMatchAutoplay();
     renderMatchStatus();
     return;
   }
+  sound.play("confirm");
   matchAutoplay = true;
   matchPlaybackDeadlineMs = performance.now();
   matchClock = setMatchClockRunning(matchClock, true, performance.now());
@@ -3232,7 +3420,10 @@ function toggleMatchRun() {
    so PAUSED is a suffix on it rather than a message that step would overwrite. */
 function renderMatchStatus() {
   const paused = matchSeriesActive() && !matchAutoplay && !matchStarting;
-  const parts = [matchRoundStatus, paused ? "PAUSED" : ""].filter((part) => part !== "");
+  // PPS BAND AUTO fell back during the round: the side now plays as with the band off (tooltip has the move).
+  const fallback = (lastMatchView?.bots ?? []).filter((bot) => bot.inputExecution?.ppsBandAuto === "fallback")
+    .map((bot) => `${bot.id.toUpperCase()}: RG-CB 失敗 → PPS BAND AUTO OFF の動きに切替`);
+  const parts = [matchRoundStatus, ...fallback, paused ? "PAUSED" : ""].filter((part) => part !== "");
   elements["match-status"].textContent = parts.join(" · ");
 }
 
@@ -3467,6 +3658,30 @@ function latestInputReplayWithinLimit(records) {
     if (text.length <= MATCH_REPLAY_IMPORT_LIMIT) return { text, rounds: records.length - first };
   }
   return null;
+}
+
+/* A replay file dropped anywhere on the page opens in the REPLAY tab, as the
+   tab's own file picker would. Any other dropped file is refused, rather than
+   letting the browser navigate away from the GUI to show it. */
+const REPLAY_DROP_EXTENSION = /\.(ttrm|json)$/i;
+
+function draggedFiles(event) {
+  return Array.from(event.dataTransfer?.types ?? []).includes("Files");
+}
+
+function handleReplayFileDragOver(event) {
+  if (!draggedFiles(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "copy";
+}
+
+function handleReplayFileDrop(event) {
+  if (!draggedFiles(event)) return;
+  event.preventDefault();
+  const file = Array.from(event.dataTransfer.files ?? []).find((entry) => REPLAY_DROP_EXTENSION.test(entry.name));
+  if (file === undefined) return;
+  showReplayTab();
+  openReplayFile(file, { latestRound: false });
 }
 
 // Keyboard focus would otherwise stay on the button inside the now-hidden MATCH panel.
@@ -3961,6 +4176,7 @@ function requestMatchPaint(view) {
 }
 
 function renderMatch(view) {
+  for (const cue of matchSoundCues(lastMatchView, view)) sound.play(cue.key, { side: cue.side });
   acceptMatchView(view);
   requestMatchPaint(view);
 }

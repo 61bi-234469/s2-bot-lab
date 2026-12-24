@@ -180,6 +180,10 @@ test("RG-CB (EXPERIMENTAL): starts a pool in rg-cb mode, coexists with RG on the
     rg: { mode: "rg-cb", decisions: 10, changed: 2, cbInvoked: 3, cbChanged: 1, ms: 350, cached: 4 },
   });
   assert.match(tooltip, /RG-CB（実験的）: 判断 10回 \/ 手を変えた 2回 \(20\.0%\)（うち CB 1回 \/ CB 発動 3回）/);
+  // A side whose band RG-CB failed during the round says from which move it plays without the band.
+  const fellBack = formatInputExecutionTooltip({ plannedLocks: 1, resolutionOutcomes: { preferred: 1, fallback: 0, notFound: 0, stale: 0 },
+    ppsBandAuto: "fallback", ppsBandFallback: { atTurn: 12, frame: 900, reason: "spike down" } });
+  assert.match(fellBack, /PPS BAND AUTO: RG-CB の探索が対局の途中で失敗したため、13 手目から OFF のときと同じ動きに切り替えました/);
 });
 
 // The band is the default of Sold Slear 1.6, so RG-CB that the band chose must not fail the round: without a spike pool

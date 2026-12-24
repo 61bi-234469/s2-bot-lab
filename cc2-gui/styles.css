@@ -38,6 +38,15 @@ h1::before { content: "> "; color: var(--green); }
 .subtitle { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
 .header-actions { display: flex; align-items: center; gap: 8px; }
 .help-button { padding: 4px 10px; font-size: 11px; }
+.sound-controls { display: flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--line); font-size: 11px; letter-spacing: .1em; }
+.sound-preset { display: flex; align-items: center; gap: 5px; color: var(--muted); }
+.sound-preset:has(option:checked:not([value=""])) { color: var(--text); }
+.sound-preset select { padding: 1px 4px; font-size: 11px; }
+/* The masthead keeps the list, the slider and HELP on one line each; on a narrow
+   page the actions wrap as whole items instead of breaking HELP in two. */
+.header-actions { flex-wrap: wrap; justify-content: flex-end; }
+.sound-controls, .help-button { white-space: nowrap; }
+.sound-controls input[type="range"] { width: 64px; }
 .engine-status { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border: 1px solid var(--line); color: var(--muted); font-size: 11px; letter-spacing: .1em; }
 .engine-status[hidden] { display: none; }
 .status-light { width: 7px; height: 7px; background: #4a504a; }
@@ -132,29 +141,31 @@ h1::before { content: "> "; color: var(--green); }
 .current-strip strong { color: var(--text); font-size: 11px; }
 /* Names whichever mino the field is highlighting right now. */
 .current-strip .placing { color: var(--cyan); }
+/* Wide enough for "L ← HOLD", so the centred strip does not shift sideways as
+   the held candidate changes between the CURRENT and the HOLD piece. */
+.current-strip #placing-piece { display: inline-block; min-width: 9.5ch; }
 .separator { color: var(--line); }
 
 .next-list { display: grid; }
 .next-item { min-height: 62px; display: grid; place-items: center; border-bottom: 1px solid var(--line-dim); }
 .next-item:last-child { border: 0; }
 
-.control-deck { display: grid; grid-template-columns: minmax(280px, 1fr) auto; gap: 14px 24px; padding: 13px 15px; border: 1px solid var(--line); background: var(--panel); }
-.suggestion-main { display: flex; align-items: baseline; gap: 10px; margin-top: 5px; }
+.control-deck { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(0, 1.5fr); gap: 12px 24px; align-items: start; margin-top: 14px; padding: 13px 15px; border: 1px solid var(--line); background: var(--panel); }
+/* The move and its detail keep one fixed height whatever row is held, so
+   clicking through the list never moves the lines under them. */
+.suggestion-main { display: grid; gap: 3px; margin-top: 5px; }
 .suggestion-main strong { font-size: clamp(18px, 2.4vw, 24px); font-weight: 700; letter-spacing: .04em; }
 .suggestion-main strong::before { content: "$ "; color: var(--green); font-weight: 400; }
-.suggestion-main span { color: var(--muted); font-size: 12px; }
+.suggestion-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggestion-main span { display: -webkit-box; overflow: hidden; min-height: calc(2 * 1.45em); color: var(--muted); font-size: 12px; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .metrics { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 9px; color: var(--muted); font-size: 10px; letter-spacing: .06em; }
 .metrics strong { color: var(--cyan); font-size: 11px; }
-.comparison-grid { display: grid; grid-template-columns: repeat(3, minmax(130px, 1fr)); gap: 0; margin-top: 11px; border: 1px solid var(--line); }
+.comparison-grid { display: grid; grid-template-columns: repeat(3, minmax(110px, 1fr)); gap: 0; border: 1px solid var(--line); }
 .comparison-grid > div { display: grid; gap: 3px; min-height: 54px; padding: 7px 9px; background: transparent; }
 .comparison-grid > div + div { border-left: 1px solid var(--line); }
 .comparison-grid span { color: var(--muted); font-size: 9px; letter-spacing: .06em; }
 .comparison-grid strong { color: var(--cyan); font-size: 14px; font-weight: 700; }
 .comparison-grid small { color: #5f665f; font-size: 10px; }
-.buttons { display: grid; grid-template-columns: repeat(2, minmax(110px, 1fr)); gap: 6px; }
-.buttons button { display: grid; gap: 2px; justify-items: start; text-align: left; }
-.buttons button .button-label { font-size: 11px; }
-.buttons button small { color: #565c56; font-size: 9px; font-weight: 400; letter-spacing: 0; }
 button { padding: 7px 11px; border: 1px solid var(--line); background: #161816; color: var(--text); font-size: 11px; font-weight: 700; letter-spacing: .06em; cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--text); background: #1f221f; }
 button:disabled { color: #4a504a; border-color: var(--line-dim); cursor: not-allowed; }
@@ -162,21 +173,58 @@ button.primary { border-color: var(--accent); background: transparent; color: va
 button.primary:hover:not(:disabled) { background: var(--accent); color: #100b00; }
 button[aria-pressed="true"] { border-color: var(--green); color: var(--green); }
 button.quiet { border-color: var(--line-dim); background: transparent; color: var(--muted); }
-.think-control { grid-column: 1 / -1; display: grid; grid-template-columns: auto 1fr; gap: 11px; align-items: center; color: var(--muted); font-size: 10px; letter-spacing: .08em; }
-.think-control[hidden] { display: none; }
-#reset-button { grid-column: 1 / -1; }
+/* SINGLE ANALYSIS: the bot and its settings sit in the same deck and
+   disclosure BOT vs BOT uses, so both tabs are set up the same way. */
+.analysis-deck { margin-top: 14px; padding: 11px 15px; border: 1px solid var(--line); background: var(--panel); }
+.analysis-controls .bot-picker-row { grid-template-columns: minmax(0, 1fr); }
+.analysis-controls .bot-picker > label { display: grid; gap: 4px; color: var(--muted); font-size: 9px; letter-spacing: .08em; }
+.analysis-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px 18px; padding: 4px 9px 9px; align-items: center; }
+.think-control { display: grid; grid-template-columns: auto 1fr; gap: 11px; align-items: center; color: var(--muted); font-size: 10px; letter-spacing: .08em; }
+.think-control-value { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 9px; align-items: center; }
+.think-control-value strong { color: var(--cyan); font-size: 11px; font-variant-numeric: tabular-nums; }
+.analysis-deck + .analysis-origin { margin-top: 12px; }
+/* The board and its transport on the left, the candidates beside them; the
+   list drops under the transport when the page is too narrow for both. */
+.analysis-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin-top: 14px; }
+.analysis-board .play-layout { margin: 4px auto 12px; }
+/* Laid out like REPLAY's transport: RESET, back, the main 進む, and AUTO. */
+.analysis-transport { display: grid; grid-template-columns: 1fr 1fr 1.8fr 1fr; gap: 6px; max-width: 540px; margin: 0 auto; }
+.analysis-transport button { display: grid; justify-items: center; align-content: center; gap: 2px; min-width: 0; padding: 7px 6px; }
+.analysis-transport .transport-icon { font-size: 15px; line-height: 1; letter-spacing: -.08em; }
+.analysis-transport .button-label { font-size: 11px; }
+.analysis-transport small { display: block; overflow: hidden; width: 100%; text-align: center; color: #6d746d; font-size: 9px; font-weight: 400; letter-spacing: 0; text-overflow: ellipsis; white-space: nowrap; }
+.analysis-transport #advance-button { padding: 9px 8px; border-width: 2px; }
+.analysis-transport #advance-button .transport-icon { font-size: 19px; }
+.analysis-transport #advance-button .button-label { font-size: 13px; letter-spacing: .12em; }
+.analysis-transport #advance-button small { color: var(--accent); }
+.analysis-transport #advance-button:hover:not(:disabled) small { color: #100b00; }
+.analysis-transport #advance-button:disabled small { color: #4a504a; }
+.analysis-transport button[aria-pressed="true"] small { color: var(--green); }
+/* The previous position's cards while the new one is searched: kept for their
+   height, dimmed and unclickable. */
+.candidate-list[data-stale="true"] { opacity: .35; pointer-events: none; }
+.candidate-hint { margin-top: 4px; color: #6d746d; font-size: 9px; line-height: 1.4; }
+@media (min-width: 1000px) {
+  .analysis-layout { grid-template-columns: minmax(0, 1fr) minmax(330px, 390px); align-items: start; }
+  .analysis-layout .candidate-deck { margin-top: 0; }
+  /* Beside the board the list is one column and scrolls within the board's
+     height, so the transport never moves when the list changes length. */
+  .analysis-layout .candidate-list { grid-template-columns: minmax(0, 1fr); max-height: calc(var(--cell) * 20 + 120px); overflow-y: auto; padding-right: 3px; }
+  .analysis-layout .candidate-thumb { width: 50px; height: 100px; }
+}
 input[type="range"] { accent-color: var(--accent); width: 100%; }
 
 /* The proposer's ranked root placements. Each row draws the same 20 visible
    rows the main field draws, at thumbnail scale, so a candidate is read against
    the stack it was proposed for rather than as a bare coordinate. */
-.candidate-deck { margin-top: 14px; padding: 13px 15px; border: 1px solid var(--line); background: var(--panel); }
-.candidate-deck[hidden] { display: none; }
-.candidate-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
-.candidate-heading > span { color: var(--muted); font-size: 10px; letter-spacing: .08em; }
+.candidate-deck { padding: 13px 15px; border: 1px solid var(--line); background: var(--panel); }
+/* The status sits under the label in a fixed three-line box, so a short
+   SEARCHING and a long result line take the same height. */
+.candidate-heading { display: grid; gap: 4px; }
+.candidate-heading > span { display: -webkit-box; overflow: hidden; min-height: calc(3 * 1.4em); color: var(--muted); font-size: 10px; line-height: 1.4; letter-spacing: .08em; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
 .candidate-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 7px; margin-top: 10px; }
 .candidate-item { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 9px; align-items: start; padding: 7px 8px; text-align: left; font-weight: 400; }
-.candidate-item[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.candidate-item[aria-pressed="true"] { border-color: var(--accent); background: #1c1a12; color: var(--accent); }
 .candidate-rank { grid-column: 1 / -1; color: var(--muted); font-size: 9px; letter-spacing: .1em; }
 .candidate-item[aria-pressed="true"] .candidate-rank { color: var(--accent); }
 .candidate-thumb { --grid-line: transparent; display: grid; grid-template-columns: repeat(10, 1fr); grid-template-rows: repeat(20, 1fr); width: 60px; height: 120px; border: 1px solid var(--line-dim); background: #050505; }
@@ -189,6 +237,20 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 .candidate-facts .candidate-score { color: var(--cyan); }
 .candidate-facts .candidate-reason { color: var(--red); }
 .candidate-item:disabled .candidate-thumb { opacity: .4; }
+/* The core's own choice and the move played in the replay are named on the row
+   rather than left to the order: the list is ordered by the AI's value, and
+   neither has to be first. */
+.candidate-badge { margin-left: 6px; padding: 0 4px; border: 1px solid var(--green); color: var(--green); letter-spacing: .04em; }
+.candidate-item[data-actual="true"] .candidate-badge:last-child { border-color: var(--cyan); color: var(--cyan); }
+.candidate-item[data-selected="true"] { border-color: var(--green); }
+.candidate-facts .candidate-ai { color: var(--green); }
+.candidate-share { display: grid; gap: 2px; }
+.candidate-share-bar { display: block; height: 3px; background: linear-gradient(to right, var(--green) var(--share), var(--line-dim) var(--share)); }
+.analysis-origin { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; padding: 9px 13px; border: 1px solid var(--cyan); background: var(--panel); }
+.analysis-origin[hidden] { display: none; }
+.analysis-origin > div { display: grid; gap: 2px; min-width: 0; }
+.analysis-origin strong { color: var(--cyan); font-size: 12px; letter-spacing: .04em; }
+.analysis-origin span { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
 
 .match-deck { margin-top: 14px; padding: 13px 15px; border: 1px solid var(--line); background: var(--panel); }
 .match-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
@@ -537,7 +599,7 @@ input[type="number"]:disabled { border-color: var(--line-dim); color: #4a504a; c
   .clear-info { padding: 0 7px 7px; font-size: 9px; }
   .next-item { min-height: 54px; }
   .control-deck { grid-template-columns: 1fr; }
-  .buttons { grid-template-columns: repeat(2, 1fr); }
+  .analysis-transport { grid-template-columns: 1fr 1fr 1.5fr 1fr; }
   .comparison-grid { grid-template-columns: 1fr; }
   .comparison-grid > div + div { border-left: 0; border-top: 1px solid var(--line); }
   .match-controls { grid-template-columns: 1fr 1fr; grid-template-rows: none; row-gap: 7px; }
@@ -612,6 +674,9 @@ input[type="number"]:disabled { border-color: var(--line-dim); color: #4a504a; c
 .replay-buttons { display: flex; align-items: end; justify-content: center; gap: 6px; margin-top: 2px; }
 .replay-buttons button { min-width: 46px; padding: 6px 9px; }
 .replay-buttons #replay-play { min-width: 92px; }
+.replay-buttons #replay-analyze { display: grid; justify-items: center; gap: 1px; min-width: 92px; padding: 3px 9px; border-color: var(--cyan); color: var(--cyan); }
+.replay-buttons #replay-analyze:disabled { border-color: var(--line); color: var(--muted); }
+.replay-buttons #replay-analyze small { color: var(--muted); font-size: 9px; font-weight: 400; letter-spacing: 0; }
 .replay-speed-control { display: grid; gap: 4px; width: 78px; color: var(--muted); font-size: 9px; letter-spacing: .08em; }
 .replay-deck .match-heading > span[data-state="FAILED"] { color: var(--red); }
 

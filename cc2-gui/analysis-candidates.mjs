@@ -8,7 +8,7 @@
  * and reads nothing outside the arguments it is handed.
  *
  * Nothing here decides or applies a move. A row is a proposal the viewer can
- * adopt; the deck's existing apply path remains the only thing that commits one.
+ * hold; the deck's 進む is the only thing that commits one.
  */
 
 import {
@@ -47,6 +47,31 @@ export function moveIdentity(move) {
 }
 
 /**
+ * Rows for an F14-core (champion family) bot, built on the host from the
+ * core's ranking and root values (`src-js/champion-analysis-candidates.mjs`).
+ * The AI's own numbers travel with the row; the S2 outcome is the row's
+ * verification, exactly as for the other proposers.
+ */
+export function championCandidateRowsForDeck(hostRows) {
+  const best = hostRows.find((row) => Number.isFinite(row.value))?.value ?? null;
+  return hostRows.map((row) => ({
+    move: row.verification?.move ?? row.move,
+    verification: row.verification ?? null,
+    reason: row.reason ?? null,
+    ai: {
+      cc2Rank: row.cc2Rank,
+      value: row.value,
+      valueGap: best === null || !Number.isFinite(row.value) ? null : row.value - best,
+      drawShare: row.drawShare,
+      solvency: row.solvency,
+      solvent: row.solvent,
+      selected: row.selected === true,
+      rescue: row.rescue === true,
+    },
+  }));
+}
+
+/**
  * The text of one row. A row whose witness the Simulator refused keeps its pose
  * and carries the refusal instead of an outcome, because "this candidate cannot
  * be verified" is itself what the list has to report.
@@ -62,7 +87,24 @@ export function describeCandidate(row, currentPiece) {
     outcome: null,
     score: null,
     reason: row.reason ?? null,
+    badges: [],
+    aiScore: null,
+    aiDetail: null,
+    searchShare: null,
+    solvency: null,
   };
+  const ai = row.ai ?? null;
+  if (ai !== null) {
+    if (ai.selected) summary.badges.push(ai.rescue ? "AI の選択 · RESCUE" : "AI の選択");
+    if (Number.isFinite(ai.value)) {
+      summary.aiScore = `CC2 ${ai.value.toFixed(2)}`;
+      summary.aiDetail = ai.valueGap === null || ai.valueGap === 0 ? "最高評価" : `差 ${ai.valueGap.toFixed(2)}`;
+    }
+    if (Number.isInteger(ai.cc2Rank)) summary.aiDetail = [summary.aiDetail, `CC2 順位 #${ai.cc2Rank + 1}`].filter(Boolean).join(" · ");
+    if (Number.isFinite(ai.drawShare)) summary.searchShare = ai.drawShare;
+    if (Number.isFinite(ai.solvency)) summary.solvency = { text: `SOLVENCY ${ai.solvency}`, solvent: ai.solvent !== false };
+  }
+  if (row.actual === true) summary.badges.push("実戦の手");
   if (row.verification === null) return summary;
   const lock = row.verification.transition.lockResult;
   const clear = clearLabel(lock.spin, lock.lines, lock.perfectClear) || "NO CLEAR";
@@ -72,7 +114,7 @@ export function describeCandidate(row, currentPiece) {
   return summary;
 }
 
-export function renderCandidateList(container, rows, { board, currentPiece, onSelect }) {
+export function renderCandidateList(container, rows, { board, currentPiece, onSelect, onCommit = null }) {
   container.replaceChildren(...rows.map((row, index) => {
     const item = document.createElement("button");
     item.type = "button";
@@ -80,31 +122,56 @@ export function renderCandidateList(container, rows, { board, currentPiece, onSe
     item.dataset.index = String(index);
     item.setAttribute("aria-pressed", "false");
 
+    const summary = describeCandidate(row, currentPiece);
     const rank = document.createElement("span");
     rank.className = "candidate-rank";
-    rank.textContent = `#${index + 1}`;
+    rank.append(`#${index + 1}`, ...summary.badges.map((badge) => line("span", badge, "candidate-badge")));
+    if (row.ai?.selected) item.dataset.selected = "true";
+    if (row.actual === true) item.dataset.actual = "true";
 
     const thumb = document.createElement("span");
     thumb.className = "candidate-thumb";
     renderCandidateThumbnail(thumb, board, row.move);
 
-    const summary = describeCandidate(row, currentPiece);
     const facts = document.createElement("span");
     facts.className = "candidate-facts";
     facts.append(
       line("strong", summary.piece),
       line("small", summary.position),
       ...(summary.fromHold ? [line("small", "← HOLD", "candidate-hold")] : []),
+      ...(summary.aiScore === null ? [] : [line("small", summary.aiScore, "candidate-ai")]),
+      ...(summary.aiDetail === null ? [] : [line("small", summary.aiDetail)]),
+      ...(summary.searchShare === null ? [] : [searchShareBar(summary.searchShare)]),
       ...(summary.outcome === null ? [] : [line("small", summary.outcome)]),
       ...(summary.score === null ? [] : [line("small", summary.score, "candidate-score")]),
+      ...(summary.solvency === null ? [] : [line("small", summary.solvency.text,
+        summary.solvency.solvent ? null : "candidate-reason")]),
       ...(summary.reason === null ? [] : [line("small", summary.reason, "candidate-reason")]),
     );
 
     item.append(rank, thumb, facts);
     if (row.verification === null) item.disabled = true;
-    else item.addEventListener("click", () => onSelect(index));
+    else {
+      item.addEventListener("click", () => onSelect(index));
+      // A double click plays the row at once; its two clicks have already
+      // selected it.
+      if (onCommit !== null) item.addEventListener("dblclick", () => onCommit(index));
+    }
     return item;
   }));
+}
+
+/* The share of the search's root draws a candidate received: how much of its
+   thinking the AI spent there, drawn as a bar so the list can be read at a
+   glance. */
+function searchShareBar(share) {
+  const wrap = document.createElement("span");
+  wrap.className = "candidate-share";
+  const bar = document.createElement("span");
+  bar.className = "candidate-share-bar";
+  bar.style.setProperty("--share", `${Math.max(0, Math.min(1, share)) * 100}%`);
+  wrap.append(bar, line("small", `探索 ${(share * 100).toFixed(1)}%`));
+  return wrap;
 }
 
 /** Marks whichever row the deck is currently holding as its proposal. */

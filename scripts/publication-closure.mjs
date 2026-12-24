@@ -53,6 +53,7 @@ const sharedBrowserModules = [
   "src-js/replay/pieces.mjs",
   "src-js/replay/replay-garbage.mjs",
   "src-js/replay/replay-timeline.mjs",
+  "src-js/replay/replay-analysis-position.mjs",
   "src-js/replay/replay-ir-validation.mjs",
 ];
 const fixedAssets = [
@@ -92,6 +93,8 @@ const fixedAssets = [
   "rust-toolchain.toml",
   // The hosted GUI's Cloudflare Worker (assets only), deployed by the Pages workflow.
   "wrangler.jsonc",
+  // Served as it is at the site root by scripts/assemble-site.mjs (Google Search Console ownership check).
+  "site-root/google47229da306c3f676.html",
   "third_party/fumen-mobile-fork/LICENSE.md",
   "third_party/triangle/LICENSE.md",
 ];

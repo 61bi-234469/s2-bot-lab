@@ -28,6 +28,7 @@ import {
   shownCombo,
 } from "./field-render.mjs";
 import { calculatePlayerMetrics } from "./player-metrics.mjs";
+import { replayAnalysisPosition, replayAnalysisTurn } from "/shared/replay-analysis-position.mjs";
 import { FIELD_HEIGHT, FIELD_WIDTH, pieceName } from "/shared/pieces.mjs";
 import { validateReplayIRDocument } from "/shared/replay-ir-validation.mjs";
 import { garbageViewAt, killerGarbageOf } from "/shared/replay-garbage.mjs";
@@ -74,8 +75,12 @@ let active = false;
    replaced must not overwrite the newer one. */
 let importId = 0;
 const lastRenderedIndex = { left: null, right: null };
+let analyzeHandler = null;
 
-export function initReplayView() {
+/* `onAnalyze` receives the replay position the left player faced before the
+   turn on screen, for SINGLE ANALYSIS to open. */
+export function initReplayView({ onAnalyze = null } = {}) {
+  analyzeHandler = onAnalyze;
   for (const node of document.querySelectorAll("[id^='replay-']")) elements[node.id] = node;
   elements["replay-file"].addEventListener("change", (event) => {
     const file = event.target.files?.[0] ?? null;
@@ -101,6 +106,7 @@ export function initReplayView() {
     const player = selfPlayer();
     if (player !== undefined) stepToPoint(lastPointIndex(player));
   });
+  elements["replay-analyze"].addEventListener("click", analyzeCurrentTurn);
   elements["replay-prev"].addEventListener("click", () => stepTurn(-1));
   elements["replay-next"].addEventListener("click", () => stepTurn(1));
   elements["replay-speed"].addEventListener("change", () => {
@@ -138,10 +144,10 @@ function handleKeyDown(event) {
 }
 
 /* A finished match's `.ttrm` is imported like a picked file, opening on the
-   latest round that verified. */
-export function openReplayFile(file) {
+   latest round that verified; a dropped file opens like a picked one. */
+export function openReplayFile(file, { latestRound = true } = {}) {
   elements["replay-file"].value = "";
-  return importFile(file, { latestRound: true });
+  return importFile(file, { latestRound });
 }
 
 async function importFile(file, { latestRound = false } = {}) {
@@ -343,6 +349,9 @@ function renderControls() {
   elements["replay-self"].disabled = ir === null;
   elements["replay-swap"].disabled = opponentPlayer() === undefined;
   elements["replay-clear"].disabled = ir === null;
+  const turn = replayAnalysisTurn({ selfIndex, turnStop });
+  elements["replay-analyze"].disabled = !ready || analyzeHandler === null || player === undefined
+    || turn < 1 || turn > player.locks.length;
   elements["replay-play"].textContent = playing ? "PAUSE" : "PLAY";
   elements["replay-play"].setAttribute("aria-pressed", String(playing));
 }
@@ -398,6 +407,25 @@ function seekTo(frame) {
   if (!playable() || !Number.isFinite(frame)) return;
   turnStop = false;
   setCursor(Math.round(frame));
+}
+
+/* The left player's next placement: just before it when turn stepping put the
+   cursor there, otherwise the one after the settled board on screen. */
+function analyzeCurrentTurn() {
+  const player = selfPlayer();
+  if (!playable() || player === undefined || analyzeHandler === null) return;
+  pausePlayback();
+  const turn = replayAnalysisTurn({ selfIndex, turnStop });
+  const result = replayAnalysisPosition(player, turn);
+  if (result.status !== "ready") {
+    setStatus("FAILED", `ANALYZE: ${result.message}`);
+    return;
+  }
+  analyzeHandler({
+    position: result.position,
+    source: { fileName, round: roundIndex + 1, generated: ir.meta.origin === "s2-bot-lab-generated",
+      optionWarnings: player.optionWarnings?.length ?? 0 },
+  });
 }
 
 /* Turn stepping is always based on the left player; the right one is followed

@@ -100,7 +100,8 @@ from PPS LIMIT at the start of the round: at 1 or below the side plays as with R
 and FRESH INCOMING on, above 1 up to 10 as with RG-CB on. It does nothing above PPS LIMIT 10, with
 PPS off, in turn matches, under FAIR COMPARISON, or when FRESH INCOMING, LOW PPS BOOST, RG, RG-CB,
 MULTITHREAD or PER-MOVE BUDGET is already on. If the RG-CB search cannot start, the round plays
-without the band. With it off and no other opt-in on, the champion plays as Sold Slear 1.5.
+without the band; if it fails during the round, that side plays on without the band from that move.
+With it off and no other opt-in on, the champion plays as Sold Slear 1.5.
 PER-MOVE BUDGET (EXPERIMENTAL) (off by default, on the current champion only) searches half of
 SELECTION LIMIT, counting search inherited from the previous move, then sets that move's limit from
 the gap between the best candidate's value and the next strictly lower one: half of SELECTION LIMIT

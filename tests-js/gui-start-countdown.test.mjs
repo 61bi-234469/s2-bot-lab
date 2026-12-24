@@ -37,6 +37,7 @@ function harness({ humanSide = 'left', inputMode = false } = {}) {
     outcome: { complete: false },
   };
   const context = vm.createContext({
+    sound: { play() { return false; } }, INPUT_ACTION_SOUND_CUES: {}, playHumanSound() {},
     INPUT_MATCH_ENDPOINT: '/api/input-match',
     matchStartInFlight: null,
     matchRoundFinalization: null,

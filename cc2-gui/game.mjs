@@ -82,6 +82,59 @@ export function createGame(seed = 0x5e2, { queueModel = QUEUE_MODE_LEGACY_LCG } 
   };
 }
 
+/**
+ * An analysis game that starts from a replay position
+ * (`src-js/replay/replay-analysis-position.mjs`).
+ *
+ * TETR.IO deals pieces from the Triangle 7-bag of the round seed. When that
+ * bag, advanced past the pieces already dealt, reproduces the recorded current
+ * piece and NEXT, the game keeps dealing from it, so later moves see the real
+ * queue. Otherwise the recorded pieces are kept and everything after them comes
+ * from the game's own generator, which `queueSource` reports.
+ */
+export function createGameFromReplayPosition(position, { clockFramesPerLock = 60 } = {}) {
+  const game = createGame();
+  const recorded = [position.current, ...position.next];
+  const bag = replayBagQueue(position, recorded);
+  game.board = position.board.map((row) => [...row]);
+  game.queue = bag?.queue ?? recorded;
+  game.hold = position.hold;
+  game.combo = position.combo;
+  game.s2.b2b = position.b2b;
+  game.s2.garbage = structuredClone(position.garbage);
+  game.s2.time = { ...game.s2.time, logicalFrame: position.frame, piecesPlaced: position.piecesPlaced };
+  game.s2.movement = { ...game.s2.movement, lastWasClear: position.lastWasClear };
+  game.s2.clock = { kind: "synthetic-fixed-lock-step", framesPerLock: clockFramesPerLock };
+  game.backToBack = position.b2b > 0;
+  game.lastClear = position.lastClear === null
+    ? ""
+    : clearLabel(position.lastClear.spin, position.lastClear.lines, position.lastClear.perfectClear);
+  game.pieces = position.piecesPlaced;
+  game.lines = position.totals.lines;
+  game.attack = position.totals.attack;
+  game.garbageCleared = position.totals.garbageCleared;
+  if (bag !== null) {
+    game.queueModel = QUEUE_MODE_TRIANGLE_7_BAG;
+    game.bagSeed = bag.bagSeed;
+  }
+  game.queueSource = bag !== null ? "replay-bag" : "recorded-then-generated";
+  game.toppedOut = game.board.slice(20).some((row) => row.some((cell) => cell !== null));
+  return game;
+}
+
+function replayBagQueue(position, recorded) {
+  if (position.bag?.type !== "7-bag") return null;
+  let generated;
+  try {
+    generated = initialTriangleQueue(position.bag.seed, Math.ceil((position.drawnBefore + recorded.length + 14) / 7));
+  } catch {
+    return null;
+  }
+  const dealt = generated.queue.slice(position.drawnBefore);
+  if (recorded.some((piece, index) => dealt[index] !== piece)) return null;
+  return { queue: dealt, bagSeed: generated.bagSeed };
+}
+
 function initialQueue(seed, bagCount) {
   const result = [];
   let value = seed >>> 0;

@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { ISOLATION_HEADERS, assembleSite, siteHeaders } from "../scripts/assemble-site.mjs";
+import { ISOLATION_HEADERS, SITE_ROOT_FILES, assembleSite, rootAssetName, siteHeaders } from "../scripts/assemble-site.mjs";
 
 function pageBuild(root, name, files = {}) {
   const dir = join(root, name);
@@ -87,4 +87,43 @@ test("wrangler.jsonc serves the assembled site as plain static assets", () => {
   assert.equal(config.main, undefined, "assets only: no Worker script");
   assert.deepEqual(config.assets, { directory: "./site", html_handling: "auto-trailing-slash", not_found_handling: "none" });
   assert.deepEqual(Object.keys(ISOLATION_HEADERS), ["Cross-Origin-Opener-Policy", "Cross-Origin-Embedder-Policy", "Cross-Origin-Resource-Policy"]);
+});
+
+test("the root files are served as they are at the site root, and never replace a file of the site", async () => {
+  const root = mkdtempSync(join(tmpdir(), "assemble-site-"));
+  try {
+    const stable = pageBuild(root, "stable", { "app.bundle.js": "stable" });
+    const preview = pageBuild(root, "preview");
+    // The repository's own root files, by default: the Search Console verification file, byte for byte, as the asset
+    // that auto-trailing-slash serves at /google47229da306c3f676.html itself (an asset of that name would redirect).
+    const out = await assembleSite({ stable, preview, out: join(root, "site"), isolateStable: true });
+    const verification = "google47229da306c3f676.html";
+    assert.equal(rootAssetName(verification), `${verification}.html`);
+    assert.equal(rootAssetName("robots.txt"), "robots.txt");
+    assert.deepEqual(readFileSync(join(out, `${verification}.html`)), readFileSync(join(SITE_ROOT_FILES, verification)));
+    assert.equal(readFileSync(join(out, `${verification}.html`), "utf8"), `google-site-verification: ${verification}`);
+    assert.equal(existsSync(join(out, verification)), false);
+    assert.equal(existsSync(join(out, "preview", `${verification}.html`)), false);
+    // A root file with the name of a stable file, the headers, or /preview/ is refused.
+    // A root file whose asset name (old.html.html) is a file of the stable build is refused too.
+    const stableWithAsset = pageBuild(root, "stable-asset", { "old.html.html": "x" });
+    const assetFiles = join(root, "root-asset");
+    mkdirSync(assetFiles);
+    writeFileSync(join(assetFiles, "old.html"), "x");
+    await assert.rejects(assembleSite({ stable: stableWithAsset, out, rootFiles: assetFiles }), /would replace a file of the site/);
+    for (const name of ["app.bundle.js", "index.html", "_headers", "preview"]) {
+      const files = join(root, `root-${name}`);
+      mkdirSync(files);
+      writeFileSync(join(files, name), "x");
+      await assert.rejects(assembleSite({ stable, preview, out, rootFiles: files }), /would replace a file of the site/);
+    }
+    // A refused assembly leaves the earlier one in place.
+    assert.equal(existsSync(join(out, `${verification}.html`)), true);
+    const nested = join(root, "root-nested");
+    mkdirSync(join(nested, "dir"), { recursive: true });
+    await assert.rejects(assembleSite({ stable, out, rootFiles: nested }), /is not a file/);
+    // No root files.
+    await assembleSite({ stable, out, rootFiles: null });
+    assert.equal(existsSync(join(out, `${verification}.html`)), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
