@@ -472,6 +472,7 @@ export function formatInputExecutionTooltip(inputExecution) {
     lines.push(inputExecution.ppsBandAuto === "rg-cb-fresh" ? "PPS BAND AUTO: PPS LIMIT 1 以下 → RG-CB（実験的）+ FRESH INCOMING の動き"
       : inputExecution.ppsBandAuto === "rg-cb" ? "PPS BAND AUTO: PPS LIMIT 1 より大きく 10 以下 → RG-CB（実験的）の動き"
       : inputExecution.ppsBandAuto === "unavailable" ? "PPS BAND AUTO: RG-CB の探索を起動できなかったため、この対局は OFF のときと同じ動きです"
+      : inputExecution.ppsBandAuto === "fallback" ? `PPS BAND AUTO: RG-CB の探索が対局の途中で失敗したため、${Number.isSafeInteger(inputExecution.ppsBandFallback?.atTurn) ? `${inputExecution.ppsBandFallback.atTurn + 1} 手目から` : "途中から"} OFF のときと同じ動きに切り替えました`
       : "PPS BAND AUTO: この設定では働きません");
   }
   // CRISIS PACE (present only where it applies): early locks and banked frames.

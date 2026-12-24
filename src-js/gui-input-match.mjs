@@ -413,6 +413,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             const played = lowPpsBoostedParameters(parameters[id], { turnMatch: turnMatch.enabled });
             lowPpsBoost[id] = played.selectionLimit !== parameters[id].selectionLimit ? played.selectionLimit : 0;
             parameters[id] = played;
+            // The parameters without the band get the same boost, so a side that falls back plays them as with the band off.
+            if (id in unbanded) unbanded[id] = lowPpsBoostedParameters(unbanded[id], { turnMatch: turnMatch.enabled });
           }
           // Off keeps the observed S2 gravity and garbage multiplier at their
           // starting values for the whole round; it changes no other rule and
@@ -433,9 +435,11 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           // that already has it. It is per-round: each game of an FT series and
           // each restart arrives here with its own seed.
           const handicapTerrain = handicap.enabled ? handicapColumnHeights(body.seed) : null;
-          // Any RG failure, a speculative one included, fails the round (the step loop throws session.failure).
+          // Any RG failure, a speculative one included, fails the round (the step loop throws session.failure), except on
+          // a side whose RG-CB PPS BAND AUTO chose: that side plays on without the band (bandFallback).
           const rgOwner = { session: null };
-          const rgFailed = (error) => { const s = rgOwner.session;
+          const rgFailed = (id) => (error) => { const s = rgOwner.session;
+            if (s && bandFallback(s, id, error)) return;
             if (s && !s.closed && !s.failure && s.round.status === 'active') {
               s.failure = `RG failed: ${error instanceof Error ? error.message : String(error)}`;
               // The round has failed: release its core sessions and spike pools now, not only on an explicit close.
@@ -489,7 +493,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             }
             if (!F14_CORE_TYPES.has(types[id]) || f14CoreBaseProfile(types[id]).profileId === PROFILE_B_PROFILE_ID) throw new Error(`RG needs a gated F14-core bot, not ${types[id]}`);
             return [id, createInputRg(spike, { onApply: championRgAudit ? (record) => championRgAudit(id, { kind: 'apply', ...record }) : null,
-              onPrepare: championRgAudit ? (record) => championRgAudit(id, { kind: 'prepare', ...record }) : null, onFailure: rgFailed,
+              onPrepare: championRgAudit ? (record) => championRgAudit(id, { kind: 'prepare', ...record }) : null, onFailure: rgFailed(id),
               wait: rgWait(id), rule: rgRule(id), ...(rgH1(id) ? { h1: true } : {}), ...(parameters[id].rgCbEnabled === true ? { balanced: true } : {}) })];
           }));
           const fresh = Object.fromEntries(IDS.map(id => [id, freshFor(parameters, id)]));
@@ -497,6 +501,9 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             CLEAR_SPECULATION_TYPES.has(types[id]) && (championClearSpeculationSide === null || championClearSpeculationSide === id)]));
           const crisisPace = Object.fromEntries(IDS.map(id => [id, types[id] !== 'human' && crisisPaceApplies(parameters[id], { turnMatch: turnMatch.enabled })]));
           current = { sessionId, keys: IDS.map(id => `${sessionId}/${id}`), types, parameters, turnMatch,
+            // A band side's parameters without the band, and its spike pool, for a fallback in the middle of the round.
+            unbanded: Object.fromEntries(Object.entries(unbanded).filter(([id]) => rg[id] !== null)),
+            bandPools: Object.fromEntries(IDS.filter(id => id in unbanded && rg[id] !== null).map(id => [id, spikes[id]])),
             // A turn match removes natural gravity: the piece then waits where
             // the player leaves it and only a hard drop locks it, which is the
             // movement contract a turn needs on this 60 Hz route too.
@@ -520,7 +527,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 // LOW PPS BOOST (present only while ON): the selections it raised this side to, 0 when it does not apply.
                 ...(id in lowPpsBoost ? { lowPpsBoostSelections: lowPpsBoost[id] } : {}),
                 // PPS BAND AUTO (present only while ON): the form it took, 'rg-cb-fresh', 'rg-cb' or 'none', or
-                // 'unavailable' when its RG-CB could not start and the side plays without the band.
+                // 'unavailable' when its RG-CB could not start and the side plays without the band, 'fallback' when its
+                // RG-CB failed during the round and the side played on without the band from that move (ppsBandFallback).
                 ...(id in ppsBand ? { ppsBandAuto: ppsBand[id] } : {}),
                 // CRISIS PACE (present only where it applies): locks before the nominal PPS deadline, the frames they
                 // were early by, and the frames banked by locking after it.
@@ -764,6 +772,25 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     },
   };
 
+  // PPS BAND AUTO chose RG-CB for this side and it failed during the round: from now on the side plays with the
+  // parameters it has with the band off (Sold Slear 1.5), its pool is closed, and its statistics record the move. A round
+  // that fell back mixes two forms, so its statistics say `ppsBandAuto: 'fallback'` instead of the band's form. False when
+  // the band did not choose the side's RG (RG or RG-CB turned on by itself): that failure still fails the round.
+  function bandFallback(session, id, error) {
+    if (!(id in (session.unbanded ?? {}))) return false;
+    if (session.rg[id] === null) return true;
+    session.rg[id] = null;
+    session.parameters[id] = session.unbanded[id];
+    session.fresh[id] = freshFor(session.parameters, id);
+    const pool = session.bandPools[id];
+    session.rgPools = session.rgPools.filter(p => p !== pool);
+    void Promise.resolve().then(() => pool.close()).catch(() => {});
+    const stats = session.diagnostics[id];
+    stats.ppsBandAuto = 'fallback';
+    stats.ppsBandFallback = { atTurn: session.round.lockCount(id), frame: session.round.frame,
+      reason: error instanceof Error ? error.message : String(error) };
+    return true;
+  }
   function live(session) { return current === session && !session.closed && !session.failure && session.round.status === 'active'; }
   function applyDueStallPenalty(session) {
     const stall = session.stallPenalty;
@@ -1056,7 +1083,12 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             rootChildValues = !usedRerank ? decided.diagnostics?.rootChildValues ?? null
               : speculationHit ? (await speculated.response)?.diagnostics?.rootChildValues ?? null : previousRoot;
             const rgStarted = now();
-            rgResult = await session.rg[id].apply(payload.request, decided, rootChildValues, ...(threat === undefined ? [] : [threat]));
+            try { rgResult = await session.rg[id].apply(payload.request, decided, rootChildValues, ...(threat === undefined ? [] : [threat])); }
+            catch (error) {
+              // PPS BAND AUTO's RG-CB failed: this move keeps the core's choice and the side plays on without the band.
+              if (!bandFallback(session, id, error)) throw error;
+              rgResult = { applicable: false, reason: 'band-fallback', choice: null, cached: false };
+            }
             const d = session.diagnostics[id].rg;
             const rgMs = Math.max(0, now() - rgStarted);
             d.decisions++; d.ms += rgMs;

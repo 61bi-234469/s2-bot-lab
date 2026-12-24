@@ -3418,7 +3418,10 @@ function toggleMatchRun() {
    so PAUSED is a suffix on it rather than a message that step would overwrite. */
 function renderMatchStatus() {
   const paused = matchSeriesActive() && !matchAutoplay && !matchStarting;
-  const parts = [matchRoundStatus, paused ? "PAUSED" : ""].filter((part) => part !== "");
+  // PPS BAND AUTO fell back during the round: the side now plays as with the band off (tooltip has the move).
+  const fallback = (lastMatchView?.bots ?? []).filter((bot) => bot.inputExecution?.ppsBandAuto === "fallback")
+    .map((bot) => `${bot.id.toUpperCase()}: RG-CB 失敗 → PPS BAND AUTO OFF の動きに切替`);
+  const parts = [matchRoundStatus, ...fallback, paused ? "PAUSED" : ""].filter((part) => part !== "");
   elements["match-status"].textContent = parts.join(" · ");
 }
 
