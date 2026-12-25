@@ -428,52 +428,39 @@
           </div>
           <span id="replay-status">NO FILE</span>
         </div>
-        <div class="match-controls replay-source">
+        <div class="replay-source">
           <label class="replay-file-control">
             <span>リプレイファイル</span>
             <input id="replay-file" type="file" accept=".ttrm,.json,application/json">
           </label>
-          <div class="bot-picker">
-            <label for="replay-round">ROUND</label>
-            <select id="replay-round" disabled></select>
-          </div>
-          <div class="bot-picker">
-            <label for="replay-self">LEFT PLAYER</label>
-            <select id="replay-self" disabled></select>
-          </div>
-          <button id="replay-swap" type="button" disabled>SWAP</button>
           <button id="replay-clear" class="quiet" type="button" disabled>CLEAR</button>
         </div>
         <output id="replay-summary" class="match-summary">NO REPLAY LOADED</output>
-        <div class="replay-transport">
-          <input id="replay-seek" class="replay-seek" type="range" min="0" max="1" step="1" value="0" aria-label="再生位置" disabled>
-          <canvas id="replay-markers" class="replay-markers" width="1000" height="6" aria-hidden="true"></canvas>
-          <div class="replay-time">
-            <span id="replay-time-current">0:00.0</span>
-            <span id="replay-turn">TURN 0 / 0</span>
-            <span id="replay-time-total">0:00.0</span>
+        <div class="replay-round-row">
+          <span id="replay-round-label">ROUND</span>
+          <div id="replay-rounds" class="replay-rounds" role="group" aria-labelledby="replay-round-label"></div>
+          <div id="replay-round-picker" class="replay-round-picker" hidden>
+            <button id="replay-round-prev" type="button" aria-label="前のラウンド">◀</button>
+            <select id="replay-round" aria-labelledby="replay-round-label"></select>
+            <button id="replay-round-next" type="button" aria-label="次のラウンド">▶</button>
           </div>
-          <div class="replay-buttons">
-            <button id="replay-first" type="button" disabled aria-label="開始位置へ">|◀</button>
-            <button id="replay-prev" type="button" disabled aria-label="前の手番へ">◀◀</button>
-            <button id="replay-play" class="primary" type="button" disabled aria-pressed="false">PLAY</button>
-            <button id="replay-next" type="button" disabled aria-label="次の手番へ">▶▶</button>
-            <button id="replay-last" type="button" disabled aria-label="終端へ">▶|</button>
-            <button id="replay-analyze" type="button" disabled title="左のプレイヤーが次に置く手の直前の局面を SINGLE ANALYSIS で開きます">ANALYZE<small>この局面を解析</small></button>
-            <label class="replay-speed-control">SPEED
-              <select id="replay-speed">
-                <option value="0.25">x0.25</option>
-                <option value="0.5">x0.5</option>
-                <option value="1" selected>x1</option>
-                <option value="2">x2</option>
-                <option value="4">x4</option>
-              </select>
-            </label>
+        </div>
+        <div class="replay-sides">
+          <div class="replay-side">
+            <small>LEFT</small>
+            <strong id="replay-left-name">—</strong>
+            <span id="replay-left-result" class="replay-result"></span>
+          </div>
+          <button id="replay-swap" type="button" disabled aria-label="左右を入れ替える" title="左右を入れ替える"><b>⇄</b><span>左右入替</span></button>
+          <div class="replay-side">
+            <small>RIGHT</small>
+            <strong id="replay-right-name">—</strong>
+            <span id="replay-right-result" class="replay-result"></span>
           </div>
         </div>
         <div class="match-fields">
           <article class="match-player">
-            <header><strong id="replay-left-name">LEFT</strong><span id="replay-left-stats">0 ATK · 0 LINES</span></header>
+            <header><span id="replay-left-stats">0 ATK · 0 LINES</span></header>
             <div class="match-body">
               <div class="match-rail">
                 <span class="rail-label">HOLD</span>
@@ -496,11 +483,10 @@
               </div>
             </div>
             <footer><span id="replay-left-score">—</span><time id="replay-left-clock">0:00.0</time></footer>
-            <dl class="match-metrics" id="replay-left-metrics" aria-label="Left player detailed metrics"></dl>
           </article>
           <div class="versus-mark">VS</div>
           <article class="match-player">
-            <header><strong id="replay-right-name">RIGHT</strong><span id="replay-right-stats">0 ATK · 0 LINES</span></header>
+            <header><span id="replay-right-stats">0 ATK · 0 LINES</span></header>
             <div class="match-body">
               <div class="match-rail">
                 <span class="rail-label">HOLD</span>
@@ -523,8 +509,45 @@
               </div>
             </div>
             <footer><span id="replay-right-score">—</span><time id="replay-right-clock">0:00.0</time></footer>
-            <dl class="match-metrics" id="replay-right-metrics" aria-label="Right player detailed metrics"></dl>
           </article>
+        </div>
+        <div class="replay-transport">
+          <div class="replay-timeline">
+            <input id="replay-seek" class="replay-seek" type="range" min="0" max="1" step="1" value="0" aria-label="再生位置" disabled>
+            <div class="replay-band-labels"><span>左</span><span>右</span></div>
+            <div id="replay-bands" class="replay-bands" aria-hidden="true">
+              <canvas id="replay-left-markers" class="replay-markers" width="1000" height="6"></canvas>
+              <canvas id="replay-right-markers" class="replay-markers" width="1000" height="6"></canvas>
+              <i id="replay-playhead" class="replay-playhead"></i>
+            </div>
+            <div class="replay-time">
+              <span id="replay-time-current">0:00.0</span>
+              <span id="replay-turn">左の手番 0 / 0</span>
+              <span class="replay-legend"><i data-kind="tank"></i>せり上がり <i data-kind="cancel"></i>相殺</span>
+              <span id="replay-time-total">0:00.0</span>
+            </div>
+          </div>
+          <div class="replay-buttons">
+            <button id="replay-first" type="button" disabled aria-label="開始位置へ">|◀</button>
+            <button id="replay-prev" type="button" disabled aria-label="前の手番へ">◀◀</button>
+            <button id="replay-play" class="primary" type="button" disabled aria-pressed="false">PLAY</button>
+            <button id="replay-next" type="button" disabled aria-label="次の手番へ">▶▶</button>
+            <button id="replay-last" type="button" disabled aria-label="終端へ">▶|</button>
+            <button id="replay-analyze" type="button" disabled title="左のプレイヤーが次に置く手の直前の局面を SINGLE ANALYSIS で開きます">ANALYZE<small>左の局面を解析</small></button>
+            <label class="replay-speed-control">SPEED
+              <select id="replay-speed">
+                <option value="0.25">x0.25</option>
+                <option value="0.5">x0.5</option>
+                <option value="1" selected>x1</option>
+                <option value="2">x2</option>
+                <option value="4">x4</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="replay-metrics">
+          <dl class="match-metrics" id="replay-left-metrics" aria-label="Left player detailed metrics"></dl>
+          <dl class="match-metrics" id="replay-right-metrics" aria-label="Right player detailed metrics"></dl>
         </div>
       </section>
     </div>
@@ -664,8 +687,10 @@
             <h3>REPLAY（リプレイ再生）</h3>
             <ul>
               <li><code>.ttrm</code> か <code>.json</code> を読み込んで再生</li>
-              <li><strong>PLAY</strong>：再生／一時停止、◀◀ ▶▶：手番送り、<strong>SPEED</strong>：速度</li>
-              <li>マーカー：赤＝せり上がったガベージ、緑＝相殺したガベージ</li>
+              <li><strong>PLAY</strong>（Space）：再生／一時停止、◀◀ ▶▶（← →）：左のプレイヤーの手番送り、<strong>SPEED</strong>：速度</li>
+              <li><strong>ROUND</strong>：番号の横は、いまの左右どちらが勝ったか。1段に収まらない数のときはプルダウンになり、◀ ▶ で前後のラウンドへ移る</li>
+              <li><strong>⇄ 左右入替</strong>：再生位置はそのままで左右の盤面を入れ替える。手番送りと ANALYZE は左のプレイヤーが対象</li>
+              <li>シークバー下のマーカー：左右それぞれの、赤＝せり上がったガベージ、緑＝相殺したガベージ。マーカーの欄もクリックやドラッグでその位置へ移動できる</li>
               <li><strong>ANALYZE</strong>：左のプレイヤーが次に置く手の直前の局面を SINGLE ANALYSIS で開く（盤面・HOLD・NEXT・B2B・COMBO・受信中ガベージ）</li>
             </ul>
             <h4>補足</h4>

@@ -7,7 +7,7 @@
  * round trip: the cursor is a frame, and every panel is a function of it.
  *
  * The controls follow the `fumen-mobile-fork` replay screen: one timeline over
- * the shared frame axis with the tank/cancel marker band under it, play/pause,
+ * the shared frame axis with a tank/cancel marker band per side, play/pause,
  * turn stepping that lands just before the placement settles, and x0.25-x4.
  */
 
@@ -82,23 +82,49 @@ let analyzeHandler = null;
 export function initReplayView({ onAnalyze = null } = {}) {
   analyzeHandler = onAnalyze;
   for (const node of document.querySelectorAll("[id^='replay-']")) elements[node.id] = node;
-  elements["replay-file"].addEventListener("change", (event) => {
+  elements["replay-file"].addEventListener("change", async (event) => {
     const file = event.target.files?.[0] ?? null;
-    if (file !== null) importFile(file);
+    if (file === null) return;
+    await importFile(file);
+    // Left on the file field, Space would reopen the picker instead of playing.
+    if (playable() && document.activeElement === elements["replay-file"]) {
+      elements["replay-play"].focus({ preventScroll: true });
+    }
   });
   elements["replay-clear"].addEventListener("click", clearReplay);
+  elements["replay-rounds"].addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (button !== null) selectRound(Number(button.dataset.round));
+  });
   elements["replay-round"].addEventListener("change", () => {
     selectRound(Number(elements["replay-round"].value));
   });
-  elements["replay-self"].addEventListener("change", () => {
-    selectSelf(elements["replay-self"].value);
-  });
+  elements["replay-round-prev"].addEventListener("click", () => selectRound(roundIndex - 1));
+  elements["replay-round-next"].addEventListener("click", () => selectRound(roundIndex + 1));
+  // The row's width also goes from 0 to its real value when the tab is shown.
+  let fittedWidth = -1;
+  new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width === fittedWidth) return;
+    fittedWidth = entry.contentRect.width;
+    fitRounds();
+  }).observe(elements["replay-rounds"].parentElement);
   elements["replay-swap"].addEventListener("click", () => {
     const opponent = opponentPlayer();
     if (opponent !== undefined) selectSelf(opponent.id);
   });
   elements["replay-seek"].addEventListener("input", () => {
     seekTo(Number(elements["replay-seek"].value));
+  });
+  // The marker bands are part of the seek bar: a press jumps there and a drag
+  // follows the pointer, also when it leaves the bands.
+  const bands = elements["replay-bands"];
+  bands.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || !playable()) return;
+    bands.setPointerCapture(event.pointerId);
+    seekTo(bandFrameAt(event.clientX));
+  });
+  bands.addEventListener("pointermove", (event) => {
+    if (bands.hasPointerCapture(event.pointerId)) seekTo(bandFrameAt(event.clientX));
   });
   elements["replay-play"].addEventListener("click", togglePlayback);
   elements["replay-first"].addEventListener("click", () => stepToPoint(0));
@@ -124,10 +150,14 @@ export function setReplayActive(next) {
 }
 
 // A focused mode tab keeps its own keys: Space selects it and the arrows move
-// between tabs, which ▶ REPLAY relies on after it hands focus to the tab.
+// between tabs, which ▶ REPLAY relies on after it hands focus to the tab. The
+// seek bar, SPEED and the ROUND list are the exception among the fields: they keep
+// focus after a mouse use, so Space and ← → stay with playback and ↑ ↓ still
+// changes them.
 function handleKeyDown(event) {
   if (!active || event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.target instanceof Element &&
+      event.target.closest("#replay-seek, #replay-speed, #replay-round") === null &&
       event.target.closest("input, select, textarea, [contenteditable='true'], [role='tab']") !== null) {
     return;
   }
@@ -220,6 +250,8 @@ function fail(id, stage, message) {
   ir = null;
   setStatus("FAILED", `${stage}: ${message}`);
   elements["replay-summary"].textContent = `IMPORT FAILED · ${stage} · ${message}`;
+  renderRounds();
+  fitRounds();
   renderControls();
   return undefined;
 }
@@ -237,9 +269,9 @@ function adopt(imported, name, latestRound = false) {
   cursorFrame = 0;
   selfIndex = 0;
   turnStop = false;
-  fillSelectors();
   setStatus("READY", `${name} · ${ir.rounds.length} ROUNDS · ${ir.meta.parseMs}ms`);
-  renderMarkers();
+  renderRoundView();
+  fitRounds();
   render();
 }
 
@@ -247,7 +279,7 @@ function defaultSelfId() {
   const round = currentRound();
   const users = ir?.meta.users ?? [];
   const inRound = users.find((user) => round?.players.some((player) => player.id === user.id));
-  return inRound?.id ?? round?.players[0]?.id ?? null;
+  return inRound?.id ?? round?.players[0]?.id ?? users[0]?.id ?? null;
 }
 
 function clearReplay() {
@@ -257,6 +289,8 @@ function clearReplay() {
   fileName = "";
   elements["replay-file"].value = "";
   elements["replay-summary"].textContent = "NO REPLAY LOADED";
+  renderRounds();
+  fitRounds();
   setStatus("IDLE", "NO FILE");
   renderControls();
 }
@@ -289,12 +323,14 @@ function selectRound(next) {
   if (ir === undefined || ir === null || !Number.isInteger(next) || ir.rounds[next] === undefined) return;
   pausePlayback();
   roundIndex = next;
-  if (!currentRound().players.some((player) => player.id === selfId)) selfId = defaultSelfId();
+  // A round that failed to import may list no players; the sides stay as they
+  // were, since the other rounds' results are labelled from them.
+  const { players } = currentRound();
+  if (players.length > 0 && !players.some((player) => player.id === selfId)) selfId = defaultSelfId();
   cursorFrame = 0;
   selfIndex = 0;
   turnStop = false;
-  fillSelectors();
-  renderMarkers();
+  renderRoundView();
   render();
 }
 
@@ -305,30 +341,65 @@ function selectSelf(playerId) {
   // The frame is the shared axis, so swapping sides keeps the moment in view.
   turnStop = false;
   selfIndex = selfPlayer() === undefined ? 0 : indexAtFrame(selfPlayer(), cursorFrame);
-  fillSelectors();
-  renderMarkers();
+  renderRoundView();
   render();
 }
 
-function fillSelectors() {
-  const round = currentRound();
-  elements["replay-round"].replaceChildren(...(ir?.rounds ?? []).map((entry, index) => {
-    const option = document.createElement("option");
-    const winner = entry.players.find((player) => player.id === entry.result.winnerId);
-    option.value = String(index);
-    option.textContent = entry.status === "ok"
-      ? `ROUND ${index + 1}${winner === undefined ? "" : ` · ${winner.username} WIN`}`
-      : `ROUND ${index + 1} · ${entry.failure?.stage ?? "failed"}`;
-    option.selected = index === roundIndex;
-    return option;
-  }));
-  elements["replay-self"].replaceChildren(...(round?.players ?? []).map((player) => {
-    const option = document.createElement("option");
-    option.value = player.id;
-    option.textContent = player.username;
-    option.selected = player.id === selfId;
-    return option;
-  }));
+/* Everything that depends on the round and the sides but not on the cursor. */
+function renderRoundView() {
+  renderRounds();
+  renderSideHeading("left", selfPlayer());
+  renderSideHeading("right", opponentPlayer());
+  renderMarkers();
+}
+
+/* One button and one list entry per round, updated in place so the control in
+   use keeps its focus. The winner is given as a side, so it follows a swap and
+   needs no name. */
+function renderRounds() {
+  const group = elements["replay-rounds"];
+  const list = elements["replay-round"];
+  const rounds = ir?.rounds ?? [];
+  if (group.children.length !== rounds.length) {
+    group.replaceChildren(...rounds.map((_, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.round = String(index);
+      button.append(String(index + 1), document.createElement("small"));
+      return button;
+    }));
+    list.replaceChildren(...rounds.map((_, index) => new Option("", String(index))));
+  }
+  rounds.forEach((entry, index) => {
+    const button = group.children[index];
+    button.lastChild.textContent = roundResultText(entry);
+    button.title = entry.status === "ok" ? "" : entry.failure?.stage ?? "failed";
+    button.setAttribute("aria-pressed", String(index === roundIndex));
+    list.options[index].textContent = `${index + 1} / ${rounds.length} ${roundResultText(entry)}`;
+  });
+  list.value = String(roundIndex);
+  elements["replay-round-prev"].disabled = roundIndex <= 0;
+  elements["replay-round-next"].disabled = roundIndex >= rounds.length - 1;
+}
+
+/* The buttons stay while they fit on one line; a longer series (FIRST TO goes up
+   to 100) gets the list. Whether they fit is measured, not counted, so a phone
+   switches earlier than a wide window. */
+function fitRounds() {
+  const group = elements["replay-rounds"];
+  const picker = elements["replay-round-picker"];
+  picker.hidden = true;
+  group.hidden = false;
+  const wrapped = group.childElementCount > 1 &&
+    group.lastElementChild.offsetTop > group.firstElementChild.offsetTop;
+  group.hidden = wrapped;
+  picker.hidden = !wrapped;
+}
+
+function roundResultText(entry) {
+  if (entry.status !== "ok") return "再生不可";
+  if (!entry.players.some((player) => player.id === entry.result.winnerId)) return "";
+  return entry.result.winnerId === selfId ? "左勝" : "右勝";
 }
 
 function setStatus(state, text) {
@@ -345,8 +416,6 @@ function renderControls() {
   elements["replay-prev"].disabled = !ready || selfIndex <= 0;
   elements["replay-next"].disabled = !ready || player === undefined || selfIndex >= lastPointIndex(player);
   elements["replay-last"].disabled = elements["replay-next"].disabled;
-  elements["replay-round"].disabled = ir === null;
-  elements["replay-self"].disabled = ir === null;
   elements["replay-swap"].disabled = opponentPlayer() === undefined;
   elements["replay-clear"].disabled = ir === null;
   const turn = replayAnalysisTurn({ selfIndex, turnStop });
@@ -409,6 +478,11 @@ function seekTo(frame) {
   setCursor(Math.round(frame));
 }
 
+function bandFrameAt(clientX) {
+  const { left, width } = elements["replay-bands"].getBoundingClientRect();
+  return Math.min(1, Math.max(0, (clientX - left) / width)) * endFrame();
+}
+
 /* The left player's next placement: just before it when turn stepping put the
    cursor there, otherwise the one after the settled board on screen. */
 function analyzeCurrentTurn() {
@@ -467,13 +541,14 @@ function render() {
   const frame = cursorFrame;
   elements["replay-seek"].max = String(Math.max(1, end));
   elements["replay-seek"].value = String(Math.round(frame));
+  elements["replay-playhead"].style.left = `${frame / Math.max(1, end) * 100}%`;
   elements["replay-time-current"].textContent = formatFrameTime(frame);
   elements["replay-time-total"].textContent = formatFrameTime(end);
   // A replay cursor is on the shared frame axis, but turn stepping and its
-  // count belong to the selected player. Name that player here so a placement
-  // on the other field is not mistaken for the displayed turn number.
-  elements["replay-turn"].textContent = `${self.username} · TURN ${Math.min(selfIndex, self.locks.length)} / ${self.locks.length}`;
-  elements["replay-summary"].textContent = summaryText(round, self, opponent);
+  // count belong to the left player. Say so here so a placement on the other
+  // field is not mistaken for the displayed turn number.
+  elements["replay-turn"].textContent = `左の手番 ${Math.min(selfIndex, self.locks.length)} / ${self.locks.length}`;
+  elements["replay-summary"].textContent = summaryText(round, self);
 
   // Only the stepped side is shown just before its placement settles: the
   // opponent has its own turn numbering and is followed on the frame axis.
@@ -482,23 +557,39 @@ function render() {
   if (opponent !== undefined) renderSide("right", opponent, undefined, undefined, frame);
 }
 
-function summaryText(round, self, opponent) {
+/* What the file is and how far it was checked. The file name is in the status
+   line and each side's result is over its own board. */
+function summaryText(round, self) {
   const generated = ir.meta.origin === "s2-bot-lab-generated";
-  const parts = [`${fileName || "REPLAY"} · ${generated ? "BOT LAB GENERATED · INPUT REPLAY" : ir.meta.gamemode || "game"}`];
+  const parts = [generated ? "BOT LAB GENERATED · INPUT REPLAY" : ir.meta.gamemode || "game"];
   if (ir.meta.origin === "s2-bot-match/1") {
     parts.push("SYNTHETIC CLOCK · NO INPUT LOG · NOT EVIDENCE");
   }
   if (self.verification?.scope === "pieces-lines-sent") parts.push("IMPORT CHECK: PIECES / LINES / SENT ONLY");
-  const winner = round.players.find((player) => player.id === round.result.winnerId);
-  parts.push(winner === undefined ? "NO WINNER RECORDED" : `WINNER ${winner.username}`);
-  for (const player of [self, opponent]) {
-    if (player === undefined) continue;
-    const killer = killerGarbageOf(player);
-    parts.push(`${player.username}: ${player.locks.length} PIECES · ${player.terminal.reason.toUpperCase()}`
-      + (killer === undefined ? "" : ` · KILLED BY ${killer.amount} ROWS @ COL ${killer.column + 1}`));
-  }
+  if (!round.players.some((player) => player.id === round.result.winnerId)) parts.push("NO WINNER RECORDED");
   if (self.optionWarnings.length > 0) parts.push(`OPTION WARNINGS ${self.optionWarnings.length}`);
   return parts.join(" | ");
+}
+
+/* The player's own colour comes from the file's order, not the side, so it
+   crosses over with the name on a swap. */
+function renderSideHeading(side, player) {
+  const round = currentRound();
+  const name = elements[`replay-${side}-name`];
+  const result = elements[`replay-${side}-result`];
+  name.textContent = player?.username ?? "—";
+  name.title = player?.username ?? "";
+  name.dataset.player = String(ir.meta.users.findIndex((user) => user.id === player?.id));
+  const known = player !== undefined && round.status === "ok";
+  result.textContent = known ? sideResultText(round, player) : "";
+  result.dataset.result = known && player.id === round.result.winnerId ? "win" : "";
+}
+
+function sideResultText(round, player) {
+  if (player.id === round.result.winnerId) return "WIN";
+  const killer = killerGarbageOf(player);
+  return player.terminal.reason.toUpperCase()
+    + (killer === undefined ? "" : ` · KILLED BY ${killer.amount} ROWS @ COL ${killer.column + 1}`);
 }
 
 function renderSide(side, player, visualOverride, confirmedIndex, frame) {
@@ -508,7 +599,6 @@ function renderSide(side, player, visualOverride, confirmedIndex, frame) {
   const garbage = garbageViewAt(player, Math.floor(frame));
   const lines = player.locks.slice(0, stats.placed).reduce((total, lock) => total + lock.clear.lines, 0);
 
-  elements[`replay-${side}-name`].textContent = `${side.toUpperCase()} · ${player.username}`;
   elements[`replay-${side}-stats`].textContent =
     `${stats.attack} ATK · ${lines} LINES · ${stats.garbageCleared} DS · ☢ ${garbage.gauge} · ☢↓ ${stats.tanked}`;
   renderMatchField(
@@ -613,20 +703,21 @@ function settledPlacement(player, index, field) {
   return intact ? lock.cells : [];
 }
 
-/* Tank and cancel marks over the shared frame axis, drawn for the left player.
+/* Tank and cancel marks over the shared frame axis, one band per side.
    Receives are deliberately not drawn: an attack that was never resolved is not
    something that happened to the board. */
 function renderMarkers() {
-  const canvas = elements["replay-markers"];
-  const context = canvas.getContext("2d");
-  context.clearRect(0, 0, canvas.width, canvas.height);
-  const player = selfPlayer();
   const end = endFrame();
-  if (player === undefined || end <= 0) return;
-  for (const event of player.garbageEvents) {
-    if (event.kind !== "tank" && event.kind !== "cancel") continue;
-    context.fillStyle = event.kind === "tank" ? "#e0525f" : "#3fbf7f";
-    const x = Math.min(canvas.width - 2, Math.max(0, Math.round(event.frame / end * canvas.width)));
-    context.fillRect(x, 0, 2, canvas.height);
+  for (const [side, player] of [["left", selfPlayer()], ["right", opponentPlayer()]]) {
+    const canvas = elements[`replay-${side}-markers`];
+    const context = canvas.getContext("2d");
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    if (player === undefined || end <= 0) continue;
+    for (const event of player.garbageEvents) {
+      if (event.kind !== "tank" && event.kind !== "cancel") continue;
+      context.fillStyle = event.kind === "tank" ? "#e0525f" : "#3fbf7f";
+      const x = Math.min(canvas.width - 2, Math.max(0, Math.round(event.frame / end * canvas.width)));
+      context.fillRect(x, 0, 2, canvas.height);
+    }
   }
 }

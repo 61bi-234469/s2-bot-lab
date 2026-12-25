@@ -16,12 +16,12 @@ const pagesBuild = read("../scripts/build-pages.mjs");
 const ids = new Set([...markup.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
 
 test("replay summary distinguishes generated inputs, legacy records, and aggregate import checks", () => {
-  const context = vm.createContext({ fileName: "", ir: { meta: { gamemode: "league" } }, killerGarbageOf: () => undefined });
+  const context = vm.createContext({ ir: { meta: { gamemode: "league" } } });
   vm.runInContext(replayView.match(/function summaryText\([\s\S]*?^}/m)[0], context);
   const player = { id: "left", username: "left", locks: [], terminal: { reason: "top-out" },
     optionWarnings: [], verification: { scope: "pieces-lines-sent" } };
   const round = { players: [player], result: { winnerId: null } };
-  assert.match(context.summaryText(round, player), /REPLAY · league/);
+  assert.match(context.summaryText(round, player), /^league \|/);
   context.ir.meta.origin = "s2-bot-lab-generated";
   const generated = context.summaryText(round, player);
   assert.match(generated, /BOT LAB GENERATED · INPUT REPLAY/);
@@ -193,8 +193,74 @@ test("a proposal failure stops autoplay before the series can score a draw", () 
 test("the replay turn readout identifies whose turn it counts", () => {
   assert.match(
     replayView,
-    /replay-turn"\]\.textContent = `\$\{self\.username\} · TURN \$\{Math\.min\(selfIndex, self\.locks\.length\)\}/,
+    /replay-turn"\]\.textContent = `左の手番 \$\{Math\.min\(selfIndex, self\.locks\.length\)\}/,
   );
+});
+
+test("the marker bands seek on the slider's frame axis and stop at its ends", () => {
+  const context = vm.createContext({ endFrame: () => 6000,
+    elements: { "replay-bands": { getBoundingClientRect: () => ({ left: 100, width: 500 }) } } });
+  vm.runInContext(replayView.match(/function bandFrameAt\([\s\S]*?^}/m)[0], context);
+  assert.deepEqual([100, 225, 600].map(context.bandFrameAt), [0, 1500, 6000]);
+  assert.deepEqual([20, 900].map(context.bandFrameAt), [0, 6000], "a drag past either end stays in range");
+  const bands = markup.slice(markup.indexOf('id="replay-bands"'), markup.indexOf('id="replay-playhead"'));
+  for (const side of ["left", "right"]) assert.ok(bands.includes(`id="replay-${side}-markers"`), side);
+});
+
+test("a round without players keeps the chosen sides", () => {
+  const players = [{ id: "a" }, { id: "b" }];
+  const context = vm.createContext({ ir: { meta: { users: players }, rounds: [{ players }, { players: [] }] },
+    roundIndex: 0, selfId: "b", pausePlayback() {}, renderRoundView() {}, render() {} });
+  for (const name of ["currentRound", "defaultSelfId", "selectRound"]) {
+    vm.runInContext(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], context);
+  }
+  context.selectRound(1);
+  assert.deepEqual([context.roundIndex, context.selfId], [1, "b"]);
+  assert.equal(context.defaultSelfId(), "a", "a file that opens on such a round still has a left side");
+  context.selectRound(0);
+  assert.equal(context.selfId, "b");
+});
+
+test("ROUND keeps its buttons on one line and becomes a list once they wrap", () => {
+  const group = {};
+  const picker = {};
+  const context = vm.createContext({ elements: { "replay-rounds": group, "replay-round-picker": picker } });
+  vm.runInContext(replayView.match(/function fitRounds\([\s\S]*?^}/m)[0], context);
+  const fit = (tops) => {
+    Object.assign(group, { childElementCount: tops.length,
+      firstElementChild: { offsetTop: tops[0] }, lastElementChild: { offsetTop: tops.at(-1) } });
+    context.fitRounds();
+    return [group.hidden, picker.hidden];
+  };
+  assert.deepEqual(fit([300, 300, 300]), [false, true]);
+  assert.deepEqual(fit([300, 300, 330]), [true, false]);
+  assert.deepEqual(fit([300]), [false, true], "back to the buttons");
+  Object.assign(group, { childElementCount: 0, firstElementChild: null, lastElementChild: null });
+  context.fitRounds();
+  assert.deepEqual([group.hidden, picker.hidden], [false, true], "no file");
+});
+
+test("a replay names its players over the boards only; rounds give the winner's side", () => {
+  const panel = markup.slice(markup.indexOf('id="mode-panel-replay"'), markup.indexOf('id="bot-settings-dialog"'));
+  assert.doesNotMatch(panel, /<select id="replay-self"/);
+  const order = ["replay-rounds", "replay-left-name", "replay-swap", "replay-right-name", "replay-left-field",
+    "replay-right-field", "replay-seek", "replay-play", "replay-left-metrics", "replay-right-metrics"]
+    .map((id) => panel.indexOf(`id="${id}"`));
+  assert.ok(order.every((at, index) => at > (order[index - 1] ?? 0)), "swap between the names, transport under the boards");
+
+  const context = vm.createContext({ selfId: "a", killerGarbageOf: () => ({ amount: 4, column: 6 }) });
+  for (const name of ["roundResultText", "sideResultText"]) {
+    vm.runInContext(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], context);
+  }
+  const players = [{ id: "a", terminal: { reason: "winner" } }, { id: "b", terminal: { reason: "top-out" } }];
+  const round = { status: "ok", players, result: { winnerId: "a" } };
+  assert.equal(context.roundResultText(round), "左勝");
+  context.selfId = "b";
+  assert.equal(context.roundResultText(round), "右勝", "the side follows a swap");
+  assert.equal(context.roundResultText({ ...round, result: { winnerId: null } }), "");
+  assert.equal(context.roundResultText({ status: "failed" }), "再生不可");
+  assert.equal(context.sideResultText(round, players[0]), "WIN");
+  assert.equal(context.sideResultText(round, players[1]), "TOP-OUT · KILLED BY 4 ROWS @ COL 7");
 });
 
 test("local legacy routes use the shared Raw/chouhy public resolver admission", () => {
@@ -353,6 +419,14 @@ test("REPLAY opens the finished rounds of the current match in the replay tab", 
   assert.deepEqual([keys.played, keys.stepped], [0, 0]);
   assert.equal(press("Space", new Element("div")), true);
   assert.equal(keys.played, 1);
+  // These keep focus after a mouse use; playback keys still work.
+  for (const id of ["#replay-seek", "#replay-speed", "#replay-round"]) {
+    assert.equal(press("Space", new Element(id)), true, id);
+    assert.equal(press("ArrowRight", new Element(id)), true, id);
+    assert.equal(press("ArrowUp", new Element(id)), false, id);
+  }
+  assert.deepEqual([keys.played, keys.stepped], [4, 3]);
+  assert.equal(press("Space", new Element("input")), false, "other fields keep their keys");
 
   // A picked file that finishes reading after the handoff must not replace it.
   const importFile = replayView.slice(replayView.indexOf("async function importFile"), replayView.indexOf("function fail("));

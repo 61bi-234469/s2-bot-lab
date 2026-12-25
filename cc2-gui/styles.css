@@ -657,34 +657,79 @@ input[type="number"]:disabled { border-color: var(--line-dim); color: #4a504a; c
   .bot-parameter[data-control="boolean"] { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 }
 
-/* REPLAY: the transport that drives the two fields. The timeline, its marker
-   band and the time labels share one column so a mark, a slider position and a
-   time all point at the same frame. */
-.replay-source { grid-template-columns: minmax(190px, 1.2fr) repeat(2, minmax(130px, 1fr)) repeat(2, auto); }
-.replay-file-control { display: grid; gap: 4px; color: var(--muted); font-size: 9px; letter-spacing: .08em; }
-.replay-file-control input[type="file"] { width: 100%; padding: 5px 6px; border: 1px solid var(--line); background: #0d0f0d; color: var(--text); font-size: 10px; }
+/* REPLAY: file, then round, then the two sides, then the boards with the
+   transport right under them, so the controls used while watching stay beside
+   the fields and the ones used once stay above. */
+.replay-source { display: flex; align-items: stretch; gap: 7px; margin-top: 11px; }
+.replay-file-control { display: flex; flex: 1 1 auto; align-items: center; gap: 10px; min-width: 0; color: var(--muted); font-size: 10px; white-space: nowrap; }
+.replay-file-control input[type="file"] { flex: 1 1 auto; min-width: 0; width: 100%; padding: 5px 6px; border: 1px solid var(--line); background: #0d0f0d; color: var(--text); font-size: 10px; }
 .replay-file-control input[type="file"]::file-selector-button { margin-right: 8px; padding: 3px 8px; border: 1px solid var(--line); background: transparent; color: var(--accent); font: inherit; }
-.replay-transport { display: grid; gap: 4px; margin-top: 10px; }
+.replay-round-row { display: flex; align-items: baseline; gap: 10px; margin-top: 10px; color: var(--muted); font-size: 10px; letter-spacing: .08em; }
+.replay-rounds { display: flex; flex-wrap: wrap; gap: 5px; min-height: 28px; align-items: center; }
+.replay-round-picker { display: flex; gap: 5px; }
+.replay-rounds[hidden], .replay-round-picker[hidden] { display: none; }
+.replay-round-picker button { padding: 5px 11px; }
+.replay-round-picker select { width: auto; min-width: 128px; font-variant-numeric: tabular-nums; }
+.replay-rounds:empty::before { content: "—"; }
+.replay-rounds button { padding: 5px 9px; font-variant-numeric: tabular-nums; }
+.replay-rounds button small { margin-left: 5px; color: var(--muted); font-size: 10px; font-weight: 400; letter-spacing: 0; }
+.replay-rounds button[aria-pressed="true"], .replay-rounds button[aria-pressed="true"] small { border-color: var(--accent); color: var(--accent); }
+/* The swap button sits between the two names it exchanges. A colour belongs to
+   a player, not a side, so it crosses over with the name. */
+.replay-sides { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 14px; align-items: center; width: min(1040px, 100%); margin: 8px auto 0; }
+.replay-side { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 0 9px; min-width: 0; }
+.replay-side small { color: var(--muted); font-size: 9px; letter-spacing: .08em; }
+#replay-swap { display: flex; align-items: center; gap: 6px; padding: 3px 11px; }
+#replay-swap b { font-size: 17px; line-height: 1.2; }
+.replay-side strong { overflow: hidden; max-width: 100%; color: var(--text); font-size: 15px; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
+.replay-side strong[data-player="0"] { color: var(--cyan); }
+.replay-side strong[data-player="1"] { color: #c792ea; }
+.replay-result { color: var(--muted); font-size: 10px; text-align: center; }
+.replay-result[data-result="win"] { color: var(--green); font-weight: 700; }
+.replay-deck .match-fields { margin-top: 4px; }
+.replay-deck .match-player header { justify-content: center; }
+.replay-transport { display: grid; gap: 6px; width: min(1040px, 100%); margin: 6px auto 0; }
+/* The timeline, its two marker bands and the time labels share one column so a
+   mark, a slider position and a time all point at the same frame. */
+.replay-timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 7px; align-items: center; }
+.replay-seek, .replay-time { grid-column: 2; }
 .replay-seek { width: 100%; margin: 0; accent-color: var(--accent); }
 .replay-seek:disabled { accent-color: var(--line); }
-/* Red is a row that rose into the board, green one that was cancelled. The
-   band is drawn from the left player's own garbage events. */
-.replay-markers { display: block; width: 100%; height: 6px; border: 1px solid var(--line-dim); background: #0d0f0d; }
-.replay-time { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
-.replay-buttons { display: flex; align-items: end; justify-content: center; gap: 6px; margin-top: 2px; }
+/* The bands seek like the slider above them. Its thumb is 16px wide and stops
+   half a thumb short of each end, so the bands are inset by the same 8px. */
+.replay-bands { position: relative; display: grid; gap: 2px; margin: 0 8px; padding: 3px 0; cursor: pointer; touch-action: pan-y; user-select: none; }
+.replay-band-labels { display: grid; gap: 2px; color: var(--muted); font-size: 9px; line-height: 12px; }
+/* Red is a row that rose into the board, green one that was cancelled. Each
+   band is drawn from its own side's garbage events. */
+.replay-markers { display: block; width: 100%; height: 12px; border: solid var(--line-dim); border-width: 1px 0; background: #0d0f0d; }
+.replay-playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 1px; background: var(--accent); pointer-events: none; }
+.replay-time { display: grid; grid-template-columns: 1fr auto 1fr auto; gap: 2px 12px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.replay-time #replay-turn { color: var(--text); }
+.replay-legend { justify-self: end; }
+.replay-legend i { display: inline-block; width: 7px; height: 7px; margin-right: 4px; }
+.replay-legend i[data-kind="tank"] { background: #e0525f; }
+.replay-legend i[data-kind="cancel"] { margin-left: 6px; background: #3fbf7f; }
+.replay-buttons { display: flex; align-items: stretch; justify-content: center; gap: 6px; }
 .replay-buttons button { min-width: 46px; padding: 6px 9px; }
 .replay-buttons #replay-play { min-width: 92px; }
 .replay-buttons #replay-analyze { display: grid; justify-items: center; gap: 1px; min-width: 92px; padding: 3px 9px; border-color: var(--cyan); color: var(--cyan); }
 .replay-buttons #replay-analyze:disabled { border-color: var(--line); color: var(--muted); }
 .replay-buttons #replay-analyze small { color: var(--muted); font-size: 9px; font-weight: 400; letter-spacing: 0; }
-.replay-speed-control { display: grid; gap: 4px; width: 78px; color: var(--muted); font-size: 9px; letter-spacing: .08em; }
+.replay-speed-control { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 9px; letter-spacing: .08em; }
+.replay-speed-control select { width: 72px; }
+.replay-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; width: min(1040px, 100%); margin: 10px auto 0; }
 .replay-deck .match-heading > span[data-state="FAILED"] { color: var(--red); }
 
-@media (max-width: 900px) {
-  .replay-source { grid-template-columns: 1fr 1fr; }
+@media (max-width: 720px) {
+  .replay-sides, .replay-metrics { gap: 8px; }
+  .replay-side strong { font-size: 13px; }
 }
 
 @media (max-width: 470px) {
+  .replay-file-control > span, #replay-swap > span { display: none; }
+  .replay-time { grid-template-columns: 1fr auto 1fr; }
+  .replay-time #replay-time-total { justify-self: end; }
+  .replay-legend { grid-column: 1 / -1; order: 1; justify-self: center; }
   .replay-buttons { flex-wrap: wrap; }
   .replay-buttons button { min-width: 40px; }
 }
