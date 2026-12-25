@@ -108,9 +108,12 @@ export function initReplayView({ onAnalyze = null } = {}) {
     fittedWidth = entry.contentRect.width;
     fitRounds();
   }).observe(elements["replay-rounds"].parentElement);
+  // With two players this exchanges the sides; a larger room goes round, so every
+  // player can still be put on the left.
   elements["replay-swap"].addEventListener("click", () => {
-    const opponent = opponentPlayer();
-    if (opponent !== undefined) selectSelf(opponent.id);
+    const players = currentRound()?.players ?? [];
+    const next = players[(players.findIndex((player) => player.id === selfId) + 1) % players.length];
+    if (next !== undefined) selectSelf(next.id);
   });
   elements["replay-seek"].addEventListener("input", () => {
     seekTo(Number(elements["replay-seek"].value));
@@ -250,7 +253,7 @@ function fail(id, stage, message) {
   ir = null;
   setStatus("FAILED", `${stage}: ${message}`);
   elements["replay-summary"].textContent = `IMPORT FAILED · ${stage} · ${message}`;
-  renderRounds();
+  renderRoundView();
   fitRounds();
   renderControls();
   return undefined;
@@ -289,7 +292,7 @@ function clearReplay() {
   fileName = "";
   elements["replay-file"].value = "";
   elements["replay-summary"].textContent = "NO REPLAY LOADED";
-  renderRounds();
+  renderRoundView();
   fitRounds();
   setStatus("IDLE", "NO FILE");
   renderControls();
@@ -345,8 +348,12 @@ function selectSelf(playerId) {
   render();
 }
 
-/* Everything that depends on the round and the sides but not on the cursor. */
+/* Everything that depends on the round and the sides but not on the cursor. The
+   detail grids are redrawn too: both players may have placed the same number of
+   pieces, and the index alone would then keep the other player's values. */
 function renderRoundView() {
+  lastRenderedIndex.left = null;
+  lastRenderedIndex.right = null;
   renderRounds();
   renderSideHeading("left", selfPlayer());
   renderSideHeading("right", opponentPlayer());
@@ -390,16 +397,21 @@ function fitRounds() {
   const picker = elements["replay-round-picker"];
   picker.hidden = true;
   group.hidden = false;
-  const wrapped = group.childElementCount > 1 &&
-    group.lastElementChild.offsetTop > group.firstElementChild.offsetTop;
+  // More than half a button lower is a second line; less is only a label whose
+  // font makes its button a little shorter.
+  const wrapped = group.childElementCount > 1 && group.lastElementChild.offsetTop -
+    group.firstElementChild.offsetTop > group.firstElementChild.offsetHeight / 2;
   group.hidden = wrapped;
   picker.hidden = !wrapped;
 }
 
 function roundResultText(entry) {
   if (entry.status !== "ok") return "再生不可";
-  if (!entry.players.some((player) => player.id === entry.result.winnerId)) return "";
-  return entry.result.winnerId === selfId ? "左勝" : "右勝";
+  const { winnerId } = entry.result;
+  if (!entry.players.some((player) => player.id === winnerId)) return "";
+  if (winnerId === selfId) return "左勝";
+  // In a larger room the winner may be on neither side.
+  return winnerId === entry.players.find((player) => player.id !== selfId).id ? "右勝" : "";
 }
 
 function setStatus(state, text) {
@@ -579,7 +591,7 @@ function renderSideHeading(side, player) {
   const result = elements[`replay-${side}-result`];
   name.textContent = player?.username ?? "—";
   name.title = player?.username ?? "";
-  name.dataset.player = String(ir.meta.users.findIndex((user) => user.id === player?.id));
+  name.dataset.player = String(ir?.meta.users.findIndex((user) => user.id === player?.id) ?? -1);
   const known = player !== undefined && round.status === "ok";
   result.textContent = known ? sideResultText(round, player) : "";
   result.dataset.result = known && player.id === round.result.winnerId ? "win" : "";

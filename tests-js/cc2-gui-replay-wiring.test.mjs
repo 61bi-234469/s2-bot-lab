@@ -221,6 +221,26 @@ test("a round without players keeps the chosen sides", () => {
   assert.equal(context.selfId, "b");
 });
 
+test("a swap redraws both detail grids and CLEAR takes the results away", () => {
+  const cell = () => ({ textContent: "WIN", title: "", dataset: {} });
+  const elements = Object.fromEntries(["left", "right"].flatMap((side) =>
+    ["name", "result"].map((part) => [`replay-${side}-${part}`, cell()])));
+  const context = vm.createContext({ elements, ir: null, roundIndex: 0, selfId: "a",
+    lastRenderedIndex: { left: 45, right: 45 }, renderRounds() {}, renderMarkers() {} });
+  for (const name of ["currentRound", "selfPlayer", "opponentPlayer", "renderSideHeading", "renderRoundView"]) {
+    vm.runInContext(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], context);
+  }
+  context.renderRoundView();
+  assert.deepEqual({ ...context.lastRenderedIndex }, { left: null, right: null });
+  for (const side of ["left", "right"]) {
+    assert.equal(elements[`replay-${side}-name`].textContent, "—");
+    assert.equal(elements[`replay-${side}-result`].textContent, "");
+  }
+  for (const name of ["clearReplay", "fail"]) {
+    assert.match(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], /ir = null;[\s\S]*renderRoundView\(\)/, name);
+  }
+});
+
 test("ROUND keeps its buttons on one line and becomes a list once they wrap", () => {
   const group = {};
   const picker = {};
@@ -228,13 +248,14 @@ test("ROUND keeps its buttons on one line and becomes a list once they wrap", ()
   vm.runInContext(replayView.match(/function fitRounds\([\s\S]*?^}/m)[0], context);
   const fit = (tops) => {
     Object.assign(group, { childElementCount: tops.length,
-      firstElementChild: { offsetTop: tops[0] }, lastElementChild: { offsetTop: tops.at(-1) } });
+      firstElementChild: { offsetTop: tops[0], offsetHeight: 28 }, lastElementChild: { offsetTop: tops.at(-1) } });
     context.fitRounds();
     return [group.hidden, picker.hidden];
   };
   assert.deepEqual(fit([300, 300, 300]), [false, true]);
   assert.deepEqual(fit([300, 300, 330]), [true, false]);
   assert.deepEqual(fit([300]), [false, true], "back to the buttons");
+  assert.deepEqual(fit([300, 301]), [false, true], "a slightly shorter button is not a second line");
   Object.assign(group, { childElementCount: 0, firstElementChild: null, lastElementChild: null });
   context.fitRounds();
   assert.deepEqual([group.hidden, picker.hidden], [false, true], "no file");
@@ -259,6 +280,8 @@ test("a replay names its players over the boards only; rounds give the winner's 
   assert.equal(context.roundResultText(round), "右勝", "the side follows a swap");
   assert.equal(context.roundResultText({ ...round, result: { winnerId: null } }), "");
   assert.equal(context.roundResultText({ status: "failed" }), "再生不可");
+  assert.equal(context.roundResultText({ ...round, players: [...players, { id: "c" }], result: { winnerId: "c" } }), "",
+    "a winner on neither side is not given one");
   assert.equal(context.sideResultText(round, players[0]), "WIN");
   assert.equal(context.sideResultText(round, players[1]), "TOP-OUT · KILLED BY 4 ROWS @ COL 7");
 });
