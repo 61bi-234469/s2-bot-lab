@@ -108,14 +108,14 @@ test('arena reset restores the pre-match field including spawn rows', () => {
   } });
   const app = vm.createContext({ BOT_SIDES: ['left', 'right'], elements,
     inputModeSelected: () => true, renderClearInfo() {}, renderGarbageGauge() {},
-    botLabelFor: (type) => `label:${type}`,
+    botLabelFor: (type) => `label:${type} — long name (deterministic port)`,
     renderMatchField(field, board, placed, overlay, { rows }) { field.rows = rows; },
     EMPTY_MATCH_METRICS: { apm: 0 },
     renderMatchMetrics(side, metrics, pieces) { elements[`match-${side}-metrics`].shown = { metrics, pieces }; },
     inputExecutionTooltipKeys: { left: '{"plannedLocks":3}', right: undefined },
     formatInputExecutionTooltip: () => 'stale',
   });
-  for (const name of ['clearMatchArena', 'renderIdleMatchName', 'renderEmptyMatchFields', 'renderInputExecutionTooltip']) {
+  for (const name of ['clearMatchArena', 'renderIdleMatchName', 'renderMatchName', 'shortBotLabel', 'sideName', 'renderEmptyMatchFields', 'renderInputExecutionTooltip']) {
     vm.runInContext(source.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, 'm'))[0], app);
   }
   elements['left-bot'].value = 'cc2-raw';
@@ -124,9 +124,10 @@ test('arena reset restores the pre-match field including spawn rows', () => {
   // The previous round's diagnostics tooltip goes with its cache key.
   assert.equal(elements['match-left-stats'].title, '');
   assert.equal(app.inputExecutionTooltipKeys.left, '');
-  // The idle header names the selected bot, not a bare LEFT.
-  assert.equal(elements['match-left-name'].textContent, 'LEFT · label:cc2-raw');
-  assert.equal(elements['match-left-name'].title, 'label:cc2-raw');
+  // The idle header names the selected bot: the short name, with the full one on the title.
+  assert.equal(elements['match-left-name'].textContent, 'label:cc2-raw');
+  assert.equal(elements['match-left-name'].title, 'label:cc2-raw — long name (deterministic port)');
+  assert.equal(elements['match-left-metrics-name'].textContent, '左 label:cc2-raw');
   assert.equal(elements['match-left-field'].rows, 23);
   assert.equal(elements['match-right-field'].rows, 23);
   // The metrics grid is redrawn as an unstarted round, not left empty.
@@ -567,6 +568,16 @@ test('GUI FT export retains both completed input rounds and replays their origin
   for (const [index, record] of records.entries()) assert.deepEqual(file.replay.rounds[index], JSON.parse(record.text).replay.rounds[0]);
   assert.equal(file.meta.releaseEvidence, false);
   assert.ok(buildReplayIR(parseTtrm(JSON.stringify(file))).rounds.every(round => round.status === 'ok'));
+
+  // Saved with names, the file shows who played instead of the two sides.
+  const named = JSON.parse(JSON.stringify(app.aggregateInputTtrm(records, { left: 'You (1P)', right: 'Raw CC2' })));
+  assert.deepEqual(named.users.map(user => [user.id, user.username]), [['left', 'You (1P)'], ['right', 'Raw CC2']]);
+  assert.deepEqual(named.replay.leaderboard.map(user => user.username), ['You (1P)', 'Raw CC2']);
+  for (const player of named.replay.rounds.flat()) {
+    assert.equal(player.username, player.id === 'left' ? 'You (1P)' : 'Raw CC2');
+    assert.equal(player.replay.options.username, player.username);
+  }
+  assert.ok(buildReplayIR(parseTtrm(JSON.stringify(named))).rounds.every(round => round.status === 'ok'));
 });
 
 /* The 1P handicap's browser side, run as the shipped functions: its note and
@@ -597,7 +608,8 @@ function handicapDeck({ checked = true, human = true, inputMode = true, series =
     'match-unlimited-turns': checkbox(true),
     'match-max-turns': { value: '500' },
     'match-count': { value: '1' },
-    'match-ttrm-warning': { hidden: true },
+    'match-ttrm-warning': { hidden: true, dataset: {} },
+    'match-max-turns-note': { hidden: true, textContent: '' },
     'match-open-replay': { disabled: true, title: '', attributes: {},
       setAttribute(name, value) { this.attributes[name] = value; } },
     'match-save-replay': { dataset: {}, disabled: false, title: '', textContent: '', attributes: {},
@@ -631,30 +643,32 @@ function handicapDeck({ checked = true, human = true, inputMode = true, series =
 test('the settings bar leaves the 1P handicap in the human dialog', () => {
   const playing = handicapDeck({ checked: true, human: true });
   playing.renderExecutionScopeNotes();
-  assert.doesNotMatch(playing.elements['match-settings-state'].textContent, /TURN|HANDI|STALL/);
-  assert.match(playing.elements['match-settings-state'].textContent, /TIME ON/);
+  assert.doesNotMatch(playing.elements['match-settings-state'].textContent, /ターン勝負|初期ガベージ|ストール/);
+  assert.match(playing.elements['match-settings-state'].textContent, /時間で加速 ON/);
   assert.match(playing.elements['match-handicap-note'].textContent, /28マス/);
   // Each control keeps its own note inside the shared group.
   assert.match(playing.elements['match-stall-lock-note'].textContent, /消去不能ライン/);
   assert.match(playing.elements['match-execution-note'].textContent, /\.ttrm 保存対象外/);
-  assert.doesNotMatch(playing.elements['match-handicap-note'].textContent, /\.ttrm/, 'the loss is one line under MATCH RULES');
+  assert.doesNotMatch(playing.elements['match-handicap-note'].textContent, /\.ttrm/, 'the loss is one line under the rules');
   assert.equal(playing.elements['match-ttrm-warning'].hidden, false);
-  assert.match(playing.elements['match-settings-state'].textContent, /TTRM INPUT · \.ttrm 保存不可/);
+  assert.match(playing.elements['match-ttrm-warning'].textContent, /保存できず/);
+  assert.match(playing.elements['match-settings-state'].textContent, /^\.ttrm 保存不可 · /);
   assert.equal(playing.handicapSettings().enabled, true);
 
   // The setting is still normalized away from a bot-only match, but the dialog
   // is no longer dimmed or exposed through the shared settings bar.
   const botsOnly = handicapDeck({ checked: true, human: false });
   botsOnly.renderExecutionScopeNotes();
-  assert.doesNotMatch(botsOnly.elements['match-settings-state'].textContent, /TURN|HANDI|STALL/);
+  assert.doesNotMatch(botsOnly.elements['match-settings-state'].textContent, /ターン勝負|初期ガベージ|ストール/);
   assert.match(botsOnly.elements['match-handicap-note'].textContent, /28マス/,
     "the note remains available when the dialog is opened for 1P");
   assert.equal(botsOnly.handicapSettings().enabled, false, 'no 1P side is nothing to handicap');
 
   const off = handicapDeck({ checked: false, human: true });
   off.renderExecutionScopeNotes();
-  assert.doesNotMatch(off.elements['match-settings-state'].textContent, /HANDI/);
+  assert.doesNotMatch(off.elements['match-settings-state'].textContent, /初期ガベージ/);
   assert.doesNotMatch(off.elements['match-execution-note'].textContent, /保存対象外/);
+  assert.match(off.elements['match-ttrm-warning'].textContent, /\.ttrm に保存できます/);
 });
 
 test('the 1P handicap blocks the .ttrm export and leaves the .json export alone', () => {
@@ -676,7 +690,7 @@ test('the 1P handicap blocks the .ttrm export and leaves the .json export alone'
   startedWithout.renderMatchSaveButton();
   assert.equal(startedWithout.elements['match-save-replay'].disabled, false);
   assert.equal(startedWithout.elements['match-save-replay'].attributes['aria-disabled'], 'false');
-  assert.equal(startedWithout.elements['match-save-replay'].textContent, 'SAVE .ttrm');
+  assert.equal(startedWithout.elements['match-save-replay'].textContent, '.ttrm を保存');
   assert.equal(startedWithout.elements['match-open-replay'].disabled, false);
 
   const startedWith = handicapDeck({ checked: false, human: true, inputMode: true,
@@ -691,7 +705,7 @@ test('the 1P handicap blocks the .ttrm export and leaves the .json export alone'
     series: { config: { ttrmCompatible: false, stallLock: { enabled: false }, handicap: { enabled: true } },
       rounds: [{}] } });
   legacy.renderMatchSaveButton();
-  assert.equal(legacy.elements['match-save-replay'].textContent, 'SAVE .json');
+  assert.equal(legacy.elements['match-save-replay'].textContent, '.json を保存');
   assert.equal(legacy.elements['match-save-replay'].disabled, false);
 });
 
@@ -702,19 +716,19 @@ test('the 1P handicap blocks the .ttrm export and leaves the .json export alone'
 test('the settings bar reports time progression and switching it off keeps the .ttrm export', () => {
   const on = handicapDeck({ checked: false, human: true, inputMode: true });
   on.renderExecutionScopeNotes();
-  assert.match(on.elements['match-settings-state'].textContent, /TIME ON/);
+  assert.match(on.elements['match-settings-state'].textContent, /時間で加速 ON/);
   assert.match(on.elements['match-time-progression-note'].textContent, /落下速度が、180秒経過後は火力/);
   assert.equal(on.timeProgressionSetting(), true);
 
   const off = handicapDeck({ checked: false, human: true, inputMode: true, timeProgression: false });
   off.renderExecutionScopeNotes();
-  assert.match(off.elements['match-settings-state'].textContent, /TIME OFF/);
+  assert.match(off.elements['match-settings-state'].textContent, /時間で加速 OFF/);
   assert.match(off.elements['match-time-progression-note'].textContent, /落下速度も火力も開始時の値のまま/);
   assert.match(off.elements['match-time-progression-note'].textContent, /保存は通常どおり/);
   assert.doesNotMatch(off.elements['match-execution-note'].textContent, /保存対象外/);
   assert.equal(off.timeProgressionSetting(), false);
   off.renderMatchSaveButton();
-  assert.equal(off.elements['match-save-replay'].textContent, 'SAVE .ttrm');
+  assert.equal(off.elements['match-save-replay'].textContent, '.ttrm を保存');
   assert.doesNotMatch(off.elements['match-save-replay'].title, /保存できません/);
 
   // The legacy path runs neither the referee Engine nor natural gravity, so it
@@ -722,7 +736,7 @@ test('the settings bar reports time progression and switching it off keeps the .
   // keeps the switch off its bar.
   const legacy = handicapDeck({ checked: false, human: true, inputMode: false, timeProgression: false });
   legacy.renderExecutionScopeNotes();
-  assert.doesNotMatch(legacy.elements['match-settings-state'].textContent, /TIME /);
-  assert.match(legacy.elements['match-time-progression-note'].textContent, /従来モードでは使いません/);
+  assert.doesNotMatch(legacy.elements['match-settings-state'].textContent, /時間で加速/);
+  assert.match(legacy.elements['match-time-progression-note'].textContent, /固定探索 \.json では使いません/);
   assert.equal(legacy.timeProgressionSetting(), true);
 });

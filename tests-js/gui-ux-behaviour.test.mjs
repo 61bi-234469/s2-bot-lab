@@ -1,0 +1,242 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+
+const source = readFileSync(new URL("../cc2-gui/app.mjs", import.meta.url), "utf8");
+const page = readFileSync(new URL("../cc2-gui/index.html", import.meta.url), "utf8");
+
+// The shipped functions, run against a small stand-in page.
+function run(context, ...names) {
+  const app = vm.createContext(context);
+  for (const name of names) {
+    vm.runInContext(source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"))[0], app, { filename: name });
+  }
+  return app;
+}
+
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+test("game keys stay with the page unless a person is playing on the match tab", () => {
+  class Element {
+    constructor(...tags) { this.tags = tags; }
+    closest(selector) { return this.tags.some((tag) => selector.split(", ").includes(tag)) ? this : null; }
+  }
+  const press = (state, target = new Element("body"), code = "Space") => {
+    const calls = { prevented: 0, started: [], restarts: 0 };
+    const app = run({ Element, humanControls: {}, mode: "match", matchAutoplay: true, matchStarting: false,
+      actionForCode: (_controls, key) => ({ Space: "HardDrop", Escape: "Reset" })[key] ?? null,
+      selectedHumanSide: () => "left", matchCountingDown: () => false, humanInputEnabled: () => true,
+      requestHumanMatchRestart: () => { calls.restarts += 1; }, startHumanAction: (action) => calls.started.push(action),
+      elements: { "bot-settings-dialog": { open: false }, "help-dialog": { open: false }, "unsaved-dialog": { open: false } },
+      ...state }, "isKeyboardEditingTarget", "handleHumanKeyDown");
+    app.handleHumanKeyDown({ code, target, preventDefault() { calls.prevented += 1; } });
+    return calls;
+  };
+  assert.deepEqual(press({}), { prevented: 1, started: ["HardDrop"], restarts: 0 });
+  assert.equal(press({}, undefined, "Escape").restarts, 1);
+  for (const [why, state] of [
+    ["another tab", { mode: "analysis" }],
+    ["a match between bots", { selectedHumanSide: () => null }],
+    ["an open dialog", { elements: { "help-dialog": { open: true } } }],
+  ]) {
+    assert.deepEqual(press(state), { prevented: 0, started: [], restarts: 0 }, why);
+    assert.equal(press(state, undefined, "Escape").restarts, 0, why);
+  }
+  assert.equal(press({}, new Element("input")).prevented, 0, "a field keeps its keys");
+  assert.equal(press({}, new Element("button")).prevented, 1, "a running game takes Space from a focused button");
+  assert.equal(press({ matchAutoplay: false }, new Element("button")).prevented, 0, "a stopped one leaves it");
+});
+
+test("Escape closes the settings sheet wherever the focus is, before it can restart the match", () => {
+  const press = ({ open = true, dialog = null, mode = "match", key = "Escape" } = {}) => {
+    const calls = [];
+    const disclosure = { open, querySelector: () => ({ focus: () => calls.push("focus") }) };
+    run({ mode, elements: { "match-settings-disclosure": disclosure }, document: { querySelector: () => dialog } },
+      "closeMatchSettingsOnEscape").closeMatchSettingsOnEscape({ key, preventDefault() {}, stopPropagation() { calls.push("stopped"); } });
+    return [disclosure.open, calls];
+  };
+  assert.deepEqual(press(), [false, ["stopped", "focus"]]);
+  assert.deepEqual(press({ open: false }), [false, []], "a closed sheet leaves Escape to the game");
+  assert.deepEqual(press({ dialog: {} }), [true, []], "a dialog above it takes its own Escape");
+  assert.deepEqual(press({ key: "Enter" }), [true, []]);
+  assert.match(source, /window\.addEventListener\("keydown", closeMatchSettingsOnEscape, \{ capture: true \}\);/);
+});
+
+test("rounds nobody saved are asked about before they are dropped", async () => {
+  const listeners = [];
+  const dialog = { returnValue: "", shown: 0, showModal() { this.shown += 1; },
+    addEventListener(_type, listener) { listeners.push(listener); } };
+  const app = run({ matchSeries: { rounds: [{ executedTtrm: { text: "{}" } }, { executedTtrm: { text: "{}" } }, {}], savedRounds: 0 },
+    ttrmSaveBlockedReason: () => "", selectedExportFormat: () => "ttrm",
+    elements: { "unsaved-dialog": dialog, "unsaved-dialog-title": {} },
+    saveMatchExport: async () => {
+      if (app.saves) app.matchSeries.savedRounds = 2;
+      return app.saves;
+    }, saves: true },
+  "unsavedMatchRounds", "confirmUnsavedRounds");
+  let proceeded = 0;
+  const answer = async (returnValue) => {
+    app.confirmUnsavedRounds(() => { proceeded += 1; });
+    dialog.returnValue = returnValue;
+    await listeners.pop()();
+    return proceeded;
+  };
+  assert.equal(app.unsavedMatchRounds(), 2, "a round without a file is not one to save");
+  assert.equal(await answer(""), 0, "backing out keeps everything");
+  assert.match(app.elements["unsaved-dialog-title"].textContent, /^2ラウンド/);
+  assert.equal(await answer("discard"), 1);
+  app.saves = false;
+  assert.equal(await answer("save"), 1, "a save that failed does not go on");
+  app.saves = true;
+  assert.equal(await answer("save"), 2);
+  const shown = dialog.shown;
+  app.confirmUnsavedRounds(() => { proceeded += 1; });
+  assert.deepEqual([dialog.shown, proceeded], [shown, 3], "nothing unsaved, nothing asked");
+  app.matchSeries.savedRounds = 0;
+  app.ttrmSaveBlockedReason = () => "blocked";
+  assert.equal(app.unsavedMatchRounds(), 0, "rules that rule the file out leave nothing to save");
+});
+
+test("a save that fails keeps the match and its rounds, and says so to whoever asked", async () => {
+  for (const save of ["saveMatchReplay", "saveMatchTtrm"]) {
+    const series = { rounds: [{ index: 0, executedTtrm: { text: "{}" } }], savedRounds: 0, config: { seed: 7, stallLock: {} } };
+    const messages = [];
+    let broken = true;
+    const write = () => {
+      if (broken) throw new Error("disk");
+      return { meta: {} };
+    };
+    const app = run({ matchSaveInFlight: false, matchSeries: series, matchRoundFinalization: null, matchRunning: true, lastMatchView: null,
+      inputModeActive: () => save === "saveMatchTtrm", matchPlayerNames: () => ({}), matchReplayDocument: write, aggregateInputTtrm: write,
+      setMatchExportMessage: (state) => messages.push(state), renderMatchSaveButton() {}, renderMatchStrip() {},
+      Blob: class {}, URL: { createObjectURL: () => "", revokeObjectURL() {} }, setTimeout() {},
+      document: { createElement: () => ({ click() {} }) } }, save);
+    assert.notEqual(await app[save](), true, save);
+    assert.deepEqual([app.matchSeries === series, app.matchRunning, series.savedRounds, messages.at(-1)], [true, true, 0, "failed"], save);
+    broken = false;
+    assert.equal(await app[save](), true, save);
+    assert.deepEqual([series.savedRounds, messages.at(-1)], [1, "saved"], save);
+  }
+});
+
+test("RESET counts the round whose record is still being put together", async () => {
+  const order = [];
+  let settle;
+  const app = run({ matchGeneration: 4, matchRoundFinalization: new Promise((resolve) => { settle = resolve; }),
+    elements: { "match-status": {} }, sound: { play() {} }, pauseMatchAutoplay: () => order.push("pause"), renderMatchStatus() {},
+    confirmUnsavedRounds: (proceed) => { order.push("ask"); proceed(); }, resetMatch: () => order.push("reset") }, "requestMatchReset");
+  const pressed = app.requestMatchReset();
+  await Promise.resolve();
+  assert.deepEqual(order, ["pause"], "nothing is asked or dropped before the record is in");
+  settle();
+  await pressed;
+  assert.deepEqual(order, ["pause", "ask", "reset"]);
+
+  app.matchRoundFinalization = Promise.resolve();
+  const replaced = app.requestMatchReset();
+  app.matchGeneration += 1;
+  await replaced;
+  assert.deepEqual(order.slice(3), ["pause"], "a match that was replaced meanwhile is left alone");
+});
+
+test("the restart button works only while a game is on the boards", () => {
+  const can = (state) => run({ matchRunning: true, matchSeriesActive: () => true, matchCountingDown: () => false, ...state },
+    "matchGameRestartable").matchGameRestartable();
+  assert.equal(can({}), true);
+  assert.equal(can({ matchCountingDown: () => true }), false, "a countdown restart would open a new series");
+  assert.equal(can({ matchRunning: false }), false, "the game has ended");
+  assert.equal(can({ matchSeriesActive: () => false }), false);
+  assert.match(source, /if \(matchGameRestartable\(\)\) requestHumanMatchRestart\(\);/);
+});
+
+test("the settings sheet closes when a press or the focus lands outside it", () => {
+  const inside = {};
+  const disclosure = { open: true, contains: (node) => node === inside };
+  const app = run({ elements: { "match-settings-disclosure": disclosure } }, "closeMatchSettingsOutside");
+  app.closeMatchSettingsOutside({ target: inside });
+  assert.equal(disclosure.open, true);
+  app.closeMatchSettingsOutside({ target: {} });
+  assert.equal(disclosure.open, false);
+  assert.match(source, /for \(const type of \["pointerdown", "focusin"\]\) document\.addEventListener\(type, closeMatchSettingsOutside\);/);
+});
+
+test("the strip keeps the winner after a match, for a person and for two bots", () => {
+  const app = run({ matchPlayerNames: () => ({ left: "You (1P)", right: "Raw CC2" }) }, "sideName", "matchResultView");
+  const series = { completed: 3, leftWins: 1, rightWins: 2,
+    lastResult: { winnerBotId: "right", reason: "top-out", humanSide: "left", elapsedMs: 2230 } };
+  assert.deepEqual(plain(app.matchResultView(series)), { state: "finished", label: "対戦終了",
+    title: "Raw CC2 の勝ち 2 – 1", detail: "最後はラウンド3 · 2.2秒 · 自分のトップアウト" });
+  series.lastResult.humanSide = null;
+  assert.match(app.matchResultView(series).detail, /左のトップアウト$/);
+});
+
+test("a board shows the short bot name and still tells the CC2 lines apart", () => {
+  const app = run({}, "shortBotLabel");
+  assert.equal(app.shortBotLabel("Sold Slear 1.6 — PPS-band RG-CB re-rank (current champion)"), "Sold Slear 1.6");
+  assert.equal(app.shortBotLabel("Raw CC2 — MinusKelvin upstream (deterministic port)"), "Raw CC2");
+  assert.notEqual(app.shortBotLabel("CC2 — Chouhy"), app.shortBotLabel("CC2 + S2 — F14"));
+});
+
+test("cancelling the 1P dialog puts the match rules back; saving keeps them", () => {
+  const close = (returnValue) => {
+    const app = run({ humanRulesAtOpen: [{ id: "match-turn-match", value: "on", checked: false }, { id: "match-stall-lock-pps", value: "2", checked: false }],
+      lastMatchView: {}, elements: { "bot-settings-dialog": { returnValue },
+        "match-turn-match": { value: "on", checked: true }, "match-stall-lock-pps": { value: "3", checked: false } },
+      ...Object.fromEntries(["syncTurnMatchControl", "syncStallLockControl", "syncHumanMatchControls", "syncHumanMatchRuleSummary",
+        "renderMatchSaveButton", "renderEmptyMatchFields", "savePreferences", "renderBotSettingsSummary"].map((name) => [name, () => {}])) },
+    "restoreHumanRules");
+    app.restoreHumanRules();
+    return [app.elements["match-turn-match"].checked, app.elements["match-stall-lock-pps"].value];
+  };
+  assert.deepEqual(close(""), [false, "2"]);
+  assert.deepEqual(close("save"), [true, "3"]);
+});
+
+test("a wrong value on a hidden 1P tab opens that tab instead of blocking the save in silence", () => {
+  // The browser's own check cannot point at a hidden field, so it is off.
+  assert.match(page, /<form id="bot-settings-form" method="dialog" novalidate>/);
+  const calls = [];
+  const field = (valid) => ({ checkValidity: () => valid, reportValidity: () => calls.push("reported") });
+  const app = run({ elements: { good: { querySelectorAll: () => [field(true)] }, bad: { querySelectorAll: () => [field(true), field(false)] } } },
+    "reportPanelValidity");
+  assert.equal(app.reportPanelValidity("good", () => calls.push("revealed")), true);
+  assert.equal(app.reportPanelValidity("bad", () => calls.push("revealed")), false);
+  assert.deepEqual(calls, ["revealed", "reported"]);
+});
+
+test("a replay position brings the current champion and leaves the normal bot choice alone", () => {
+  const app = run({ analysisOrigin: null, normalAnalysisBot: null, replayAnalysisBot: null, REPLAY_ANALYSIS_BOT: "cc2-s2-champion",
+    elements: { "analysis-bot": { value: "cc2-raw", options: [{ value: "cc2-raw" }, { value: "cc2-s2-champion" }, { value: "off", disabled: true }] },
+      "advance-button": { focus() {} } },
+    reset() {}, selectMode() {}, renderAnalysisEngineIdentity() {} },
+  "openReplayPositionInAnalysis", "closeAnalysisOrigin", "selectAnalysisBot");
+  const bot = () => app.elements["analysis-bot"].value;
+  app.openReplayPositionInAnalysis({ position: {}, source: {} });
+  assert.deepEqual([bot(), app.normalAnalysisBot], ["cc2-s2-champion", "cc2-raw"]);
+  // A second position keeps the bot picked for the replay in between.
+  app.elements["analysis-bot"].value = "cc2-raw";
+  app.openReplayPositionInAnalysis({ position: {}, source: {} });
+  assert.equal(bot(), "cc2-raw");
+  app.elements["analysis-bot"].value = "cc2-s2-champion";
+  app.closeAnalysisOrigin();
+  assert.deepEqual([bot(), app.normalAnalysisBot], ["cc2-raw", null]);
+  app.selectAnalysisBot("off");
+  assert.equal(bot(), "cc2-raw", "a bot this host cannot run is not selected");
+  assert.match(source, /const REPLAY_ANALYSIS_BOT = "cc2-s2-champion";/);
+});
+
+test("an INPUT round that hits MAX TURNS says so instead of showing the raw error", () => {
+  const handler = source.match(/^function handleMatchError\([\s\S]*?^}/m)[0];
+  assert.match(handler, /message\.startsWith\("MAX TURNS reached"\)\s*\? "手数上限に達したので終了しました。/);
+  const runtime = readFileSync(new URL("../src-js/gui-input-match.mjs", import.meta.url), "utf8");
+  assert.match(runtime, /MAX TURNS reached/, "the message the page looks for is the one the match sends");
+  // A frame queued before the stop is still painted after it.
+  const app = run({ matchStopped: true, matchRoundStatus: "2手 · 180f", lastMatchView: null, renderMatchStrip() {},
+    elements: { "match-status": { textContent: "the reason" } } }, "renderMatchStatus");
+  app.renderMatchStatus();
+  assert.equal(app.elements["match-status"].textContent, "the reason");
+  app.matchStopped = false;
+  app.renderMatchStatus();
+  assert.equal(app.elements["match-status"].textContent, "2手 · 180f");
+});

@@ -71,7 +71,16 @@ import {
   shownB2b,
   shownCombo,
 } from "./field-render.mjs";
-import { initReplayView, openReplayDocument, openReplayFile, setReplayActive } from "./replay-view.mjs";
+import {
+  analyzeTurn,
+  analyzedNeighbours,
+  initReplayView,
+  openReplayDocument,
+  openReplayFile,
+  returnToAnalyzedTurn,
+  setRecentMatch,
+  setReplayActive,
+} from "./replay-view.mjs";
 import { MATCH_REPLAY_SCHEMA } from "/shared/replay-ir-validation.mjs";
 import {
   FRAME_DURATION_MS,
@@ -170,6 +179,14 @@ const BOT_PARAMETER_SECTIONS = Object.freeze({
     note: "個別に ON にする設定です。既定はすべて OFF です。",
   }),
 });
+/* The 1P dialog's three tabs and the panel each one shows. */
+const HUMAN_SETTINGS_TABS = Object.freeze([
+  Object.freeze({ name: "handling", panel: "human-handling-fields" }),
+  Object.freeze({ name: "keys", panel: "human-key-fields" }),
+  Object.freeze({ name: "rules", panel: "human-match-rules" }),
+]);
+const HUMAN_RULE_CONTROLS = Object.freeze(["match-turn-match", "match-turn-order", "match-handicap-garbage",
+  "match-stall-lock", "match-stall-lock-penalty", "match-stall-lock-pps"]);
 const SEARCH_BUDGET_VALIDATION_NOTE = "SELECTIONまたはTHINK TIMEを1つ以上ONにしてください。";
 // B2B charging as resolved by the server from the ruleset the GUI runs under.
 // Until /api/bots answers there is no rule to read, so no counter claims to be
@@ -214,6 +231,12 @@ let comparisonToken = 0;
    scenario. RESET returns to it; its real move is only compared with the
    candidates while the board is still that position. */
 let analysisOrigin = null;
+/* A replay position opens on the current champion, or on whatever bot was last
+   chosen for one in this session. The normal scenario's own choice is kept
+   apart: it is the one that is stored and the one that comes back. */
+const REPLAY_ANALYSIS_BOT = "cc2-s2-champion";
+let replayAnalysisBot = null;
+let normalAnalysisBot = null;
 let matchRunning = false;
 let matchAutoplay = false;
 /* Only true while a start request is in flight, which is the one moment the
@@ -226,6 +249,12 @@ let matchSeries = null;
 let matchRoundStatus = "";
 let matchRoundFinalization = null;
 let matchSaveInFlight = false;
+/* The series stopped on an error; its message is on the status line. */
+let matchStopped = false;
+/* The 1P rules as they were when the settings dialog opened, so that CANCEL
+   puts them back together with the handling and the keys. */
+let humanRulesAtOpen = null;
+let recentMatchTitle = null;
 let matchClock = createMatchClock(performance.now());
 /* Bumped by every start and every RESET, so a reply from a discarded session
    can be told apart from the one the arena currently shows. */
@@ -290,7 +319,7 @@ const sound = createSoundPlayer();
 applyStoredPreferences();
 syncSoundControls();
 render();
-initReplayView({ onAnalyze: openReplayPositionInAnalysis });
+initReplayView({ onAnalyze: openReplayPositionInAnalysis, onOpenRecent: openMatchReplay, shortName: shortBotLabel });
 for (const name of GUI_MODES) {
   elements[`mode-tab-${name}`].addEventListener("click", () => selectMode(name));
   elements[`mode-tab-${name}`].addEventListener("keydown", handleModeTabKeydown);
@@ -302,6 +331,7 @@ for (const id of [...CONTROL_PREFERENCE_IDS, ...TOGGLE_PREFERENCE_IDS]) {
   elements[id].addEventListener("change", savePreferences);
 }
 elements["analysis-bot"].addEventListener("change", () => {
+  if (analysisOrigin !== null) replayAnalysisBot = elements["analysis-bot"].value;
   stopAutoplay();
   renderAnalysisEngineIdentity();
   positionChanged();
@@ -328,14 +358,25 @@ elements["advance-button"].addEventListener("click", advance);
 elements["undo-button"].addEventListener("click", undo);
 elements["auto-button"].addEventListener("click", toggleAutoplay);
 elements["reset-button"].addEventListener("click", reset);
-elements["analysis-origin-clear"].addEventListener("click", () => {
-  analysisOrigin = null;
-  reset();
+elements["analysis-origin-clear"].addEventListener("click", closeAnalysisOrigin);
+elements["analysis-origin-prev"].addEventListener("click", () => analyzeNeighbour("previous"));
+elements["analysis-origin-next"].addEventListener("click", () => analyzeNeighbour("next"));
+elements["analysis-replay-back"].addEventListener("click", () => {
+  if (analyzedNeighbours() === null) {
+    renderAnalysisOrigin();
+    return;
+  }
+  returnToAnalyzedTurn();
+  selectMode("replay");
+  elements["replay-analyze"].focus({ preventScroll: true });
 });
+window.addEventListener("keydown", handleAnalysisKeyDown);
 elements["match-run"].addEventListener("click", toggleMatchRun);
 elements["match-step"].addEventListener("click", stepMatch);
-elements["match-reset"].addEventListener("click", resetMatch);
-elements["match-reset"].addEventListener("click", () => sound.play("back"));
+elements["match-restart-game"].addEventListener("click", () => {
+  if (matchGameRestartable()) requestHumanMatchRestart();
+});
+elements["match-reset"].addEventListener("click", requestMatchReset);
 elements["match-save-replay"].addEventListener("click", () => {
   if (elements["match-save-replay"].getAttribute("aria-disabled") === "true") return;
   saveMatchExport();
@@ -373,7 +414,23 @@ elements["match-settings"].addEventListener("input", () => renderExecutionScopeN
 elements["human-match-rules"].addEventListener("input", syncHumanMatchRuleSummary);
 elements["human-match-rules"].addEventListener("change", syncHumanMatchRuleSummary);
 elements["match-fair-comparison"].addEventListener("change", syncFairComparisonControls);
+/* The two execution paths are one stored switch; the buttons only set it. */
+for (const [id, inputMode] of [["match-path-ttrm", true], ["match-path-json", false]]) {
+  elements[id].addEventListener("click", () => {
+    const toggle = elements["match-ttrm-compatible"];
+    if (toggle.checked === inputMode) return;
+    toggle.checked = inputMode;
+    toggle.dispatchEvent(new Event("change", { bubbles: true }));
+    renderExecutionScopeNotes();
+  });
+}
+/* MATCH SETTINGS opens over the boards, so a press anywhere else, moving the
+   focus out of it, or Escape closes it. Escape stops here: it is also the
+   default 1P restart key. */
+for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, closeMatchSettingsOutside);
+window.addEventListener("keydown", closeMatchSettingsOnEscape, { capture: true });
 elements["match-ttrm-compatible"].addEventListener("change", () => {
+  renderMatchPath();
   clampInputQueueDepths();
   syncTurnMatchControl();
   syncStallLockControl();
@@ -391,10 +448,17 @@ for (const side of BOT_SIDES) {
     syncHumanMatchControls();
     syncFairComparisonControls();
     applyMultithreadIsolation(side);
+    renderMatchKeyLine();
+    renderMatchRunButton();
   });
   elements[`${side}-bot-settings`].addEventListener("click", () => openBotSettings(side));
 }
 elements["bot-settings-form"].addEventListener("submit", saveBotSettings);
+elements["bot-settings-dialog"].addEventListener("close", restoreHumanRules);
+for (const tab of HUMAN_SETTINGS_TABS) {
+  elements[`human-tab-${tab.name}`].addEventListener("click", () => selectHumanSettingsTab(tab.name));
+  elements[`human-tab-${tab.name}`].addEventListener("keydown", handleHumanSettingsTabKeydown);
+}
 elements["sound-preset"].addEventListener("change", async () => {
   syncSoundControls();
   const chosen = sound.preset;
@@ -444,6 +508,8 @@ syncHumanMatchControls();
 syncFairComparisonControls();
 /* The export buttons ship disabled in the markup, so their reason has to be
    filled in once before the first match rather than only on the next render. */
+renderMatchPath();
+renderMatchKeyLine();
 renderMatchSaveButton();
 renderMatchRunButton();
 renderEmptyMatchFields();
@@ -478,7 +544,8 @@ function savePreferences() {
   try {
     localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify({
       mode,
-      controls: Object.fromEntries(CONTROL_PREFERENCE_IDS.map((id) => [id, elements[id].value])),
+      controls: Object.fromEntries(CONTROL_PREFERENCE_IDS.map((id) =>
+        [id, id === "analysis-bot" && normalAnalysisBot !== null ? normalAnalysisBot : elements[id].value])),
       toggles: Object.fromEntries(TOGGLE_PREFERENCE_IDS.map((id) => [id, elements[id].checked])),
       botParameters,
       humanControls,
@@ -601,7 +668,7 @@ async function loadBotCapabilities() {
   const unavailable = [...byId.values()].filter((bot) => bot.available === false && bot.inputAvailable !== true);
   if (unavailable.length > 0) {
     elements["match-bot-note"].hidden = false;
-    elements["match-bot-note"].textContent = `現在使えないBot: ${unavailable.map((bot) => `${bot.label}（${bot.reason}）`).join("、")}`;
+    elements["match-bot-note"].textContent = `いま使えない bot: ${unavailable.map((bot) => `${bot.label}（${bot.reason}）`).join("、")}`;
   }
   renderAnalysisEngineIdentity();
   for (const side of BOT_SIDES) renderBotSettingsSummary(side);
@@ -619,17 +686,24 @@ function openBotSettings(side) {
   const capability = botCapabilities.get(botType) ?? BOT_PARAMETER_DEFINITIONS[botType];
   const values = botParameters[side][botType];
   settingsSide = side;
-  elements["bot-settings-side"].textContent = botType === "human" ? `${side.toUpperCase()} PLAYER` : `${side.toUpperCase()} BOT`;
+  elements["bot-settings-side"].textContent = `${sideName(side)}${botType === "human" ? "のプレイヤー" : "の bot"}`;
   elements["bot-settings-title"].textContent = capability.label ?? botType;
   const fairNote = fairComparisonEnabled() && botType.startsWith("cc2-")
-    ? "\nいまは FAIR COMPARISON がONのため、対局中は SELECTION 512・1 PPS に揃えられます。ここでの設定は上書きされず、OFFに戻すと元に戻ります。"
+    ? "\nいまは公平比較が ON のため、対局中は SELECTION 512・1 PPS に揃えられます。ここでの設定は上書きされず、OFF に戻すと元に戻ります。"
     : "";
   elements["bot-settings-description"].textContent = `${capability.description ?? ""}${fairNote}`;
   setBotSettingsValidation("");
+  // A dialog closed with Escape keeps the last answer, which must not read as SAVE.
+  elements["bot-settings-dialog"].returnValue = "";
+  elements["bot-settings-save-note"].textContent = botType === "human" ? "3つのタブをまとめて保存します" : "";
   if (botType === "human") {
     elements["bot-settings-fields"].hidden = true;
     elements["human-settings-fields"].hidden = false;
-    elements["human-handling-fields"].replaceChildren(...humanSettingsFields());
+    elements["human-handling-fields"].replaceChildren(...humanHandlingRows());
+    elements["human-key-fields"].replaceChildren(...humanKeyRows());
+    humanRulesAtOpen = HUMAN_RULE_CONTROLS.map((id) =>
+      ({ id, value: elements[id].value, checked: elements[id].checked }));
+    selectHumanSettingsTab(HUMAN_SETTINGS_TABS[0].name);
     elements["bot-settings-dialog"].showModal();
     return;
   }
@@ -638,6 +712,50 @@ function openBotSettings(side) {
   elements["bot-settings-fields"].replaceChildren(...botSettingsFields(capability, values));
   syncBotSettingsForm(capability);
   elements["bot-settings-dialog"].showModal();
+}
+
+function selectHumanSettingsTab(name) {
+  for (const tab of HUMAN_SETTINGS_TABS) {
+    const selected = tab.name === name;
+    elements[`human-tab-${tab.name}`].setAttribute("aria-selected", String(selected));
+    elements[`human-tab-${tab.name}`].tabIndex = selected ? 0 : -1;
+    elements[tab.panel].hidden = !selected;
+  }
+}
+
+function handleHumanSettingsTabKeydown(event) {
+  const names = HUMAN_SETTINGS_TABS.map((tab) => tab.name);
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+  if (step === undefined) return;
+  event.preventDefault();
+  const at = names.findIndex((name) => elements[`human-tab-${name}`] === event.currentTarget);
+  const next = names[(at + step + names.length) % names.length];
+  selectHumanSettingsTab(next);
+  elements[`human-tab-${next}`].focus();
+}
+
+/* The rule controls act on the page as they are changed, so its notes and the
+   save button follow them while the dialog is open. Closing it any way but SAVE
+   therefore puts the values back. During a match the controls are disabled and
+   nothing can have changed. */
+function restoreHumanRules() {
+  const before = humanRulesAtOpen;
+  humanRulesAtOpen = null;
+  if (before === null || elements["bot-settings-dialog"].returnValue === "save") return;
+  const changed = before.filter(({ id, value, checked }) =>
+    elements[id].value !== value || elements[id].checked !== checked);
+  if (changed.length === 0) return;
+  for (const { id, value, checked } of changed) {
+    elements[id].value = value;
+    elements[id].checked = checked;
+  }
+  syncTurnMatchControl();
+  syncStallLockControl();
+  syncHumanMatchControls();
+  syncHumanMatchRuleSummary();
+  renderMatchSaveButton();
+  if (lastMatchView === null) renderEmptyMatchFields();
+  savePreferences();
 }
 
 /* A flat list of rows hid the two relationships that decide what the dialog
@@ -803,7 +921,7 @@ function botParameterStateElement(parameter, values) {
 function botParameterStateText(parameter, values) {
   if (parameter.disabled === true) return parameter.disabledReason ?? "この実行環境では利用できません。";
   if (parameter.key === "pps" && ppsIsOverridden()) {
-    return "FAIR COMPARISON が両Botを 1 PPS に固定しています。";
+    return "公平比較が両方の bot を 1 PPS に固定しています。";
   }
   return "";
 }
@@ -898,7 +1016,7 @@ function syncBotSettingsForm(capability) {
    show by itself is spelled out. */
 function controlledLimitStateText(parameter, fairPpsOverride) {
   if (parameter.disabled === true) return parameter.disabledReason ?? "この実行環境では利用できません。";
-  if (fairPpsOverride) return "FAIR COMPARISON が両Botを 1 PPS に固定しています。";
+  if (fairPpsOverride) return "公平比較が両方の bot を 1 PPS に固定しています。";
   return "";
 }
 
@@ -922,12 +1040,10 @@ function renderSearchBudgetSummary(form, selection, thinkTime) {
     : `有効 > ${limits[0] ?? "なし"}`;
 }
 
-/* The 1P handling settings are laid out like the `input` and `keys` tabs of the reference
-   fork: the handling values first, then one rebindable row per action. A key row
-   captures `KeyboardEvent.code`, so a binding follows the physical key rather
-   than whatever the current keyboard layout prints on it. */
-function humanSettingsFields() {
-  const rows = HUMAN_HANDLING_FIELDS.map((field) => {
+/* The 1P handling settings follow the `input` and `keys` tabs of the reference
+   fork: one tab for the handling values, one with a rebindable row per action. */
+function humanHandlingRows() {
+  return HUMAN_HANDLING_FIELDS.map((field) => {
     const row = document.createElement("div");
     row.className = "bot-parameter";
     const label = document.createElement("label");
@@ -983,13 +1099,12 @@ function humanSettingsFields() {
     }
     return row;
   });
+}
 
-  const heading = document.createElement("p");
-  heading.className = "deck-label";
-  heading.textContent = "KEY BINDINGS";
-  rows.push(heading);
-
-  for (const action of HUMAN_ACTIONS) {
+/* A key row captures `KeyboardEvent.code`, so a binding follows the physical key
+   rather than whatever the current keyboard layout prints on it. */
+function humanKeyRows() {
+  return HUMAN_ACTIONS.map((action) => {
     const row = document.createElement("div");
     row.className = "bot-parameter";
     const label = document.createElement("label");
@@ -1008,9 +1123,8 @@ function humanSettingsFields() {
     label.textContent = action.label;
     control.append(input);
     row.append(label, control);
-    rows.push(row);
-  }
-  return rows;
+    return row;
+  });
 }
 
 /* A rebind consumes the key itself: the dialog's own Escape-to-close and the
@@ -1024,12 +1138,14 @@ function captureKeyBinding(event) {
   event.currentTarget.value = formatKeyCode(event.code);
 }
 
-/* The dialog's one form now holds both panels and the live 1P match rules, so
-   whole-form validation would let a hidden panel's field, or MINIMUM PACE,
-   block a handling save. Only the panel being saved is checked. */
-function reportPanelValidity(panelId) {
+/* The dialog's one form holds both the bot panel and the 1P tabs, so whole-form
+   validation would let a hidden panel's field block a save. Only the panel being
+   saved is checked; `reveal` brings a 1P tab forward first, because a message
+   cannot be shown on a hidden field. */
+function reportPanelValidity(panelId, reveal = null) {
   for (const control of elements[panelId].querySelectorAll("input, select")) {
     if (!control.checkValidity()) {
+      reveal?.();
       control.reportValidity();
       return false;
     }
@@ -1039,7 +1155,9 @@ function reportPanelValidity(panelId) {
 
 function saveHumanSettings() {
   const form = elements["bot-settings-form"];
-  if (!reportPanelValidity("human-handling-fields")) return false;
+  for (const { name, panel } of HUMAN_SETTINGS_TABS) {
+    if (!reportPanelValidity(panel, () => selectHumanSettingsTab(name))) return false;
+  }
   const handling = Object.fromEntries(HUMAN_HANDLING_FIELDS.map((field) => {
     const input = form.elements.namedItem(`human-handling-${field.key}`);
     if (field.type === "boolean") return [field.key, input.checked];
@@ -1065,6 +1183,7 @@ function saveBotSettings(event) {
   if (botType === "human") {
     if (!saveHumanSettings()) return;
     renderBotSettingsSummary(side);
+    renderMatchKeyLine();
     savePreferences();
     elements["bot-settings-dialog"].close("save");
     settingsSide = null;
@@ -1134,7 +1253,8 @@ function turnOffUnavailableMultithread() {
 
 function renderBotSettingsSummary(side) {
   const botType = elements[`${side}-bot`].value;
-  if (lastMatchView === null || !matchRunning) renderIdleMatchName(side);
+  // A finished match keeps its own names beside its result until the next one.
+  if (lastMatchView === null) renderIdleMatchName(side);
   const summary = elements[`${side}-bot-settings-summary`];
   const capability = botCapabilities.get(botType) ?? BOT_PARAMETER_DEFINITIONS[botType];
   const configuredValues = botParameters[side][botType];
@@ -1144,10 +1264,11 @@ function renderBotSettingsSummary(side) {
   if (botType === "human") {
     const handlingSummary = describeHumanControls(humanControls);
     const ruleSummary = side === "left"
-      ? `TURN ${humanTurnMatchSummary()} · HANDI ${humanHandicapSummary()} · STALL ${humanStallSummary()}`
+      ? `ターン勝負 ${humanTurnMatchSummary()} · 初期ガベージ ${humanHandicapSummary()} · ストール判定 ${humanStallSummary()}`
       : "";
     summary.textContent = [handlingSummary, ruleSummary]
       .filter(Boolean).join(" · ");
+    summary.title = summary.textContent;
     return;
   }
   summary.textContent = capability.parameters.filter((parameter) => {
@@ -1167,9 +1288,10 @@ function renderBotSettingsSummary(side) {
       const label = parameter.options?.find((option) => option.value === value)?.label ?? value;
       return `${parameter.label} ${label}`;
     }
-    const source = fairComparisonEnabled() ? " (FAIR)" : "";
+    const source = fairComparisonEnabled() ? "（公平比較）" : "";
     return `${parameter.label} ${value}${parameter.suffix ? ` ${parameter.suffix}` : ""}${overriddenPps ? source : ""}`;
   }).join(" · ");
+  summary.title = summary.textContent;
 }
 
 function humanTurnMatchSummary() {
@@ -1209,7 +1331,7 @@ function scheduleAnalysis() {
   }
   const generation = analysisGeneration;
   analyzing = true;
-  setCandidateStatus("SEARCHING");
+  setCandidateStatus("計算中");
   renderAnalysisControls();
   analysisQueue = analysisQueue.then(() => (generation === analysisGeneration ? analyze(generation) : undefined));
 }
@@ -1224,7 +1346,7 @@ async function analyze(generation) {
   const s2Snapshot = toS2GuiState(game);
   const board = game.board;
   const currentPiece = game.queue[0] ?? null;
-  setStatus("thinking", "THINKING");
+  setStatus("thinking", "計算中");
   try {
     const startedAt = performance.now();
     const [reference, proposal] = await Promise.all([
@@ -1248,7 +1370,8 @@ async function analyze(generation) {
     elements["nodes-value"].textContent = Number.isFinite(search?.nodes) ? compact(search.nodes) : "—";
     elements["nps-value"].textContent = Number.isFinite(search?.nps) ? compact(Math.round(search.nps)) : "—";
     analyzing = false;
-    setStatus("ready", "SUGGESTED");
+    elements["candidate-title"].textContent = `候補 ${rows.length}手`;
+    setStatus("ready", "計算済み");
     // The deck starts on the move the bot itself plays, which is what THINK
     // used to propose: 進む without touching the list is the bot's own game.
     holdCandidate(rows.findIndex((row) => row.ai?.selected === true && row.verification !== null));
@@ -1263,28 +1386,25 @@ async function analyze(generation) {
     emptyCandidateList();
     const message = error instanceof Error ? error.message : String(error);
     elements["suggestion-detail"].textContent = message;
-    setCandidateStatus(message);
-    setStatus("error", "ERROR");
+    setCandidateStatus("計算できませんでした");
+    setStatus("error", "エラー");
   } finally {
     if (generation === analysisGeneration) renderAnalysisControls();
   }
 }
 
 // What a proposer publishes is its own decision: the deterministic upstream
-// ports answer with the single move they play, so the list reports what was
-// asked for and what actually came back rather than only the row count.
+// ports answer with the single move they play, so the heading reports how many
+// came back and this line how they are ordered and what they cost.
 function candidateStatus(rows, count, { rootChildValues, search }) {
-  const verified = rows.filter((row) => row.verification !== null).length;
-  const parts = [`TOP ${count} REQUESTED · ${rows.length} RETURNED · ${verified} VERIFIED`];
-  if (rootChildValues !== null) {
-    parts.push(`ROOT ${rootChildValues.children} MOVES · ${rootChildValues.draws.toLocaleString("en-US")} DRAWS · CC2 VALUE ORDER`);
-  } else if (rows.some((row) => Number.isInteger(row.ai?.cc2Rank))) {
-    parts.push("CC2 RANK ORDER (NO ROOT VALUES)");
-  }
-  if (Number.isFinite(search?.nodes)) parts.push(`${compact(search.nodes)} NODES`);
-  if (analysisOriginIsOnBoard()) {
-    parts.push(rows.some((row) => row.actual) ? "実戦の手を含む" : `実戦の手は上位 ${rows.length} 手の外`);
-  }
+  const refused = rows.filter((row) => row.verification === null).length;
+  const parts = [];
+  if (rootChildValues !== null) parts.push("CC2 の評価順");
+  else if (rows.some((row) => Number.isInteger(row.ai?.cc2Rank))) parts.push("CC2 の順位順");
+  if (rows.length < count) parts.push(`この bot が返したのは ${rows.length}手`);
+  if (refused > 0) parts.push(`検証できない手 ${refused}`);
+  if (Number.isFinite(search?.nodes)) parts.push(`${compact(search.nodes)} nodes`);
+  if (analysisOriginIsOnBoard() && !rows.some((row) => row.actual)) parts.push(`実戦の手は上位 ${rows.length}手の外`);
   return parts.join(" · ");
 }
 
@@ -1299,7 +1419,7 @@ function advance() {
     game = before.game;
     stopAutoplay();
     elements["suggestion-detail"].textContent = error instanceof Error ? error.message : String(error);
-    setStatus("error", "DESYNC");
+    setStatus("error", "盤面が一致しません");
     return;
   }
   analysisHistory.push(before);
@@ -1339,9 +1459,27 @@ function toggleAutoplay() {
 function renderAutoButton() {
   const button = elements["auto-button"];
   button.setAttribute("aria-pressed", String(autoplay));
-  button.querySelector(".transport-icon").textContent = autoplay ? "■" : "▶▶";
-  button.querySelector(".button-label").textContent = autoplay ? "STOP" : "AUTO";
-  button.querySelector("small").textContent = autoplay ? "停止" : "自動";
+  button.querySelector(".button-label").textContent = autoplay ? "■ 停止" : "▶▶ 自動";
+}
+
+/* SINGLE ANALYSIS takes the same keys as REPLAY: ← → move by one placement and
+   Space runs or stops. A control reached with Tab keeps its own Space. */
+function handleAnalysisKeyDown(event) {
+  if (mode !== "analysis" || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (document.querySelector("dialog[open]") !== null) return;
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest("input, select, textarea, [contenteditable='true'], [role='tab'], summary")) return;
+  if (event.code === "ArrowLeft") {
+    event.preventDefault();
+    undo();
+  } else if (event.code === "ArrowRight") {
+    event.preventDefault();
+    if (!autoplay) advance();
+  } else if (event.code === "Space") {
+    if (target?.closest("button")?.matches(":focus-visible")) return;
+    event.preventDefault();
+    if (!event.repeat) toggleAutoplay();
+  }
 }
 
 /* Switching modes hides a panel, so whichever loop the leaving mode was running
@@ -1355,6 +1493,8 @@ function selectMode(next) {
   sound.play("select");
   renderMode();
   savePreferences();
+  // The replay the position came from may have been closed or replaced meanwhile.
+  if (mode === "analysis" && analysisOrigin !== null) renderAnalysisOrigin();
   // A position that changed while the tab was hidden is searched now.
   if (mode === "analysis" && analysisStale && !analyzing) scheduleAnalysis();
 }
@@ -1367,8 +1507,6 @@ function renderMode() {
     tab.tabIndex = selected ? 0 : -1;
     elements[`mode-panel-${name}`].hidden = !selected;
   }
-  // The engine lamp only tracks the analysis bot, so other tabs do not show it.
-  elements["engine-status"].hidden = mode !== "analysis";
   // Replay playback owns its own clock, so it is told when it leaves the screen.
   setReplayActive(mode === "replay");
 }
@@ -1405,39 +1543,94 @@ function reset() {
 }
 
 /* REPLAY's ANALYZE hands over the position its left player faced before the
-   turn on screen. The bot, settings and list width stay as they are; only the
-   board changes, exactly as a RESET would change it. */
+   turn on screen. The board changes exactly as a RESET would change it, and the
+   first one also puts the replay bot in place of the normal scenario's. */
 function openReplayPositionInAnalysis({ position, source }) {
+  if (analysisOrigin === null) {
+    normalAnalysisBot = elements["analysis-bot"].value;
+    selectAnalysisBot(replayAnalysisBot ?? REPLAY_ANALYSIS_BOT);
+  }
   analysisOrigin = { position, source };
   reset();
   selectMode("analysis");
+}
+
+function closeAnalysisOrigin() {
+  analysisOrigin = null;
+  if (normalAnalysisBot !== null) selectAnalysisBot(normalAnalysisBot);
+  normalAnalysisBot = null;
+  reset();
+  // The button that was just pressed is hidden now.
+  elements["advance-button"].focus({ preventScroll: true });
+}
+
+// A bot this host cannot run is not selected; the current one then stays.
+function selectAnalysisBot(botType) {
+  const option = [...elements["analysis-bot"].options].find((entry) => entry.value === botType);
+  if (option === undefined || option.disabled) return;
+  elements["analysis-bot"].value = botType;
+  renderAnalysisEngineIdentity();
+}
+
+function analyzeNeighbour(direction) {
+  const neighbours = analyzedNeighbours();
+  // A file still loading when this tab opened has replaced the replay since.
+  if (neighbours === null) renderAnalysisOrigin();
+  else if (neighbours[direction]?.ready === true) analyzeTurn(neighbours[direction].turn);
 }
 
 function analysisOriginIsOnBoard() {
   return analysisOrigin !== null && game.pieces === analysisOrigin.position.piecesPlaced;
 }
 
+/* The strip above the board: which position is being analysed, and for one from
+   a replay the way to its neighbours and back. */
 function renderAnalysisOrigin() {
-  const panel = elements["analysis-origin"];
-  panel.hidden = analysisOrigin === null;
-  if (analysisOrigin === null) return;
+  const open = analysisOrigin !== null;
+  elements["analysis-strip"].dataset.origin = open ? "replay" : "scenario";
+  elements["analysis-origin"].hidden = !open;
+  elements["analysis-replay-back"].hidden = !open;
+  if (!open) {
+    elements["analysis-origin-title"].textContent = `通常の局面 · ${game.pieces + 1}手目の直前`;
+    elements["analysis-origin-detail"].textContent = "";
+    elements["analysis-origin-detail"].title = "";
+    elements["reset-detail"].textContent = "1手目の直前";
+    return;
+  }
   const { position, source } = analysisOrigin;
   const actual = position.actual;
   const clear = actual.clear === null ? "" : clearLabel(actual.clear.spin, actual.clear.lines, actual.clear.perfectClear);
-  elements["analysis-origin-title"].textContent =
-    `${position.username ?? "PLAYER"} · ROUND ${source.round} · TURN ${position.turn} の直前`;
   const moved = game.pieces - position.piecesPlaced;
+  elements["analysis-origin-title"].textContent =
+    `${source.playerName ?? "PLAYER"} · ラウンド${source.round} · ${position.turn}手目の直前${moved > 0 ? `から ${moved}手` : ""}`;
   const parts = [
-    `実戦の手: ${actual.piece}${actual.fromHold ? " ← HOLD" : ""} · ${clear || "NO CLEAR"} · ${actual.attack} ATK`,
-    game.queueSource === "replay-bag" ? "NEXT は試合と同じ 7-bag" : "記録外の NEXT は自前生成",
+    `実戦の手: ${actual.piece}${actual.fromHold ? " ← HOLD" : ""} · ${clear || "消去なし"} · ${actual.attack} ATK`,
     position.garbage.packets.length > 0
-      ? `受信中 garbage ${position.garbage.packets.reduce((sum, packet) => sum + packet.amount, 0)} 段`
-      : "受信中 garbage なし",
+      ? `受信中のガベージ ${position.garbage.packets.reduce((sum, packet) => sum + packet.amount, 0)}段`
+      : "受信中のガベージなし",
   ];
-  if (position.notes.includes("incoming-garbage-not-recorded")) parts.push("garbage の記録なし");
-  if (source.optionWarnings > 0) parts.push(`OPTION WARNINGS ${source.optionWarnings}`);
-  if (moved > 0) parts.push(`起点から ${moved} 手進めた局面（解析では相手の新しい攻撃は届きません）`);
-  elements["analysis-origin-detail"].textContent = parts.join(" · ");
+  if (position.notes.includes("incoming-garbage-not-recorded")) parts.push("ガベージの記録なし");
+  if (moved > 0) parts.push("相手の新しい攻撃は届きません");
+  parts.push(game.queueSource === "replay-bag" ? "NEXT は試合と同じ 7-bag" : "記録より先の NEXT は自前で生成");
+  if (source.optionWarnings > 0) parts.push(`再現できない設定 ${source.optionWarnings}件`);
+  const detail = parts.join(" · ");
+  elements["analysis-origin-detail"].textContent = detail;
+  elements["analysis-origin-detail"].title = detail;
+  elements["reset-detail"].textContent = `${position.turn}手目の直前`;
+  const neighbours = analyzedNeighbours();
+  for (const [id, neighbour, label] of [
+    ["analysis-origin-prev", neighbours?.previous ?? null, (turn) => `◀ ${turn}手目`],
+    ["analysis-origin-next", neighbours?.next ?? null, (turn) => `${turn}手目 ▶`],
+  ]) {
+    const button = elements[id];
+    button.disabled = neighbour?.ready !== true;
+    button.title = neighbour?.reason ?? "";
+    button.textContent = neighbour !== null ? label(neighbour.turn)
+      : id === "analysis-origin-prev" ? "◀ 前の手" : "次の手 ▶";
+  }
+  elements["analysis-replay-back"].disabled = neighbours === null;
+  elements["analysis-replay-back-detail"].textContent =
+    neighbours === null ? "リプレイは閉じています" : `${position.turn}手目の再生位置へ`;
 }
 
 /* A candidate is the move actually played when it puts the same piece on the
@@ -1474,7 +1667,7 @@ function positionChanged() {
     stopAutoplay();
     setStatus("error", "TOP OUT");
   } else {
-    setStatus("idle", "READY");
+    setStatus("idle", "待機中");
   }
   render();
   renderAnalysisOrigin();
@@ -1483,31 +1676,23 @@ function positionChanged() {
 
 function renderAnalysisEngineIdentity() {
   const botType = elements["analysis-bot"].value;
-  const capability = botCapabilities.get(botType);
-  const label = capability?.label ?? elements["analysis-bot"].selectedOptions[0]?.textContent ?? botType;
-  elements["suggestion-engine-label"].textContent = `${label.toUpperCase()} · SELECTED MOVE`;
-  elements["comparison-engine-label"].textContent = `${label.toUpperCase()} · S2 VERIFIED`;
-  const fixed = capability?.fixedDecision === true;
+  const fixed = botCapabilities.get(botType)?.fixedDecision === true;
   elements["think-ms"].disabled = fixed;
   elements["think-ms"].title = fixed
-    ? `championの単体解析は既定設定（${defaultBotParameters(botType).selectionLimit.toLocaleString("en-US")} selections）で判断します。対戦時の設定は SETTINGS で変更できます`
+    ? `この bot の解析は既定設定（${defaultBotParameters(botType).selectionLimit.toLocaleString("en-US")} selections）で判断します。対戦での設定は BOT vs BOT / 1P の「設定」で変えられます`
     : "";
   renderAnalysisSettingsSummary();
 }
 
-/* The closed disclosure still says what the next search will use, as MATCH
-   SETTINGS does for a match. */
 function renderAnalysisSettingsSummary() {
   const botType = elements["analysis-bot"].value;
   const fixed = botCapabilities.get(botType)?.fixedDecision === true;
-  const budget = fixed
-    ? `${defaultBotParameters(botType).selectionLimit.toLocaleString("en-US")} SELECTIONS`
-    : `THINK ${elements["think-ms"].value} ms`;
-  elements["analysis-settings-state"].textContent = `${budget} · 候補 ${candidateCount()} 手`;
-  elements["analysis-bot-summary"].textContent = fixed ? `既定設定で判断 · ${budget}` : budget;
+  elements["analysis-bot-summary"].textContent = fixed
+    ? `既定設定で判断 · ${defaultBotParameters(botType).selectionLimit.toLocaleString("en-US")} selections`
+    : `探索時間 ${elements["think-ms"].value} ms で判断`;
   elements["analysis-settings-note"].textContent = fixed
-    ? "champion 系は既定設定で判断するため、探索時間は使いません。対戦時の設定は BOT vs BOT の SETTINGS で変えられます。"
-    : "設定を変えると、いまの局面を計算し直します。";
+    ? "この bot では使いません"
+    : "変えると計算し直します";
 }
 
 /* The transport always says what 進む would play, so the held row can be read
@@ -1525,7 +1710,7 @@ function renderAnalysisControls() {
 
 function candidateName(index) {
   const row = candidateRows[index];
-  return row?.ai?.selected === true ? `#${index + 1} AI の選択` : `#${index + 1} ${formatMove(row.move)}`;
+  return row?.ai?.selected === true ? `→ #${index + 1} AI の選択` : `→ #${index + 1} ${formatMove(row.move)}`;
 }
 
 /* An F14-core bot answers with its own ranked list: its decision plus every
@@ -1615,11 +1800,11 @@ function holdCandidate(index) {
   // played carries that search's time into the game clock.
   pendingThinkElapsedMs = candidateElapsedMs;
   const lock = row.verification.transition.lockResult;
-  const clear = clearLabel(lock.spin, lock.lines, lock.perfectClear) || "NO CLEAR";
+  const clear = clearLabel(lock.spin, lock.lines, lock.perfectClear) || "消去なし";
   const attack = row.verification.transition.attackStages.outgoingBeforeCancel;
   elements["suggestion-move"].textContent = formatMove(pendingMove);
   const aiValue = Number.isFinite(row.ai?.value) ? ` · CC2 ${row.ai.value.toFixed(2)}` : "";
-  const detail = `${candidateName(index)}${aiValue} · S2: ${clear} · ${attack} attack · CC2 label ${pendingMove.spin}`;
+  const detail = `#${index + 1}${row.ai?.selected === true ? " AI の選択" : ""}${aiValue} · ${clear} · ${attack} ATK`;
   elements["suggestion-detail"].textContent = detail;
   elements["suggestion-detail"].title = detail;
   renderField();
@@ -1693,8 +1878,8 @@ function clearCandidates({ keepStale = true } = {}) {
   setCandidateStatus("—");
 }
 
-/* The status line has a fixed three-line box (styles.css) so the list under it
-   never moves; the whole text stays available as a tooltip. */
+/* The status keeps to its one line in the heading so the list under it never
+   moves; the whole text stays available as a tooltip. */
 function setCandidateStatus(text) {
   elements["candidate-status"].textContent = text;
   elements["candidate-status"].title = text;
@@ -1770,10 +1955,13 @@ async function performStartMatch({ excludedRandomSeed = null } = {}) {
   stopHumanPlay();
   matchClock = createMatchClock(performance.now());
   matchRoundStatus = "";
+  matchStopped = false;
   setMatchExportMessage(null, "");
+  // Its sheet lies over the boards.
+  elements["match-settings-disclosure"].open = false;
   elements["match-step"].disabled = true;
   elements["match-reset"].disabled = false;
-  elements["match-status"].textContent = "STARTING";
+  elements["match-status"].textContent = "";
   try {
     matchSeries = createMatchSeries({ excludedRandomSeed });
     if (matchSeries.config.ttrmCompatible) assertInputMatchConfig(matchSeries.config);
@@ -1785,8 +1973,9 @@ async function performStartMatch({ excludedRandomSeed = null } = {}) {
     matchAutoplay = true;
     await beginSeriesGame();
   } catch (error) {
-    elements["match-status"].textContent = `START FAILED · ${error instanceof Error ? error.message : String(error)}`;
+    elements["match-status"].textContent = `開始できませんでした: ${error instanceof Error ? error.message : String(error)}`;
     matchAutoplay = false;
+    matchStopped = true;
     matchClock = setMatchClockRunning(matchClock, false, performance.now());
     matchSeries = null;
     renderMatchSummary();
@@ -2176,23 +2365,31 @@ function humanInputEnabled() {
   if (matchCountingDown()) return false;
   if (inputHumanActive() && !matchAutoplay) return false;
   return (inputHumanActive() || human !== null) && mode === "match" && matchRunning &&
-    !elements["bot-settings-dialog"].open && !elements["help-dialog"].open;
+    !elements["bot-settings-dialog"].open && !elements["help-dialog"].open && !elements["unsaved-dialog"]?.open;
 }
 
+/* Targets that keep their own keys: editing fields always, and a focused button
+   or summary while no 1P match is in progress, so Space still presses it. */
 function isKeyboardEditingTarget(target) {
-  return target instanceof Element && target.closest("input, select, textarea, [contenteditable='true']") !== null;
+  return target instanceof Element &&
+    (target.closest("input, select, textarea, [contenteditable='true']") !== null ||
+      (target.closest("button, summary, a[href]") !== null && !matchAutoplay && !matchStarting));
 }
 
 function handleHumanKeyDown(event) {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   const action = actionForCode(humanControls, event.code);
   if (action === null) return;
+  // The keys belong to the game only where a person plays one: on another tab,
+  // in a match between bots and under a dialog they stay with the page.
+  if (mode !== "match" || selectedHumanSide() === null ||
+      ["bot-settings-dialog", "help-dialog", "unsaved-dialog"].some((id) => elements[id]?.open)) return;
   // Key-binding capture and numeric/text settings keep their native input
   // behavior. Everywhere else, reserve configured keys for the game only.
   if (isKeyboardEditingTarget(event.target)) return;
   event.preventDefault();
   if (action === "Reset") {
-    if (event.repeat || mode !== "match" || selectedHumanSide() === null) return;
+    if (event.repeat) return;
     requestHumanMatchRestart();
     return;
   }
@@ -2395,7 +2592,7 @@ async function openSeriesGame() {
   const seed = (config.seed + matchSeries.completed) >>> 0;
   matchSeries.currentSeed = seed;
   lastStartedMatchSeed = seed;
-  elements["match-status"].textContent = `GAME ${gameNumber} · FT${config.firstTo} · STARTING · SEED ${seed}`;
+  elements["match-status"].textContent = `ラウンド${gameNumber}を準備中 · SEED ${seed}`;
   const response = await fetch(inputMode ? `${INPUT_MATCH_ENDPOINT}/start` : "/api/match/start", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -2449,6 +2646,10 @@ async function openSeriesGame() {
       pumpRequested: false,
     };
     inputEventSequence = 0;
+    // As in startHumanGame(): a button that keeps focus would take the Space a
+    // player is still pressing when the match ends.
+    if (body.humanSide !== null && typeof document !== "undefined" &&
+        document.activeElement instanceof HTMLElement) document.activeElement.blur();
   } else if (body.humanSide !== null) {
     startHumanGame(body);
   }
@@ -2473,14 +2674,16 @@ async function launchSeriesGame({ generation, body, inputMode }) {
   // moment the server answered. A turn match has no clock to start, and its
   // first turn waits for whoever owns it.
   const opensWithCountdown = body.humanSide !== null && matchAutoplay && !turnMatchActive();
-  elements["match-step"].disabled = inputMode ? opensWithCountdown : body.humanSide !== null;
+  elements["match-step"].disabled = matchAutoplay || (!inputMode && body.humanSide !== null);
   if (opensWithCountdown) {
     // The board is already painted and the clock is still stopped, so the round
     // simply waits here. A RESET taken during the countdown releases it and is
     // seen on the generation below rather than opening a match nobody is on.
-    await runStartCountdown();
+    const countdown = runStartCountdown();
+    renderMatchStatus();
+    await countdown;
     if (generation !== matchGeneration || !matchRunning) return;
-    if (inputMode) elements["match-step"].disabled = false;
+    renderMatchStatus();
   }
   matchClock = setMatchClockRunning(matchClock, matchAutoplay, performance.now());
   if (!matchAutoplay) return;
@@ -2964,7 +3167,7 @@ async function stepMatch() {
   // Once a bot-only match is known to be compute-limited, keep the measured
   // ratio visible while the next proposal is in flight. Otherwise the zero
   // delay retry replaces the warning with THINKING before it can be read.
-  if (human === null && !matchComputeLimited) elements["match-status"].textContent = "THINKING";
+  if (human === null && !matchComputeLimited) elements["match-status"].textContent = "思考中";
   const stepStartedAtMs = performance.now();
   const previousMetricElapsedMs = matchPlaybackElapsedMs;
   try {
@@ -3006,7 +3209,7 @@ async function stepMatch() {
     if (matchStepGeneration === generation) matchStepGeneration = null;
     if (generation === matchGeneration) {
       if (!matchAutoplay) matchClock = setMatchClockRunning(matchClock, false, performance.now());
-      elements["match-step"].disabled = !matchRunning || human !== null;
+      elements["match-step"].disabled = !matchRunning || matchAutoplay || human !== null;
       if (matchAutoplay && matchRunning && human === null) {
         setTimeout(stepMatch, currentMatchPlaybackDelay());
       }
@@ -3038,9 +3241,10 @@ async function finishSeriesGame(view) {
   if (view.outcome.proposalResult?.status === "failure" ||
       view.outcome.reason === "proposal-failure") {
     matchAutoplay = false;
+    matchStopped = true;
     setMatchSettingsDisabled(false);
     const code = view.outcome.proposalResult?.failure?.code ?? "proposal-failure";
-    elements["match-status"].textContent = `SERIES STOPPED · ${code}`;
+    elements["match-status"].textContent = `bot が手を返せませんでした（${code}）`;
     renderMatchRunButton();
     renderMatchSaveButton();
     return;
@@ -3048,7 +3252,7 @@ async function finishSeriesGame(view) {
   playRoundResultSound(view);
   if (matchSeries === null) return;
   const generation = matchGeneration;
-  elements["match-status"].textContent = "SAVING ROUND";
+  elements["match-status"].textContent = "ラウンドの記録をまとめています";
   matchRoundFinalization = finalizeCurrentRound().then((round) => {
     if (round === null || generation !== matchGeneration || matchSeries === null) return;
     matchSeries.rounds.push({ ...round, index: matchSeries.rounds.length });
@@ -3057,10 +3261,12 @@ async function finishSeriesGame(view) {
     if (view.outcome.winnerBotId === "left") matchSeries.leftWins += 1;
     else if (view.outcome.winnerBotId === "right") matchSeries.rightWins += 1;
     else matchSeries.draws += 1;
-    const result = view.outcome.winnerBotId === null
-      ? `DRAW (${view.outcome.reason})`
-      : `${view.outcome.winnerBotId.toUpperCase()} WINS`;
-    elements["match-status"].textContent = `GAME ${matchSeries.completed} · ${result} · TURN ${view.turnNumber}`;
+    // The strip above the boards names this result until the next match starts.
+    matchSeries.lastResult = { winnerBotId: view.outcome.winnerBotId, reason: view.outcome.reason,
+      humanSide: view.humanSide ?? null, elapsedMs: view.metricElapsedMs };
+    const result = view.outcome.winnerBotId === null ? "引き分け"
+      : `${view.outcome.winnerBotId === "left" ? "左" : "右"}の勝ち`;
+    elements["match-status"].textContent = `ラウンド${matchSeries.completed}は${result} · ${view.turnNumber}手`;
     renderMatchSummary();
     const resultLabel = roundResultLabel(view);
     const seriesOver = matchSeriesWinner() !== null;
@@ -3191,6 +3397,7 @@ function handleMatchError(error) {
   matchAutoplay = false;
   matchRunning = false;
   matchStarting = false;
+  matchStopped = true;
   preparedSeriesGame = null;
   matchSeries = completedInputSeries;
   if (matchSeries) matchSeries.failed = true;
@@ -3204,10 +3411,33 @@ function handleMatchError(error) {
   }).catch(() => {});
   stopHumanPlay(lastMatchView);
   elements["match-step"].disabled = true;
-  elements["match-status"].textContent = error instanceof Error ? error.message : String(error);
+  const message = error instanceof Error ? error.message : String(error);
+  // An INPUT round that runs out of moves has no winner and no `.ttrm`, so it
+  // ends the series here. That is the setting at work, not a fault.
+  elements["match-status"].textContent = message.startsWith("MAX TURNS reached")
+    ? "手数上限に達したので終了しました。このラウンドは決着なしで、記録には残りません"
+    : message;
   setMatchSettingsDisabled(false);
   renderMatchRunButton();
   renderMatchSaveButton();
+}
+
+/* The button's reset: it holds a running match and asks about rounds nobody
+   saved. A round that has just ended is one of them, so its record is waited
+   for before anything is counted. */
+async function requestMatchReset() {
+  const generation = matchGeneration;
+  pauseMatchAutoplay();
+  renderMatchStatus();
+  if (matchRoundFinalization !== null) {
+    elements["match-status"].textContent = "ラウンドの記録がまとまるのを待っています";
+    await matchRoundFinalization;
+    if (generation !== matchGeneration) return;
+  }
+  confirmUnsavedRounds(() => {
+    sound.play("back");
+    resetMatch();
+  });
 }
 
 /* Clears the arena and explicitly releases any retained bot runtime. In 1P,
@@ -3215,7 +3445,7 @@ function handleMatchError(error) {
    abandoned; RND may replace that game's seed before it is opened again. */
 async function resetMatch({ restartCurrentGame = false, rerollRandomSeed = false } = {}) {
   if (matchRoundFinalization !== null) {
-    elements["match-status"].textContent = "WAITING FOR ROUND SAVE";
+    elements["match-status"].textContent = "ラウンドの記録がまとまるのを待っています";
     try {
       await matchRoundFinalization;
     } catch {
@@ -3236,6 +3466,7 @@ async function resetMatch({ restartCurrentGame = false, rerollRandomSeed = false
   const inputSessionId = inputMatchState?.sessionId ?? lastMatchView?.sessionId ?? null;
   matchRunning = false;
   matchStarting = restartCurrentGame;
+  matchStopped = false;
   preparedSeriesGame = null;
   matchSeries = preservedSeries;
   matchRoundStatus = "";
@@ -3278,7 +3509,7 @@ async function resetMatch({ restartCurrentGame = false, rerollRandomSeed = false
   renderMatchSummary();
   renderMatchSaveButton();
   setMatchExportMessage(null, "");
-  elements["match-status"].textContent = restartCurrentGame ? "RESTARTING" : "NOT STARTED";
+  elements["match-status"].textContent = restartCurrentGame ? "やり直しています" : "bot を選んで「対戦を開始」を押してください";
   elements["match-step"].disabled = true;
   elements["match-reset"].disabled = !restartCurrentGame;
   setMatchSettingsDisabled(restartCurrentGame);
@@ -3307,6 +3538,13 @@ function requestHumanMatchRestart() {
   });
 }
 
+/* The button plays the game on the boards over and nothing else. During a
+   countdown, or once the game has ended, the key's rule opens a new series
+   instead, which would drop the score and the rounds before it. */
+function matchGameRestartable() {
+  return matchRunning && matchSeriesActive() && !matchCountingDown();
+}
+
 async function activateHumanMatchReset() {
   if (matchCountingDown()) {
     // Tear down first: resetMatch synchronously invalidates the generation and
@@ -3316,7 +3554,7 @@ async function activateHumanMatchReset() {
     const interruptedStart = matchStartInFlight;
     const previousSeed = matchSeries?.currentSeed ?? lastStartedMatchSeed;
     const excludePreviousSeed = elements["match-random-seed"].checked;
-    elements["match-status"].textContent = "RESTARTING";
+    elements["match-status"].textContent = "やり直しています";
     await resetMatch();
     if (interruptedStart !== null) await interruptedStart;
     await startMatch({ excludedRandomSeed: excludePreviousSeed ? previousSeed : null });
@@ -3334,12 +3572,38 @@ async function activateHumanMatchReset() {
   await resetMatch({ restartCurrentGame: true, rerollRandomSeed: true });
 }
 
-// Before a round starts, the header names the bot picked in the selector,
-// in the same "LEFT · label" form the running match uses.
+// Before a round starts, the header names the bot picked in the selector.
 function renderIdleMatchName(side) {
-  const botLabel = botLabelFor(elements[`${side}-bot`].value);
-  elements[`match-${side}-name`].textContent = `${side.toUpperCase()} · ${botLabel}`;
-  elements[`match-${side}-name`].title = botLabel;
+  renderMatchName(side, elements[`${side}-bot`].value);
+}
+
+/* The header has one line for a side, so it carries the short name and the full
+   one rides on the title. */
+function renderMatchName(side, botType) {
+  const label = botLabelFor(botType);
+  const name = shortBotLabel(label);
+  elements[`match-${side}-name`].textContent = name;
+  elements[`match-${side}-name`].title = label;
+  elements[`match-${side}-metrics-name`].textContent = `${sideName(side)} ${name}`;
+}
+
+/* "Sold Slear 1.6 — PPS-band RG-CB re-rank (current champion)" is Sold Slear 1.6.
+   The CC2 lines share their first words, so those keep what tells them apart. */
+function shortBotLabel(label) {
+  const plain = label.replace(/ \((?:deterministic port|former champion|current champion)\)/, "");
+  return plain.startsWith("CC2") ? plain : plain.split(" — ")[0];
+}
+
+function sideName(side) {
+  return side === "left" ? "左" : "右";
+}
+
+/* The names a match is shown and saved under. A bot playing itself is told
+   apart by its side. */
+function matchPlayerNames() {
+  const [left, right] = BOT_SIDES.map((side) =>
+    shortBotLabel(botLabelFor(matchSeries?.config?.[side] ?? elements[`${side}-bot`].value)));
+  return left === right ? { left: `${left} (left)`, right: `${right} (right)` } : { left, right };
 }
 
 function clearMatchArena() {
@@ -3349,7 +3613,7 @@ function clearMatchArena() {
     // Drop the last round's diagnostics tooltip and its cache key together, so the
     // next round's first diagnostics repaint the title even if they match the old ones.
     renderInputExecutionTooltip(side, null);
-    elements[`match-${side}-score`].textContent = "—";
+    elements[`match-${side}-score`].textContent = "";
     renderClearInfo(`match-${side}`, 0, 0, "");
     renderGarbageGauge(elements[`match-${side}-gauge`], [], `${side} bot`);
     for (const id of ["field", "hold", "next", "metrics", "rate-left", "rate-right"]) {
@@ -3385,8 +3649,10 @@ function matchSeriesActive() {
 function toggleMatchRun() {
   if (matchStarting || matchRoundFinalization !== null || seriesGamePreparing()) return;
   if (!matchSeriesActive()) {
-    sound.play("confirm");
-    startMatch();
+    confirmUnsavedRounds(() => {
+      sound.play("confirm");
+      startMatch();
+    });
     return;
   }
   if (matchAutoplay) {
@@ -3397,6 +3663,9 @@ function toggleMatchRun() {
   }
   sound.play("confirm");
   matchAutoplay = true;
+  matchStopped = false;
+  // A player's Space must not stay on this button when the match ends.
+  if (selectedHumanSide() !== null) elements["match-run"].blur();
   matchPlaybackDeadlineMs = performance.now();
   matchClock = setMatchClockRunning(matchClock, true, performance.now());
   renderMatchRunButton();
@@ -3417,14 +3686,15 @@ function toggleMatchRun() {
 }
 
 /* The round line survives a pause: a trailing step still lands after the press,
-   so PAUSED is a suffix on it rather than a message that step would overwrite. */
+   and the strip beside it is what says the match is paused. */
 function renderMatchStatus() {
-  const paused = matchSeriesActive() && !matchAutoplay && !matchStarting;
   // PPS BAND AUTO fell back during the round: the side now plays as with the band off (tooltip has the move).
   const fallback = (lastMatchView?.bots ?? []).filter((bot) => bot.inputExecution?.ppsBandAuto === "fallback")
-    .map((bot) => `${bot.id.toUpperCase()}: RG-CB 失敗 → PPS BAND AUTO OFF の動きに切替`);
-  const parts = [matchRoundStatus, ...fallback, paused ? "PAUSED" : ""].filter((part) => part !== "");
-  elements["match-status"].textContent = parts.join(" · ");
+    .map((bot) => `${sideName(bot.id)}: RG-CB 失敗 → PPS BAND AUTO OFF の動きに切替`);
+  const parts = [matchRoundStatus, ...fallback].filter((part) => part !== "");
+  // A stopped match says why; a frame painted after the stop must not replace that.
+  if (!matchStopped) elements["match-status"].textContent = parts.join(" · ");
+  renderMatchStrip();
 }
 
 function renderMatchRunButton() {
@@ -3432,10 +3702,147 @@ function renderMatchRunButton() {
   const active = matchSeriesActive();
   const state = !active ? "start" : matchAutoplay ? "running" : "paused";
   button.dataset.state = state;
-  button.textContent = { start: "START MATCH", running: "PAUSE", paused: "RESUME" }[state];
+  button.textContent = { start: matchSeries === null ? "▶ 対戦を開始" : "▶ 新しい対戦",
+    running: "一時停止", paused: "▶ 再開" }[state];
   button.setAttribute("aria-pressed", String(state === "running"));
   button.disabled = matchStarting || matchRoundFinalization !== null || seriesGamePreparing();
+  // Only a person's own round is worth playing over from its first piece. The
+  // button keeps its place otherwise, so the main one stays in the middle.
+  elements["match-restart-game"].dataset.unused = String(selectedHumanSide() === null);
   renderTurnIndicator();
+  renderMatchStrip();
+}
+
+/* One strip above the boards says what the match is doing, which round it is on
+   and, once it is over, who won. It stays until the next match starts, also in
+   a match between bots, whose boards show no result band. */
+function renderMatchStrip() {
+  const { state, label, title, detail = null } = matchStripView();
+  elements["match-strip"].dataset.state = state;
+  setNodeText(elements["match-strip-state"], label);
+  setNodeText(elements["match-strip-title"], title);
+  if (detail !== null) setNodeText(elements["match-status"], detail);
+  const unsaved = state === "running" || state === "starting" || state === "next" ? 0 : unsavedMatchRounds();
+  elements["match-strip-unsaved"].hidden = unsaved === 0;
+  setNodeText(elements["match-strip-unsaved"], unsaved === 0 ? "" : `未保存 ${unsaved}ラウンド`);
+  // A step moves a paused match by hand; a 1P match on the legacy path has none.
+  elements["match-step"].disabled = !(matchRunning && !matchAutoplay && !matchStarting && !matchCountingDown() &&
+    matchStepGeneration !== matchGeneration && inputMatchState?.inFlight !== true && (inputModeActive() || human === null));
+  elements["match-restart-game"].disabled = !matchGameRestartable();
+  offerRecentMatch();
+}
+
+function matchStripView() {
+  const series = matchSeries;
+  if (series !== null && matchSeriesWinner() !== null) return matchResultView(series);
+  const round = series === null ? "" : `ラウンド${series.completed + 1} · FT${series.config.firstTo}`;
+  if (matchStopped) {
+    return { state: "stopped", label: "停止",
+      title: (series?.completed ?? 0) > 0 ? `${series.completed}ラウンドまで終了` : "" };
+  }
+  if (series === null) return { state: "idle", label: matchStarting ? "準備中" : "開始前", title: "" };
+  if (matchStarting || matchCountingDown()) return { state: "starting", label: "準備中", title: round };
+  if (!matchAutoplay) return { state: "paused", label: "一時停止", title: round };
+  if (matchRunning) return { state: "running", label: "対戦中", title: round };
+  return matchRoundFinalization !== null
+    ? { state: "next", label: "記録中", title: round }
+    : { state: "next", label: "次のラウンドへ", title: round };
+}
+
+function matchResultView(series) {
+  const { winnerBotId, reason, humanSide, elapsedMs } = series.lastResult;
+  const names = matchPlayerNames();
+  const [won, lost] = winnerBotId === "left" ? [series.leftWins, series.rightWins] : [series.rightWins, series.leftWins];
+  const loser = winnerBotId === "left" ? "right" : "left";
+  const cause = !/top-?out/.test(reason ?? "") ? null
+    : `${humanSide === null ? sideName(loser) : loser === humanSide ? "自分" : "相手"}のトップアウト`;
+  return { state: "finished", label: "対戦終了", title: `${names[winnerBotId]} の勝ち ${won} – ${lost}`,
+    detail: [`最後はラウンド${series.completed}`, Number.isFinite(elapsedMs) ? `${(elapsedMs / 1000).toFixed(1)}秒` : null, cause]
+      .filter((part) => part !== null).join(" · ") };
+}
+
+// The strip follows every painted frame, so an unchanged text is left alone.
+function setNodeText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+/* The empty REPLAY tab offers the match that was just played, as long as it has
+   a round the tab can open. */
+function offerRecentMatch() {
+  let title = null;
+  if (matchSeries !== null && matchSeries.rounds.length > 0 && replayOpenBlockedReason() === "") {
+    const names = matchPlayerNames();
+    title = `${names.left} ${matchSeries.leftWins} – ${matchSeries.rightWins} ${names.right}`;
+  }
+  if (title === recentMatchTitle) return;
+  recentMatchTitle = title;
+  setRecentMatch(title);
+}
+
+function closeMatchSettingsOutside(event) {
+  const disclosure = elements["match-settings-disclosure"];
+  if (disclosure.open && !disclosure.contains(event.target)) disclosure.open = false;
+}
+
+/* The sheet can be open with the focus on the page, so this listens for the
+   whole window. A dialog above it takes its own Escape first. */
+function closeMatchSettingsOnEscape(event) {
+  const disclosure = elements["match-settings-disclosure"];
+  if (event.key !== "Escape" || mode !== "match" || !disclosure.open) return;
+  if (document.querySelector("dialog[open]") !== null) return;
+  event.preventDefault();
+  event.stopPropagation();
+  disclosure.open = false;
+  disclosure.querySelector("summary").focus();
+}
+
+/* The completed rounds a save would still write. A match whose rules rule the
+   file out has nothing to lose, so nothing is asked about it. */
+function unsavedMatchRounds() {
+  if (matchSeries === null || ttrmSaveBlockedReason() !== "") return 0;
+  const rounds = selectedExportFormat() === "ttrm"
+    ? matchSeries.rounds.filter((round) => round.executedTtrm?.text)
+    : matchSeries.rounds;
+  return Math.max(0, rounds.length - (matchSeries.savedRounds ?? 0));
+}
+
+/* Runs `proceed` at once when nothing would be lost, and otherwise after the
+   person chose to save the rounds first or to let them go. */
+function confirmUnsavedRounds(proceed) {
+  const unsaved = unsavedMatchRounds();
+  if (unsaved === 0) {
+    proceed();
+    return;
+  }
+  const dialog = elements["unsaved-dialog"];
+  if (dialog.open) return;
+  elements["unsaved-dialog-title"].textContent = `${unsaved}ラウンドの記録がまだ保存されていません`;
+  dialog.returnValue = "";
+  dialog.addEventListener("close", async () => {
+    if (dialog.returnValue === "save") {
+      // A failed save has said so on its own line, and the rounds are still there.
+      if (await saveMatchExport() !== true) return;
+    } else if (dialog.returnValue !== "discard") return;
+    proceed();
+  }, { once: true });
+  dialog.showModal();
+}
+
+function renderMatchPath() {
+  const inputMode = inputModeSelected();
+  elements["match-path-ttrm"].setAttribute("aria-pressed", String(inputMode));
+  elements["match-path-json"].setAttribute("aria-pressed", String(!inputMode));
+}
+
+/* The keys in use, under the boards. With nobody playing it says how to. */
+function renderMatchKeyLine() {
+  const key = (action) => formatKeyCode(humanControls.keys[action]);
+  elements["match-restart-key"].textContent = key("Reset");
+  elements["match-key-line"].textContent = selectedHumanSide() === null
+    ? "左で You (1P) を選ぶと、自分で操作できます"
+    : [`${key("MoveLeft")} ${key("MoveRight")} 移動`, `${key("SoftDrop")} ソフトドロップ`, `${key("HardDrop")} ハードドロップ`,
+      `${key("RotateLeft")} 左回転`, `${key("RotateRight")} 右回転`, `${key("Rotate180")} 180度`,
+      `${key("Hold")} ホールド`, `${key("Reset")} やり直す`].join("　");
 }
 
 /* The score takes the VS mark's place between the two fields, so which side is
@@ -3480,6 +3887,7 @@ function selectedExportFormat() {
   return inputModeSelected() ? "ttrm" : "json";
 }
 
+// Resolves to true only once the file was handed to the browser.
 function saveMatchExport() {
   return selectedExportFormat() === "ttrm" ? saveMatchTtrm() : saveMatchReplay();
 }
@@ -3501,17 +3909,17 @@ function inputReplayBlockingRule() {
 
 function ttrmSaveBlockedReason() {
   return {
-    turn: "ターン勝負のINPUT対局は重力をOFFにして実行するため .ttrm に保存できません",
-    stall: "STALL PENALTYを使用したINPUT対局は .ttrm に保存できません",
-    handicap: "1Pハンデを使用したINPUT対局は .ttrm に保存できません",
+    turn: "ターン勝負の実時間対戦は落下を止めて実行するため .ttrm に保存できません",
+    stall: "ストール判定を使った実時間対戦は .ttrm に保存できません",
+    handicap: "1Pハンデ（初期ガベージ）を使った実時間対戦は .ttrm に保存できません",
   }[inputReplayBlockingRule()] ?? "";
 }
 
 function replayOpenBlockedReason() {
   return {
-    turn: "ターン勝負のINPUT対局はリプレイで開けません",
-    stall: "STALL PENALTYを使用したINPUT対局はリプレイで開けません",
-    handicap: "1Pハンデを使用したINPUT対局はリプレイで開けません",
+    turn: "ターン勝負の実時間対戦はリプレイで開けません",
+    stall: "ストール判定を使った実時間対戦はリプレイで開けません",
+    handicap: "1Pハンデ（初期ガベージ）を使った実時間対戦はリプレイで開けません",
   }[inputReplayBlockingRule()] ?? "";
 }
 
@@ -3523,14 +3931,14 @@ function renderMatchSaveButton() {
   const format = selectedExportFormat();
   const blocked = ttrmSaveBlockedReason();
   const replayBlocked = replayOpenBlockedReason();
-  elements["match-open-replay"].textContent = replayBlocked !== "" ? "リプレイ不可" : "▶ REPLAY";
+  elements["match-open-replay"].textContent = replayBlocked !== "" ? "リプレイ不可" : "リプレイで見る";
   setMatchExportButton(elements["match-open-replay"],
     replayBlocked !== "" ? replayBlocked
       : matchRoundFinalization !== null || (matchSeries?.rounds?.length ?? 0) === 0 ? null
       : "",
     "完了したラウンドを REPLAY タブで開きます");
   button.dataset.format = format;
-  button.textContent = blocked !== "" ? ".ttrm 保存不可" : format === "ttrm" ? "SAVE .ttrm" : "SAVE .json";
+  button.textContent = blocked !== "" ? ".ttrm 保存不可" : format === "ttrm" ? ".ttrm を保存" : ".json を保存";
   const busy = matchSaveInFlight ? "保存中です"
     : matchRoundFinalization !== null ? "対局の記録をまとめています"
     : "";
@@ -3575,12 +3983,13 @@ function setMatchExportMessage(state, text) {
 async function saveMatchReplay() {
   if (matchSaveInFlight || matchSeries === null) return;
   matchSaveInFlight = true;
-  setMatchExportMessage(null, "EXPORTING .json …");
+  setMatchExportMessage(null, ".json を保存しています…");
   renderMatchSaveButton();
   try {
     if (matchRoundFinalization !== null) await matchRoundFinalization;
     if (matchSeries === null) { setMatchExportMessage(null, ""); return; }
     const rounds = [...matchSeries.rounds];
+    const completed = rounds.length;
     if (!inputModeActive() && matchRunning && (lastMatchView?.turnNumber ?? 0) > 0) {
       rounds.push({ ...(await finalizeCurrentRound()), index: rounds.length });
     }
@@ -3597,15 +4006,17 @@ async function saveMatchReplay() {
     link.download = name;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 0);
-    setMatchExportMessage("saved", `SAVED ${name} · ${rounds.length} ROUND(S)`);
+    matchSeries.savedRounds = completed;
+    setMatchExportMessage("saved", `保存しました: ${name}（${rounds.length}ラウンド）`);
+    return true;
   } catch (error) {
-    // The export line is left holding "EXPORTING …" otherwise: handleMatchError
-    // reports on the round status, which is not where the save was announced.
-    setMatchExportMessage("failed", `EXPORT FAILED · ${error.message}`);
-    handleMatchError(error);
+    // Only the save failed: the match and its completed rounds stay, so it can
+    // be tried again. handleMatchError would drop them.
+    setMatchExportMessage("failed", `保存できませんでした: ${error.message}`);
   } finally {
     matchSaveInFlight = false;
     renderMatchSaveButton();
+    renderMatchStrip();
   }
 }
 
@@ -3628,16 +4039,16 @@ async function openMatchReplay() {
   if (matchRoundFinalization !== null) await matchRoundFinalization;
   if (matchSeries === null || matchSeries.rounds.length === 0) return;
   const seed = matchSeries.replayMeta?.match?.seed ?? matchSeries.config.seed;
-  const name = `s2-match-${seed} (current match)`;
+  const name = `s2-match-${seed}（直前の対戦）`;
   if (selectedExportFormat() === "ttrm") {
     const records = matchSeries.rounds.map((round) => round.executedTtrm).filter((record) => record?.text);
     if (records.length === 0) return;
-    const replay = latestInputReplayWithinLimit(records);
+    const replay = latestInputReplayWithinLimit(records, matchPlayerNames());
     if (replay === null) {
-      setMatchExportMessage("failed", `REPLAY FAILED · 1ラウンドの記録が読み込み上限 ${MATCH_REPLAY_IMPORT_LIMIT / (1024 * 1024)}MB を超えています`);
+      setMatchExportMessage("failed", `リプレイで開けません: 1ラウンドの記録が読み込み上限 ${MATCH_REPLAY_IMPORT_LIMIT / (1024 * 1024)}MB を超えています`);
       return;
     }
-    const scope = replay.rounds < records.length ? ` · latest ${replay.rounds} of ${records.length} rounds` : "";
+    const scope = replay.rounds < records.length ? ` · 最後の${replay.rounds}ラウンド（全${records.length}）` : "";
     showReplayTab();
     openReplayFile(new File([replay.text], `${name}${scope}`));
     return;
@@ -3652,9 +4063,9 @@ async function openMatchReplay() {
    the rest fits, so the button still opens what it can. */
 const MATCH_REPLAY_IMPORT_LIMIT = 8 * 1024 * 1024;
 
-function latestInputReplayWithinLimit(records) {
+function latestInputReplayWithinLimit(records, names = null) {
   for (let first = 0; first < records.length; first += 1) {
-    const text = JSON.stringify(aggregateInputTtrm(records.slice(first)));
+    const text = JSON.stringify(aggregateInputTtrm(records.slice(first), names));
     if (text.length <= MATCH_REPLAY_IMPORT_LIMIT) return { text, rounds: records.length - first };
   }
   return null;
@@ -3704,7 +4115,7 @@ async function saveMatchTtrm() {
   if (matchSaveInFlight || matchSeries === null || !inputModeActive()) return;
   if (matchSeries.config.stallLock.enabled) return;
   matchSaveInFlight = true;
-  setMatchExportMessage(null, "EXPORTING .ttrm …");
+  setMatchExportMessage(null, ".ttrm を保存しています…");
   renderMatchSaveButton();
   try {
     if (matchRoundFinalization !== null) await matchRoundFinalization;
@@ -3712,8 +4123,8 @@ async function saveMatchTtrm() {
     const records = matchSeries.rounds
       .map((round) => round.executedTtrm)
       .filter((record) => record?.text);
-    if (records.length === 0) throw new Error("a completed input round is required before saving .ttrm");
-    const file = aggregateInputTtrm(records);
+    if (records.length === 0) throw new Error("終わったラウンドがまだありません");
+    const file = aggregateInputTtrm(records, matchPlayerNames());
     const text = JSON.stringify(file, null, 2);
     const seed = matchSeries.replayMeta?.match?.seed ?? matchSeries.config.seed;
     const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
@@ -3725,19 +4136,22 @@ async function saveMatchTtrm() {
     link.download = name;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 0);
-    setMatchExportMessage("saved", `SAVED ${name} · ${records.length} ROUND(S)`);
+    matchSeries.savedRounds = records.length;
+    setMatchExportMessage("saved", `保存しました: ${name}（${records.length}ラウンド）`);
+    return true;
   } catch (error) {
-    // The export line is left holding "EXPORTING …" otherwise: handleMatchError
-    // reports on the round status, which is not where the save was announced.
-    setMatchExportMessage("failed", `EXPORT FAILED · ${error.message}`);
-    handleMatchError(error);
+    // Only the save failed, as in saveMatchReplay: the match goes on.
+    setMatchExportMessage("failed", `保存できませんでした: ${error.message}`);
   } finally {
     matchSaveInFlight = false;
     renderMatchSaveButton();
+    renderMatchStrip();
   }
 }
 
-function aggregateInputTtrm(records) {
+/* `names` are the players as the match shows them, by side. A round's own record
+   carries the bot's id there, which says nothing to somebody opening the file. */
+function aggregateInputTtrm(records, names = null) {
   const files = records.map((record) => JSON.parse(record.text));
   const first = files[0];
   const users = new Map();
@@ -3747,6 +4161,14 @@ function aggregateInputTtrm(records) {
     for (const user of file.users ?? []) if (!users.has(user.id)) users.set(user.id, structuredClone(user));
     rounds.push(...(file.replay?.rounds ?? []).map((round) => structuredClone(round)));
     provenance.push(structuredClone(records[index].provenance ?? null));
+  }
+  if (names !== null) {
+    for (const player of [...users.values(), ...rounds.flat()]) {
+      const name = names[player.id];
+      if (name === undefined) continue;
+      player.username = name;
+      if (player.replay?.options !== undefined) player.replay.options.username = name;
+    }
   }
   const firstProvenance = provenance.find((value) => value !== null) ?? {};
   // The native TETR.IO match viewer reads this before it opens any round.
@@ -3787,6 +4209,7 @@ function setMatchSettingsDisabled(disabled) {
     "left-bot", "right-bot", "left-bot-settings", "right-bot-settings",
     "match-fair-comparison", "match-pre-lock-preview", "match-ttrm-compatible", "match-time-progression", "match-seed", "match-max-turns", "match-unlimited-turns", "match-count",
     "match-stall-lock", "match-handicap-garbage", "match-turn-match", "match-turn-order",
+    "match-path-ttrm", "match-path-json",
   ]) elements[id].disabled = disabled;
   elements["match-max-turns"].disabled = disabled || elements["match-unlimited-turns"].checked;
   syncRandomSeedControl(disabled);
@@ -3858,34 +4281,44 @@ function renderExecutionScopeNotes() {
   const handicapActive = elements["match-handicap-garbage"].checked && playing;
   elements["match-execution-note"].textContent = inputMode
     ? elements["match-turn-match"].checked && playing
-      ? "TTRM INPUT：ターン勝負はEngineの重力をOFFにして実行するため、この対局は .ttrm 保存対象外です。"
+      ? "実時間 .ttrm：ターン勝負は落下を止めて実行するため、この対戦は .ttrm 保存対象外です。"
       : elements["match-stall-lock"].checked && playing
-      ? "TTRM INPUT：STALL PENALTYを適用します。この設定の対局は .ttrm 保存対象外です。"
+      ? "実時間 .ttrm：ストール判定を使うため、この対戦は .ttrm 保存対象外です。"
       : handicapActive
-        ? "TTRM INPUT：1Pハンデの初期地形は入力ログから再現できないため、この対局は .ttrm 保存対象外です。"
-        : "TTRM INPUT：実入力を60Hzで消費し、EXPORT は .ttrm を保存します。"
-    : "従来モード：最終配置で進行し、EXPORT は .json を保存します。";
+        ? "実時間 .ttrm：1Pハンデの初期地形は入力の記録から再現できないため、この対戦は .ttrm 保存対象外です。"
+        : "実時間 .ttrm：実際の入力を60Hzで受け取って進み、.ttrm に保存します（TTRM INPUT）。"
+    : "固定探索 .json：最後に置く位置だけで進み、.json に保存します。";
   /* The switch states the rule it removes and, because the export is what this
      group is about, that removing it still leaves an exportable round: the
      value travels in the file's own options. */
   elements["match-time-progression-note"].textContent = inputMode
     ? elements["match-time-progression"].checked
-      ? "TIME PROGRESSION ON：観測S2ルール通り、120秒経過後は落下速度が、180秒経過後は火力（ガベージ倍率）が上がり続けます。"
-      : "TIME PROGRESSION OFF：落下速度も火力も開始時の値のまま対局します。この設定は .ttrm のオプションに記録され、保存は通常どおり行えます。観測S2ルールの対局ではないため、強度の根拠には使えません。"
-    : "TIME PROGRESSION は TTRM INPUT の対局にだけ適用します。従来モードでは使いません。";
+      ? "ON：観測S2ルール通り、120秒経過後は落下速度が、180秒経過後は火力（ガベージ倍率）が上がり続けます。"
+      : "OFF：落下速度も火力も開始時の値のまま対局します。この設定は .ttrm のオプションに記録され、保存は通常どおり行えます。観測S2ルールの対局ではないため、強度の根拠には使えません。"
+    : "「時間で加速」は実時間 .ttrm の対戦だけで使います。固定探索 .json では使いません。";
   elements["match-legacy-settings"].dataset.inactive = String(inputMode);
   elements["match-legacy-note"].textContent = inputMode
-    ? "TTRM INPUT 中は使いません（実ミノとゴーストを表示し、FAIR COMPARISON も適用しません）。"
+    ? "実時間 .ttrm では使いません（操作中のミノとゴーストをいつも表示します）。"
     : playing
-      ? "You (1P) 参加中は FAIR COMPARISON を使いません。"
-      : "TTRM INPUT では適用されません。";
-  // The .ttrm loss the 1P rules cause is one line under the MATCH RULES heading,
-  // so the longer notes below only describe each rule.
+      ? "You (1P) が参加する対戦では公平比較を使いません。"
+      : "実時間 .ttrm では使いません。";
+  // The .ttrm loss the 1P rules cause is one line under the rules, so the notes
+  // beside each rule only describe that rule.
+  const blocksTtrm = elements["match-turn-match"].checked || elements["match-stall-lock"].checked ||
+    elements["match-handicap-garbage"].checked;
   elements["match-ttrm-warning"].hidden = !inputMode;
+  elements["match-ttrm-warning"].textContent = blocksTtrm
+    ? "⚠ この組み合わせの対戦は .ttrm に保存できず、REPLAY でも開けません"
+    : "いまのルールの対戦は .ttrm に保存できます";
+  elements["match-ttrm-warning"].dataset.state = blocksTtrm ? "blocked" : "ok";
+  elements["match-max-turns-note"].hidden = elements["match-unlimited-turns"].checked;
+  elements["match-max-turns-note"].textContent = inputMode
+    ? "手数上限：上限に達したラウンドは決着なしで終わり、対戦もそこで止まります。そのラウンドは .ttrm に残りません。"
+    : "手数上限：上限に達したラウンドは引き分けになり、次のラウンドへ進みます。";
   elements["match-handicap-note"].textContent =
-    "ONの間、1P側だけ28マスのランダムガベージ（空洞なし・完成ラインなし）から開始します。Bot側は空の盤面です。地形は局ごとのSEEDから決まります。";
-  const penaltyLineNote = "ONの間、指定PPSを下回ると最下段へ消去不能ラインを1段追加します。通常接地5回ごとに1段除去し、攻撃・B2B・COMBOに影響しません。";
-  const forcedLockNote = "ONの間、指定PPSを下回る前にスポーン位置へ強制接地します。HOLDしても手番の時間は延びません。";
+    "1P側だけ28マスのランダムガベージ（空洞なし・完成ラインなし）から開始します。bot側は空の盤面です。地形はラウンドごとの SEED から決まります。";
+  const penaltyLineNote = "指定した速さを下回ると、最下段へ消去不能ラインを1段追加します。通常接地5回ごとに1段除去し、攻撃・B2B・COMBOに影響しません。";
+  const forcedLockNote = "指定した速さを下回る前に、スポーン位置へ強制接地します。HOLDしても手番の時間は延びません。";
   elements["match-stall-lock-note"].textContent =
     elements["match-stall-lock-penalty"].value === "penalty-line" ? penaltyLineNote : forcedLockNote;
   renderTurnMatchNote(inputMode);
@@ -3904,31 +4337,33 @@ function renderTurnMatchNote(inputMode) {
     : order === "bot-first"
       ? "Botが先に1手置き、その盤面を見て 1P が置きます。"
       : inputMode
-        ? "互いに1手ずつ置き、手数差が1を超えないよう進行します（同一瞬間の確定ではありません）。"
+        ? "互いに1手ずつ置き、手数の差が1を超えないように進みます（同じ瞬間に確定するわけではありません）。"
         : "同じターン開始局面から互いに1手ずつ選び、両方を同時に確定します。";
   /* A turn removes natural gravity on whichever path runs it, so each path
      states what that costs it rather than leaving one of them silent. */
   const routeNote = inputMode
-    ? "TTRM INPUT ではEngineの重力をOFFにして実行します。"
-    : "従来モードはもともと重力落下がない経路で、EXPORT は通常どおり .json を保存できます。";
+    ? "実時間の対戦では落下を止めて実行します。"
+    : "固定探索 .json はもともと落下がなく、通常どおり .json に保存できます。";
   elements["match-turn-note"].textContent = elements["match-turn-match"].checked
-      ? `ONの間、${orderNote}持ち時間はなく、ミノの重力落下もありません。STALL PENALTY は使いません。${routeNote}`
-      : "OFFの間、互いが自分のペースで同時に進行する実時間対局です。";
+      ? `${orderNote}持ち時間はなく、ミノの重力落下もありません。ストール判定は使いません。${routeNote}`
+      : "OFF のときは、互いが自分のペースで同時に進みます。";
 }
 
-/* The execution path leads because it decides what the export writes. The 1P
-   rules now live in the human dialog, so the closed bar only reports shared path
-   and execution settings. */
+/* The execution path is on the two buttons beside this line, so it leads with it
+   only when that path cannot write its file. The 1P rules live in the human
+   dialog and are summarised under the player instead. */
 function matchSettingsStateText(inputMode) {
   const parts = [
-    inputMode ? `TTRM INPUT · ${ttrmSaveBlockedReason() !== "" ? ".ttrm 保存不可" : ".ttrm"}` : "従来モード · .json",
-    `SEED ${elements["match-random-seed"].checked ? "RND" : elements["match-seed"].value}`,
-    `MAX ${elements["match-unlimited-turns"].checked ? "∞" : elements["match-max-turns"].value}`,
     `FT${elements["match-count"].value}`,
+    `SEED ${elements["match-random-seed"].checked ? "ランダム" : elements["match-seed"].value}`,
+    `手数上限 ${elements["match-unlimited-turns"].checked ? "なし" : elements["match-max-turns"].value}`,
   ];
-  if (inputMode) return [...parts, `TIME ${onOff(elements["match-time-progression"])}`].join(" · ");
-  return [...parts, `FAIR ${onOff(elements["match-fair-comparison"])}`,
-    `GHOST ${onOff(elements["match-pre-lock-preview"])}`].join(" · ");
+  if (inputMode) {
+    if (ttrmSaveBlockedReason() !== "") parts.unshift(".ttrm 保存不可");
+    return [...parts, `時間で加速 ${onOff(elements["match-time-progression"])}`].join(" · ");
+  }
+  return [...parts, `公平比較 ${onOff(elements["match-fair-comparison"])}`,
+    `置く前の表示 ${onOff(elements["match-pre-lock-preview"])}`].join(" · ");
 }
 
 function onOff(checkbox) {
@@ -4062,6 +4497,11 @@ function renderToppedOutFields(view) {
     const field = elements[`match-${id}-field`];
     if (toppedOut.has(id)) field.dataset.toppedOut = "true";
     else delete field.dataset.toppedOut;
+    const winner = view?.outcome?.complete === true ? view.outcome.winnerBotId ?? null : undefined;
+    const result = elements[`match-${id}-result`];
+    setNodeText(result, winner === undefined ? ""
+      : winner === id ? "WIN" : winner === null ? "DRAW" : toppedOut.has(id) ? "TOP OUT" : "");
+    result.dataset.result = ({ WIN: "win", DRAW: "none", "TOP OUT": "lose" })[result.textContent] ?? "";
   }
 }
 
@@ -4144,7 +4584,7 @@ function acceptMatchView(view) {
       nextElapsedMs,
     );
   }
-  matchRoundStatus = `ROUND ${view.turnNumber} · ${view.clock.logicalFrame}f${matchComputeLimited ? ` · COMPUTE LIMITED ${matchComputeRatio.toFixed(2)}×` : ""}`;
+  matchRoundStatus = `${view.turnNumber}手 · ${view.clock.logicalFrame}f${matchComputeLimited ? ` · 計算が追いつかず ${matchComputeRatio.toFixed(2)}倍速` : ""}`;
 }
 
 function cancelMatchPaint() {
@@ -4187,11 +4627,8 @@ function paintMatchView(view) {
   for (const bot of view.bots) {
     const side = bot.id;
     elements[`match-${side}-field`].classList.toggle("input-spawn-field", inputModeActive());
-    const botLabel = botLabelFor(bot.type);
-    elements[`match-${side}-name`].textContent = `${side.toUpperCase()} · ${botLabel}`;
-    // The header keeps to one line and clips a long name, so the full one rides on the title.
-    elements[`match-${side}-name`].title = botLabel;
-    elements[`match-${side}-stats`].textContent = `${bot.stats.attack} ATK · ${bot.stats.garbageCancelled} CNL · ${bot.stats.garbageSent} SENT · ${bot.stats.garbageReceived} RECV`;
+    renderMatchName(side, bot.type);
+    elements[`match-${side}-stats`].textContent = `${bot.stats.attack} ATK · 相殺 ${bot.stats.garbageCancelled} · 送信 ${bot.stats.garbageSent} · 受信 ${bot.stats.garbageReceived}`;
     renderInputExecutionTooltip(side, bot.inputExecution && bot.type !== "human" ? bot.inputExecution : null);
     const clear = bot.lastClear;
     renderClearInfo(`match-${side}`, bot.b2b, bot.combo, clear === null
@@ -4199,8 +4636,8 @@ function paintMatchView(view) {
       : clearLabel(clear.spin, clear.lines, clear.perfectClear));
     elements[`match-${side}-score`].textContent = Number.isFinite(bot.score)
       ? `SCORE ${bot.score.toFixed(2)}`
-      : "—";
-    elements[`match-${side}-score`].title = inputModeActive() ? "TTRM INPUTでは配置評価点（SCORE）を表示しません" : "配置の評価点";
+      : "";
+    elements[`match-${side}-score`].title = inputModeActive() ? "実時間 .ttrm では配置の評価点を表示しません" : "配置の評価点";
     // Input-profile rounds expose the referee's settled board and active cells
     // for both sides. The human's local placement overlay belongs only to the
     // legacy final-placement route.
@@ -4281,7 +4718,6 @@ function render() {
     return item;
   }));
   elements["current-piece"].textContent = game.queue[0] ?? "—";
-  elements["move-number"].textContent = String(game.pieces + 1).padStart(3, "0");
   elements["pieces-count"].textContent = game.pieces;
   elements["lines-count"].textContent = game.lines;
   renderClearInfo("hold", game.s2.b2b, game.combo, game.lastClear);
@@ -4337,18 +4773,18 @@ function renderField() {
 function renderPlacingStrip() {
   if (pendingMove !== null) {
     const piece = pendingMove.location.type;
-    elements["placing-label"].textContent = "配置中";
+    elements["placing-label"].textContent = "置くミノ";
     elements["placing-piece"].textContent = piece === game.queue[0] ? piece : `${piece} ← HOLD`;
     return;
   }
   if (game.lastPlaced.length > 0 && game.lastPlacedPiece !== null) {
-    elements["placing-label"].textContent = "最新";
+    elements["placing-label"].textContent = "直前に置いたミノ";
     elements["placing-piece"].textContent = game.lastPlacedFromHold
       ? `${game.lastPlacedPiece} ← HOLD`
       : game.lastPlacedPiece;
     return;
   }
-  elements["placing-label"].textContent = "配置中";
+  elements["placing-label"].textContent = "置くミノ";
   elements["placing-piece"].textContent = "—";
 }
 
@@ -4370,10 +4806,16 @@ function renderComparison(raw, comparison) {
   const best = comparison.challenger;
   const gap = comparison.scoreGap;
   elements["raw-score"].textContent = raw.comparison.score.toFixed(2);
-  elements["raw-comparison-status"].textContent = raw.status;
+  elements["raw-comparison-status"].textContent = verificationText(raw.status);
   elements["s2-best-move"].textContent = formatCanonicalPlacement(best.placement);
-  elements["s2-score"].textContent = `${best.score.toFixed(2)} · ${comparison.status}`;
+  elements["s2-score"].textContent = `${best.score.toFixed(2)} · ${verificationText(comparison.status)}`;
   elements["score-gap"].textContent = `${gap >= 0 ? "+" : ""}${gap.toFixed(2)}`;
+}
+
+/* The Simulator's own word for a transition it verified without modelling every
+   rule ("degraded") reads as a fault to anybody who does not know it. */
+function verificationText(status) {
+  return ({ ok: "検証済み", degraded: "検証済み（一部は近似）" })[status] ?? status;
 }
 
 function resetComparison() {

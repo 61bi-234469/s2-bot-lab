@@ -267,7 +267,7 @@ test('the configured Reset key discards the countdown and starts a fresh match',
 
   assert.equal(app.startCountdown, null);
   assert.equal(app.timer, null);
-  assert.equal(app.elements['match-status'].textContent, 'RESTARTING');
+  assert.equal(app.elements['match-status'].textContent, 'やり直しています');
   assert.ok(app.events.includes('reset:false:false'), 'the pending series is not preserved');
   assert.ok(app.events.includes('fresh:7'), 'a new random series excludes the discarded seed');
 });

@@ -71,6 +71,9 @@ export function championCandidateRowsForDeck(hostRows) {
   }));
 }
 
+const ACTUAL_BADGE = "実戦の手";
+const THUMBNAIL_ROWS = 10;
+
 /**
  * The text of one row. A row whose witness the Simulator refused keeps its pose
  * and carries the refusal instead of an outcome, because "this candidate cannot
@@ -104,10 +107,10 @@ export function describeCandidate(row, currentPiece) {
     if (Number.isFinite(ai.drawShare)) summary.searchShare = ai.drawShare;
     if (Number.isFinite(ai.solvency)) summary.solvency = { text: `SOLVENCY ${ai.solvency}`, solvent: ai.solvent !== false };
   }
-  if (row.actual === true) summary.badges.push("実戦の手");
+  if (row.actual === true) summary.badges.push(ACTUAL_BADGE);
   if (row.verification === null) return summary;
   const lock = row.verification.transition.lockResult;
-  const clear = clearLabel(lock.spin, lock.lines, lock.perfectClear) || "NO CLEAR";
+  const clear = clearLabel(lock.spin, lock.lines, lock.perfectClear) || "消去なし";
   const attack = row.verification.transition.attackStages.outgoingBeforeCancel;
   summary.outcome = `${clear} · ${attack} ATK`;
   summary.score = `S2 ${row.verification.comparison.score.toFixed(2)}`;
@@ -123,9 +126,6 @@ export function renderCandidateList(container, rows, { board, currentPiece, onSe
     item.setAttribute("aria-pressed", "false");
 
     const summary = describeCandidate(row, currentPiece);
-    const rank = document.createElement("span");
-    rank.className = "candidate-rank";
-    rank.append(`#${index + 1}`, ...summary.badges.map((badge) => line("span", badge, "candidate-badge")));
     if (row.ai?.selected) item.dataset.selected = "true";
     if (row.actual === true) item.dataset.actual = "true";
 
@@ -133,23 +133,40 @@ export function renderCandidateList(container, rows, { board, currentPiece, onSe
     thumb.className = "candidate-thumb";
     renderCandidateThumbnail(thumb, board, row.move);
 
-    const facts = document.createElement("span");
-    facts.className = "candidate-facts";
-    facts.append(
+    const name = document.createElement("span");
+    name.className = "candidate-name";
+    name.append(
+      line("span", `#${index + 1}`, "candidate-rank"),
       line("strong", summary.piece),
       line("small", summary.position),
       ...(summary.fromHold ? [line("small", "← HOLD", "candidate-hold")] : []),
+      ...summary.badges.map((badge) => {
+        const node = line("span", badge, "candidate-badge");
+        if (badge === ACTUAL_BADGE) node.dataset.kind = "actual";
+        return node;
+      }),
+    );
+
+    // What the AI thinks of the move on the left, what the move does on the right.
+    const main = document.createElement("span");
+    main.className = "candidate-main";
+    main.append(
+      name,
       ...(summary.aiScore === null ? [] : [line("small", summary.aiScore, "candidate-ai")]),
       ...(summary.aiDetail === null ? [] : [line("small", summary.aiDetail)]),
+      ...(summary.reason === null ? [] : [line("small", summary.reason, "candidate-reason")]),
+    );
+    const side = document.createElement("span");
+    side.className = "candidate-side";
+    side.append(
       ...(summary.searchShare === null ? [] : [searchShareBar(summary.searchShare)]),
       ...(summary.outcome === null ? [] : [line("small", summary.outcome)]),
       ...(summary.score === null ? [] : [line("small", summary.score, "candidate-score")]),
       ...(summary.solvency === null ? [] : [line("small", summary.solvency.text,
         summary.solvency.solvent ? null : "candidate-reason")]),
-      ...(summary.reason === null ? [] : [line("small", summary.reason, "candidate-reason")]),
     );
 
-    item.append(rank, thumb, facts);
+    item.append(thumb, main, side);
     if (row.verification === null) item.disabled = true;
     else {
       item.addEventListener("click", () => onSelect(index));
@@ -181,16 +198,20 @@ export function markCandidateSelection(container, selected) {
   }
 }
 
-/* The same 20 visible rows the main field draws, at thumbnail scale, with the
-   candidate over them: the placement is only readable against the stack it was
-   proposed for. The board is the one before the lock, so a clearing candidate
-   still shows the rows it fills rather than the rows it leaves behind. */
+/* Ten rows of the visible field around the placement, at thumbnail scale: the
+   placement is only readable against the stack it was proposed for, and the rest
+   of the field is beside the list already. The board is the one before the lock,
+   so a clearing candidate still shows the rows it fills rather than the rows it
+   leaves behind. */
 function renderCandidateThumbnail(container, board, move) {
+  const cells = placementCells(move);
+  const start = Math.max(0, Math.max(...cells.map(([, y]) => y)) - THUMBNAIL_ROWS + 2);
   const overlay = new Map();
-  addOverlayPiece(overlay, placementCells(move), move.location.type, false);
+  addOverlayPiece(overlay, cells.map(([x, y]) => [x, y - start]), move.location.type, false);
   // A thumbnail sits inside the row's own button, whose content model admits
   // phrasing content only, so its cells are spans rather than divs.
-  renderMatchField(container, board, [], overlay, { cellElement: "span" });
+  renderMatchField(container, board.slice(start, start + THUMBNAIL_ROWS), [], overlay,
+    { cellElement: "span", rows: THUMBNAIL_ROWS });
 }
 
 function line(tag, text, className = null) {

@@ -76,21 +76,51 @@ let active = false;
 let importId = 0;
 const lastRenderedIndex = { left: null, right: null };
 let analyzeHandler = null;
+let shortBotName = (name) => name;
+/* The turn SINGLE ANALYSIS was last given, with the document, round and player
+   it belongs to: its previous / next and its way back only make sense there. */
+let analyzed = null;
+/* Whether a turn can be analysed, per player: the button shows it on every
+   playback tick, and building the position each time would be waste. */
+const turnChecks = new WeakMap();
+const EMPTY_FILE_NAME = "リプレイが開かれていません";
+const EMPTY_SUMMARY = "TETR.IO の .ttrm と、このサイトで保存した .ttrm / .json を再生できます";
+/* Why a turn cannot be handed to SINGLE ANALYSIS, by refusal reason. */
+const ANALYSIS_REFUSALS = Object.freeze({
+  "no-such-turn": "この先に左の手がありません",
+  "same-frame-lock": "前の手と同時で局面の記録なし",
+  "no-current-piece": "ミノの記録がありません",
+  "no-next-piece": "NEXT の記録がありません",
+  "invalid-piece": "ミノの記録を読めません",
+  "board-not-recorded": "盤面の記録がありません",
+  "board-clipped": "盤面の記録が途中で切れています",
+  "invalid-board": "盤面の記録を読めません",
+  "invalid-garbage": "ガベージの記録を読めません",
+});
 
 /* `onAnalyze` receives the replay position the left player faced before the
-   turn on screen, for SINGLE ANALYSIS to open. */
-export function initReplayView({ onAnalyze = null } = {}) {
+   turn on screen, for SINGLE ANALYSIS to open; `onOpenRecent` opens the match
+   that was just played, which the empty tab offers. */
+export function initReplayView({ onAnalyze = null, onOpenRecent = null, shortName = (name) => name } = {}) {
   analyzeHandler = onAnalyze;
+  shortBotName = shortName;
   for (const node of document.querySelectorAll("[id^='replay-']")) elements[node.id] = node;
   elements["replay-file"].addEventListener("change", async (event) => {
     const file = event.target.files?.[0] ?? null;
     if (file === null) return;
     await importFile(file);
-    // Left on the file field, Space would reopen the picker instead of playing.
-    if (playable() && document.activeElement === elements["replay-file"]) {
-      elements["replay-play"].focus({ preventScroll: true });
-    }
+    // The button that opened the picker may be hidden now, and Space on it would
+    // reopen the picker instead of playing.
+    if (active && playable()) elements["replay-play"].focus({ preventScroll: true });
   });
+  for (const id of ["replay-pick", "replay-open"]) {
+    elements[id].addEventListener("click", () => {
+      // The same file can be picked again, so the last choice is dropped first.
+      elements["replay-file"].value = "";
+      elements["replay-file"].click();
+    });
+  }
+  elements["replay-recent-open"].addEventListener("click", () => onOpenRecent?.());
   elements["replay-clear"].addEventListener("click", clearReplay);
   elements["replay-rounds"].addEventListener("click", (event) => {
     const button = event.target.closest("button");
@@ -143,7 +173,14 @@ export function initReplayView({ onAnalyze = null } = {}) {
   });
   speed = Number(elements["replay-speed"].value) || 1;
   window.addEventListener("keydown", handleKeyDown);
+  renderFileState();
   renderControls();
+}
+
+/** The match the empty tab offers to open, or null when there is none. */
+export function setRecentMatch(title) {
+  elements["replay-recent"].hidden = title === null;
+  elements["replay-recent-title"].textContent = title ?? "";
 }
 
 /** Called by the mode tabs: playback never runs while the panel is off screen. */
@@ -159,6 +196,7 @@ export function setReplayActive(next) {
 // changes them.
 function handleKeyDown(event) {
   if (!active || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (document.querySelector("dialog[open]") !== null) return;
   if (event.target instanceof Element &&
       event.target.closest("#replay-seek, #replay-speed, #replay-round") === null &&
       event.target.closest("input, select, textarea, [contenteditable='true'], [role='tab']") !== null) {
@@ -187,9 +225,9 @@ async function importFile(file, { latestRound = false } = {}) {
   const id = (importId += 1);
   pausePlayback();
   if (file.size > MAX_REPLAY_BYTES) {
-    return fail(id, "size", `${Math.ceil(file.size / (1024 * 1024))}MB > 32MB`);
+    return fail(id, "size", `ファイルが大きすぎます（${Math.ceil(file.size / (1024 * 1024))}MB / 上限 32MB）`);
   }
-  setStatus("PARSING", `${file.name} を解析中…`);
+  setStatus("PARSING", `${file.name} を読み込み中…`);
   let text;
   try {
     text = await file.text();
@@ -251,8 +289,8 @@ export function openReplayDocument(doc, name) {
 function fail(id, stage, message) {
   if (id !== importId) return undefined;
   ir = null;
-  setStatus("FAILED", `${stage}: ${message}`);
-  elements["replay-summary"].textContent = `IMPORT FAILED · ${stage} · ${message}`;
+  renderFileState();
+  setStatus("FAILED", `開けませんでした（${stage}）: ${message}`);
   renderRoundView();
   fitRounds();
   renderControls();
@@ -272,7 +310,8 @@ function adopt(imported, name, latestRound = false) {
   cursorFrame = 0;
   selfIndex = 0;
   turnStop = false;
-  setStatus("READY", `${name} · ${ir.rounds.length} ROUNDS · ${ir.meta.parseMs}ms`);
+  setStatus("READY", "");
+  renderFileState();
   renderRoundView();
   fitRounds();
   render();
@@ -291,11 +330,57 @@ function clearReplay() {
   ir = null;
   fileName = "";
   elements["replay-file"].value = "";
-  elements["replay-summary"].textContent = "NO REPLAY LOADED";
+  renderFileState();
   renderRoundView();
   fitRounds();
-  setStatus("IDLE", "NO FILE");
+  setStatus("IDLE", "");
   renderControls();
+  // The button that was just pressed is hidden now.
+  elements["replay-pick"].focus({ preventScroll: true });
+}
+
+/* With no file the tab shows only the way to open one: the boards of the last
+   file must not stand there as if it were still open. */
+function renderFileState() {
+  const open = ir !== null;
+  // A position analysed from a file that is gone has no neighbours to go to.
+  if (analyzed !== null && analyzed.document !== ir) analyzed = null;
+  elements["replay-empty"].hidden = open;
+  elements["replay-viewer"].hidden = !open;
+  elements["replay-open"].hidden = !open;
+  elements["replay-clear"].hidden = !open;
+  elements["replay-file-name"].textContent = open ? fileName : EMPTY_FILE_NAME;
+  elements["replay-file-name"].title = open ? fileName : "";
+  if (open) return;
+  elements["replay-summary"].textContent = EMPTY_SUMMARY;
+  clearSides();
+}
+
+/* Empties both boards and every readout that follows the cursor, for a closed
+   file, a failed import and a round that cannot be played. */
+function clearSides() {
+  const board = Array.from({ length: VISIBLE_ROWS }, () => Array(FIELD_WIDTH).fill(null));
+  const metrics = calculatePlayerMetrics({ pieces: 0, attack: 0, garbageCleared: 0, elapsedFrames: 0 });
+  for (const side of ["left", "right"]) {
+    elements[`replay-${side}-stats`].textContent = "";
+    elements[`replay-${side}-score`].textContent = "";
+    elements[`replay-${side}-clear`].textContent = "";
+    renderMatchField(elements[`replay-${side}-field`], board, []);
+    renderMini(elements[`replay-${side}-hold`], null);
+    renderNextList(elements[`replay-${side}-next`], []);
+    renderGarbageGauge(elements[`replay-${side}-gauge`], [], `${side} player`);
+    renderChainCounter(elements[`replay-${side}-b2b`], "B2B", shownB2b(0), false);
+    renderChainCounter(elements[`replay-${side}-ren`], "COMBO", shownCombo(0), false);
+    renderFieldRateStats(elements[`replay-${side}-rate-left`], { ...metrics, pieces: 0 }, RATE_LEFT_WITH_PIECES);
+    renderFieldRateStats(elements[`replay-${side}-rate-right`], metrics, RATE_RIGHT);
+    renderDetailMetrics(elements[`replay-${side}-metrics`], metrics);
+  }
+  elements["replay-seek"].value = "0";
+  elements["replay-playhead"].style.left = "0%";
+  elements["replay-time-current"].textContent = formatFrameTime(0);
+  elements["replay-time-total"].textContent = formatFrameTime(0);
+  elements["replay-turn"].textContent = "—";
+  elements["replay-turn-total"].textContent = "左の手番";
 }
 
 function currentRound() {
@@ -430,11 +515,40 @@ function renderControls() {
   elements["replay-last"].disabled = elements["replay-next"].disabled;
   elements["replay-swap"].disabled = opponentPlayer() === undefined;
   elements["replay-clear"].disabled = ir === null;
-  const turn = replayAnalysisTurn({ selfIndex, turnStop });
-  elements["replay-analyze"].disabled = !ready || analyzeHandler === null || player === undefined
-    || turn < 1 || turn > player.locks.length;
-  elements["replay-play"].textContent = playing ? "PAUSE" : "PLAY";
+  // The reason a turn cannot be analysed stands on the button itself.
+  const check = ready && player !== undefined ? analysisCheck(player, analysisTurn()) : null;
+  elements["replay-analyze"].disabled = analyzeHandler === null || check?.status !== "ready";
+  setText(elements["replay-analyze-detail"], check === null ? "左の手番"
+    : check.status === "ready" ? `左の ${analysisTurn()}手目` : check.reason);
+  setText(elements["replay-play-label"], playing ? "■ 一時停止" : "▶ 再生");
   elements["replay-play"].setAttribute("aria-pressed", String(playing));
+}
+
+// Playback runs the controls on every tick, so an unchanged text is left alone.
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+/* The left player's placement SINGLE ANALYSIS would open, which is also the
+   turn the readout counts: the one the cursor stands before. */
+function analysisTurn() {
+  return Math.max(1, replayAnalysisTurn({ selfIndex, turnStop }));
+}
+
+function analysisCheck(player, turn) {
+  let checks = turnChecks.get(player);
+  if (checks === undefined) turnChecks.set(player, checks = new Map());
+  let check = checks.get(turn);
+  if (check === undefined) {
+    try {
+      const { status, reason } = replayAnalysisPosition(player, turn);
+      check = { status, reason: ANALYSIS_REFUSALS[reason] ?? "この手は解析できません" };
+    } catch {
+      check = { status: "unsupported", reason: "この手の記録を読めません" };
+    }
+    checks.set(turn, check);
+  }
+  return check;
 }
 
 function togglePlayback() {
@@ -501,17 +615,47 @@ function analyzeCurrentTurn() {
   const player = selfPlayer();
   if (!playable() || player === undefined || analyzeHandler === null) return;
   pausePlayback();
-  const turn = replayAnalysisTurn({ selfIndex, turnStop });
+  const turn = analysisTurn();
+  if (analysisCheck(player, turn).status !== "ready") return;
   const result = replayAnalysisPosition(player, turn);
-  if (result.status !== "ready") {
-    setStatus("FAILED", `ANALYZE: ${result.message}`);
-    return;
-  }
+  analyzed = { document: ir, round: roundIndex, playerId: player.id, turn };
   analyzeHandler({
     position: result.position,
-    source: { fileName, round: roundIndex + 1, generated: ir.meta.origin === "s2-bot-lab-generated",
+    source: { fileName, playerName: playerName(player), round: roundIndex + 1, generated: ir.meta.origin === "s2-bot-lab-generated",
       optionWarnings: player.optionWarnings?.length ?? 0 },
   });
+}
+
+/** The turns before and after the analysed one: `{ turn, ready, reason }` or
+    null at either end, and null for both once that replay is closed. */
+export function analyzedNeighbours() {
+  if (analyzed === null || ir !== analyzed.document) return null;
+  const player = ir.rounds[analyzed.round].players.find((entry) => entry.id === analyzed.playerId);
+  const neighbour = (turn) => {
+    if (turn < 1 || turn > player.locks.length) return null;
+    const check = analysisCheck(player, turn);
+    return { turn, ready: check.status === "ready", reason: check.status === "ready" ? "" : check.reason };
+  };
+  return { previous: neighbour(analyzed.turn - 1), next: neighbour(analyzed.turn + 1) };
+}
+
+/** Moves the replay to another turn of the analysed player and analyses it. */
+export function analyzeTurn(turn) {
+  if (!showAnalyzedPlayer()) return;
+  stepToPoint(turn);
+  analyzeCurrentTurn();
+}
+
+/** Puts the replay back on the analysed turn, wherever it was moved since. */
+export function returnToAnalyzedTurn() {
+  if (showAnalyzedPlayer() && analysisTurn() !== analyzed.turn) stepToPoint(analyzed.turn);
+}
+
+function showAnalyzedPlayer() {
+  if (analyzed === null || ir !== analyzed.document) return false;
+  if (roundIndex !== analyzed.round) selectRound(analyzed.round);
+  if (selfId !== analyzed.playerId) selectSelf(analyzed.playerId);
+  return true;
 }
 
 /* Turn stepping is always based on the left player; the right one is followed
@@ -542,7 +686,8 @@ function render() {
   if (round === undefined) return;
   if (round.status !== "ok") {
     elements["replay-summary"].textContent =
-      `ROUND ${roundIndex + 1} UNPLAYABLE · ${round.failure?.stage ?? "failed"} · ${round.failure?.message ?? ""}`;
+      `ラウンド${roundIndex + 1}は再生できません · ${round.failure?.stage ?? "failed"} · ${round.failure?.message ?? ""}`;
+    clearSides();
     return;
   }
   const self = selfPlayer();
@@ -559,7 +704,8 @@ function render() {
   // A replay cursor is on the shared frame axis, but turn stepping and its
   // count belong to the left player. Say so here so a placement on the other
   // field is not mistaken for the displayed turn number.
-  elements["replay-turn"].textContent = `左の手番 ${Math.min(selfIndex, self.locks.length)} / ${self.locks.length}`;
+  setText(elements["replay-turn"], `${Math.min(analysisTurn(), self.locks.length)}手目`);
+  setText(elements["replay-turn-total"], `左 · 全${self.locks.length}手`);
   elements["replay-summary"].textContent = summaryText(round, self);
 
   // Only the stepped side is shown just before its placement settles: the
@@ -569,18 +715,19 @@ function render() {
   if (opponent !== undefined) renderSide("right", opponent, undefined, undefined, frame);
 }
 
-/* What the file is and how far it was checked. The file name is in the status
-   line and each side's result is over its own board. */
+/* What the file is and how far it was checked. The file name is above it and
+   each side's result is over its own board. */
 function summaryText(round, self) {
-  const generated = ir.meta.origin === "s2-bot-lab-generated";
-  const parts = [generated ? "BOT LAB GENERATED · INPUT REPLAY" : ir.meta.gamemode || "game"];
-  if (ir.meta.origin === "s2-bot-match/1") {
-    parts.push("SYNTHETIC CLOCK · NO INPUT LOG · NOT EVIDENCE");
-  }
-  if (self.verification?.scope === "pieces-lines-sent") parts.push("IMPORT CHECK: PIECES / LINES / SENT ONLY");
-  if (!round.players.some((player) => player.id === round.result.winnerId)) parts.push("NO WINNER RECORDED");
-  if (self.optionWarnings.length > 0) parts.push(`OPTION WARNINGS ${self.optionWarnings.length}`);
-  return parts.join(" | ");
+  const { origin } = ir.meta;
+  const parts = [origin === "s2-bot-lab-generated" ? "このサイトの対戦記録（実際の入力）"
+    : origin === "s2-bot-match/1" ? "このサイトの対戦記録（固定探索）"
+      : `TETR.IO の記録 · ${ir.meta.gamemode || "game"}`];
+  parts.push(`${ir.rounds.length}ラウンド`);
+  if (origin === "s2-bot-match/1") parts.push("時刻は計算値・入力の記録なし・強さの根拠には使えません");
+  if (self.verification?.scope === "pieces-lines-sent") parts.push("照合したのは手数・ライン・送った火力だけ");
+  if (!round.players.some((player) => player.id === round.result.winnerId)) parts.push("勝者の記録なし");
+  if (self.optionWarnings.length > 0) parts.push(`再現できない設定 ${self.optionWarnings.length}件`);
+  return parts.join(" · ");
 }
 
 /* The player's own colour comes from the file's order, not the side, so it
@@ -589,19 +736,32 @@ function renderSideHeading(side, player) {
   const round = currentRound();
   const name = elements[`replay-${side}-name`];
   const result = elements[`replay-${side}-result`];
-  name.textContent = player?.username ?? "—";
+  name.textContent = player === undefined ? "—" : playerName(player);
   name.title = player?.username ?? "";
   name.dataset.player = String(ir?.meta.users.findIndex((user) => user.id === player?.id) ?? -1);
   const known = player !== undefined && round.status === "ok";
-  result.textContent = known ? sideResultText(round, player) : "";
-  result.dataset.result = known && player.id === round.result.winnerId ? "win" : "";
+  const [verdict, ...cause] = (known ? sideResultText(round, player) : "").split(" · ");
+  result.textContent = verdict;
+  elements[`replay-${side}-cause`].textContent = cause.join(" · ");
+  elements[`replay-${side}-metrics-name`].textContent = `${side === "left" ? "左" : "右"} ${player === undefined ? "" : playerName(player)}`;
+  result.dataset.result = !known || verdict === "" ? ""
+    : player.id === round.result.winnerId ? "win" : round.result.winnerId === null ? "none" : "lose";
+}
+
+/* A fixed-search record names its bots "LEFT · <the whole label>". The side is
+   beside the name already, so the board shows the bot's short name. */
+function playerName(player) {
+  return ir.meta.origin === "s2-bot-match/1"
+    ? shortBotName(player.username.replace(/^(?:LEFT|RIGHT) · /, "")) : player.username;
 }
 
 function sideResultText(round, player) {
   if (player.id === round.result.winnerId) return "WIN";
-  const killer = killerGarbageOf(player);
-  return player.terminal.reason.toUpperCase()
-    + (killer === undefined ? "" : ` · KILLED BY ${killer.amount} ROWS @ COL ${killer.column + 1}`);
+  // A round stopped at its turn limit killed nobody, whatever arrived last.
+  const killer = player.terminal.reason === "max-turns" ? undefined : killerGarbageOf(player);
+  // `.ttrm` writes the reason as `topout`, a synthetic record as `top-out`.
+  return player.terminal.reason.toUpperCase().replaceAll("-", " ").replace("TOPOUT", "TOP OUT")
+    + (killer === undefined ? "" : ` · 決め手 ${killer.amount}段のガベージ（穴は${killer.column + 1}列目）`);
 }
 
 function renderSide(side, player, visualOverride, confirmedIndex, frame) {
@@ -612,7 +772,7 @@ function renderSide(side, player, visualOverride, confirmedIndex, frame) {
   const lines = player.locks.slice(0, stats.placed).reduce((total, lock) => total + lock.clear.lines, 0);
 
   elements[`replay-${side}-stats`].textContent =
-    `${stats.attack} ATK · ${lines} LINES · ${stats.garbageCleared} DS · ☢ ${garbage.gauge} · ☢↓ ${stats.tanked}`;
+    `${stats.attack} ATK · ${lines} LINES · DS ${stats.garbageCleared} · 受信中 ${garbage.gauge} · せり上がり ${stats.tanked}`;
   renderMatchField(
     elements[`replay-${side}-field`],
     boardFromField(visual.field),
@@ -647,7 +807,6 @@ function renderSide(side, player, visualOverride, confirmedIndex, frame) {
   renderFieldRateStats(elements[`replay-${side}-rate-left`], { ...metrics, pieces: stats.placed }, RATE_LEFT_WITH_PIECES);
   renderFieldRateStats(elements[`replay-${side}-rate-right`], metrics, RATE_RIGHT);
   elements[`replay-${side}-score`].textContent = `PCS ${stats.placed} / ${player.locks.length}`;
-  elements[`replay-${side}-clock`].textContent = formatFrameTime(frame);
   // The 17-row detail grid only changes when a placement settles, so it is not
   // rebuilt on every animation frame.
   if (lastRenderedIndex[side] !== index || visualOverride !== undefined) {

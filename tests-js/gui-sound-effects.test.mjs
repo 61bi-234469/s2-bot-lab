@@ -266,13 +266,13 @@ test('a browser without audio leaves the player silent', () => {
   assert.equal(player.play('confirm'), false);
 });
 
-test('SOUND is a masthead preset list, blank first and selected, saved with the other preferences', () => {
+test('SOUND is a masthead preset list, off first and selected, saved with the other preferences', () => {
   const list = markup.match(/<select id="sound-preset"[^>]*>([\s\S]*?)<\/select>/);
   assert.ok(list, 'sound-preset list');
   const options = [...list[1].matchAll(/<option value="([^"]*)"( selected)?>([^<]*)<\/option>/g)]
     .map(([, value, selected, text]) => ({ value, selected: selected !== undefined, text }));
   assert.deepEqual(options, [
-    { value: '', selected: true, text: '' },
+    { value: '', selected: true, text: 'なし' },
     ...GUI_SOUND_PRESETS.map(({ id, label }) => ({ value: id, selected: false, text: label })),
   ]);
   assert.match(markup, /<input id="sound-volume" type="range" min="0" max="100" step="5" value="60"/);

@@ -156,9 +156,9 @@ test("the match deck exposes the handicap control and persists it", () => {
   for (const id of ["match-handicap-settings", "match-handicap-garbage", "match-handicap-note"]) {
     assert.match(markup, new RegExp(`id="${id}"`), id);
   }
-  assert.match(markup, /HANDICAP \/ ハンデ/);
+  assert.match(markup, /1P の初期ガベージ/);
   const humanSettings = markup.slice(markup.indexOf('id="human-settings-fields"'), markup.indexOf('id="bot-settings-validation"'));
-  assert.match(humanSettings, /MATCH RULES \/ 対局ルール/);
+  assert.match(humanSettings, /対局ルール/);
   assert.ok(humanSettings.indexOf('id="match-handicap-settings"') > 0);
   assert.doesNotMatch(markup.slice(markup.indexOf('id="match-settings"'), markup.indexOf('class="match-fields"')),
     /id="match-handicap-settings"/);

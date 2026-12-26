@@ -252,18 +252,18 @@ test("the left human picker summary carries its 1P rules", () => {
   app.elements["match-handicap-garbage"].checked = true;
   app.renderBotSettingsSummary("left");
   assert.equal(app.elements["left-bot-settings-summary"].textContent,
-    "DAS 10F · TURN 1P先行 · HANDI ON · STALL —");
+    "DAS 10F · ターン勝負 1P先行 · 初期ガベージ ON · ストール判定 —");
 
   app.elements["match-turn-match"].checked = false;
   app.renderBotSettingsSummary("left");
   assert.equal(app.elements["left-bot-settings-summary"].textContent,
-    "DAS 10F · TURN OFF · HANDI ON · STALL 2 PPS LINE");
+    "DAS 10F · ターン勝負 OFF · 初期ガベージ ON · ストール判定 2 PPS LINE");
 
   app.elements["match-handicap-garbage"].checked = false;
   app.elements["match-stall-lock"].checked = false;
   app.renderBotSettingsSummary("left");
   assert.equal(app.elements["left-bot-settings-summary"].textContent,
-    "DAS 10F · TURN OFF · HANDI OFF · STALL OFF");
+    "DAS 10F · ターン勝負 OFF · 初期ガベージ OFF · ストール判定 OFF");
 });
 
 test("a turn match has no pace for the STALL PENALTY budget to measure", () => {
@@ -274,32 +274,32 @@ test("a turn match has no pace for the STALL PENALTY budget to measure", () => {
 test("the settings bar leaves 1P rules to the human picker summary", () => {
   const playing = deck({ order: "bot-first" });
   playing.renderTurnMatchNote(false);
-  assert.doesNotMatch(playing.matchSettingsStateText(false), /TURN|HANDI|STALL/);
-  assert.match(playing.matchSettingsStateText(false), /FAIR OFF · GHOST OFF/);
+  assert.doesNotMatch(playing.matchSettingsStateText(false), /ターン勝負|初期ガベージ|ストール/);
+  assert.match(playing.matchSettingsStateText(false), /公平比較 OFF · 置く前の表示 OFF/);
   assert.match(playing.elements["match-turn-note"].textContent, /重力落下もありません/);
   assert.match(playing.elements["match-turn-note"].textContent, /\.json/, "the legacy route keeps its export");
 
   const botsOnly = deck({ human: false });
   botsOnly.renderTurnMatchNote(false);
-  assert.doesNotMatch(botsOnly.matchSettingsStateText(false), /TURN|HANDI|STALL/);
+  assert.doesNotMatch(botsOnly.matchSettingsStateText(false), /ターン勝負|初期ガベージ|ストール/);
 
   const off = deck({ checked: false });
   off.renderTurnMatchNote(false);
-  assert.doesNotMatch(off.matchSettingsStateText(false), /TURN|HANDI|STALL/);
+  assert.doesNotMatch(off.matchSettingsStateText(false), /ターン勝負|初期ガベージ|ストール/);
 
   // The input path carries the same rule and says what it costs that path.
   const inputMode = deck({ inputMode: true, order: "human-first" });
   inputMode.renderTurnMatchNote(true);
-  assert.doesNotMatch(inputMode.matchSettingsStateText(true), /TURN|HANDI|STALL/);
-  assert.match(inputMode.matchSettingsStateText(true), /TIME ON/);
-  // The .ttrm loss is stated once under the MATCH RULES heading instead.
+  assert.doesNotMatch(inputMode.matchSettingsStateText(true), /ターン勝負|初期ガベージ|ストール/);
+  assert.match(inputMode.matchSettingsStateText(true), /時間で加速 ON/);
+  // The .ttrm loss is stated once under the rules instead.
   assert.doesNotMatch(inputMode.elements["match-turn-note"].textContent, /\.ttrm/);
-  assert.match(inputMode.elements["match-turn-note"].textContent, /Engineの重力をOFF/);
+  assert.match(inputMode.elements["match-turn-note"].textContent, /落下を止めて/);
 
   const inputSimultaneous = deck({ inputMode: true, order: "simultaneous" });
   inputSimultaneous.renderTurnMatchNote(true);
-  assert.match(inputSimultaneous.elements["match-turn-note"].textContent, /手数差が1を超えない/);
-  assert.match(inputSimultaneous.elements["match-turn-note"].textContent, /同一瞬間の確定ではありません/);
+  assert.match(inputSimultaneous.elements["match-turn-note"].textContent, /手数の差が1を超えない/);
+  assert.match(inputSimultaneous.elements["match-turn-note"].textContent, /同じ瞬間に確定するわけではありません/);
 
   const legacySimultaneous = deck({ order: "simultaneous" });
   legacySimultaneous.renderTurnMatchNote(false);

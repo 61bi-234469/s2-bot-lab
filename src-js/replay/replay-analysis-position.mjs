@@ -159,6 +159,9 @@ function bagOf(options) {
    `triangleSnapshotToCanonical` (src-js/triangle/garbage-adapter.mjs), which
    cannot be served to the browser because it imports the Engine. */
 function canonicalGarbage(snapshot) {
+  if (snapshot !== null && typeof snapshot === "object" && Array.isArray(snapshot.packets)) {
+    return recordedCanonicalGarbage(snapshot);
+  }
   const ints = [snapshot.seed, snapshot.lastTankTime, snapshot.sent, snapshot.lastReceivedCount];
   if (!ints.every((value) => Number.isSafeInteger(value) && value >= 0) || !Array.isArray(snapshot.queue)
       || typeof snapshot.hasChangedColumn !== "boolean") {
@@ -191,6 +194,41 @@ function canonicalGarbage(snapshot) {
     },
     capState: { consumedThisTick: 0 },
     fidelity: "exact",
+  };
+}
+
+/* A legacy match record stores the canonical garbage state itself
+   (`bot-match-recorder.mjs` clones `state.garbage`), so it is checked and
+   copied field by field instead of being mapped from a Triangle queue. */
+function recordedCanonicalGarbage(snapshot) {
+  const count = (value) => Number.isSafeInteger(value) && value >= 0;
+  const generator = snapshot.generatorState;
+  if (!generator || !count(generator.rngState) || !count(generator.lastTankFrame)
+      || !Number.isSafeInteger(generator.lastHoleColumn) || generator.lastHoleColumn < -1
+      || generator.lastHoleColumn >= FIELD_WIDTH || !count(generator.sentForOpener)
+      || typeof generator.holeChanged !== "boolean" || !count(generator.receivedCountSinceReset)) {
+    refuse("invalid-garbage", "the recorded garbage queue is malformed");
+  }
+  return {
+    packets: snapshot.packets.map((packet) => {
+      if (packet === null || typeof packet !== "object"
+          || ![packet.packetId, packet.sourceGameId, packet.amount, packet.holeSize, packet.arrivalFrame, packet.order]
+            .every(count) || packet.amount === 0 || packet.holeSize === 0 || typeof packet.confirmed !== "boolean") {
+        refuse("invalid-garbage", "a recorded garbage packet is malformed");
+      }
+      const { packetId, sourceGameId, amount, holeSize, arrivalFrame, confirmed, order } = packet;
+      return { packetId, sourceGameId, amount, holeSize, arrivalFrame, confirmed, order };
+    }),
+    generatorState: {
+      rngState: generator.rngState,
+      lastTankFrame: generator.lastTankFrame,
+      lastHoleColumn: generator.lastHoleColumn,
+      sentForOpener: generator.sentForOpener,
+      holeChanged: generator.holeChanged,
+      receivedCountSinceReset: generator.receivedCountSinceReset,
+    },
+    capState: { consumedThisTick: 0 },
+    fidelity: snapshot.fidelity === "exact" ? "exact" : "approximate",
   };
 }
 
