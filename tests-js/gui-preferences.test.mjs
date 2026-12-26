@@ -12,6 +12,13 @@ import {
 } from "../cc2-gui/preferences.mjs";
 import { defaultBotParameters, normalizeBotParameters } from "../src-js/bot-parameters.mjs";
 
+test("match and replay remember their metrics panels independently, including a closed panel", () => {
+  for (const match of [true, false]) {
+    const toggles = { "match-metrics-panel": match, "replay-metrics-panel": !match };
+    assert.deepEqual(sanitizePreferences({ toggles }, normalizeBotParameters).toggles, toggles);
+  }
+});
+
 test("stored preferences round-trip through sanitization", () => {
   const stored = {
     mode: "match",

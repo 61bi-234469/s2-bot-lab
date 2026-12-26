@@ -193,7 +193,7 @@ test("a proposal failure stops autoplay before the series can score a draw", () 
 test("the replay turn readout identifies whose turn it counts", () => {
   assert.match(replayView, /elements\["replay-turn"\], `\$\{Math\.min\(analysisTurn\(\), self\.locks\.length\)\}手目`/,
     "the readout names the placement ANALYZE opens");
-  assert.match(replayView, /elements\["replay-turn-total"\], `左 · 全\$\{self\.locks\.length\}手`/);
+  assert.match(replayView, /elements\["replay-turn-total"\], `LEFT · 全\$\{self\.locks\.length\}手`/);
 });
 
 test("the marker bands seek on the slider's frame axis and stop at its ends", () => {
@@ -265,30 +265,27 @@ test("ANALYZE is offered only for a turn it can open, and says why not on the bu
   assert.match(controls, /elements\["replay-analyze-detail"\]/);
 });
 
-test("ROUND keeps its buttons on one line and becomes a list once they wrap", () => {
-  const group = {};
-  const picker = {};
-  const context = vm.createContext({ elements: { "replay-rounds": group, "replay-round-picker": picker } });
-  vm.runInContext(replayView.match(/function fitRounds\([\s\S]*?^}/m)[0], context);
-  const fit = (tops) => {
-    Object.assign(group, { childElementCount: tops.length,
-      firstElementChild: { offsetTop: tops[0], offsetHeight: 28 }, lastElementChild: { offsetTop: tops.at(-1) } });
-    context.fitRounds();
-    return [group.hidden, picker.hidden];
-  };
-  assert.deepEqual(fit([300, 300, 300]), [false, true]);
-  assert.deepEqual(fit([300, 300, 330]), [true, false]);
-  assert.deepEqual(fit([300]), [false, true], "back to the buttons");
-  assert.deepEqual(fit([300, 301]), [false, true], "a slightly shorter button is not a second line");
-  Object.assign(group, { childElementCount: 0, firstElementChild: null, lastElementChild: null });
-  context.fitRounds();
-  assert.deepEqual([group.hidden, picker.hidden], [false, true], "no file");
+test("ROUND uses one select for every series length", () => {
+  assert.match(markup, /<select id="replay-round">/);
+  assert.doesNotMatch(markup, /id="replay-round(?:s|-prev|-next|-picker)"/);
+  const list = { options: [], replaceChildren(...options) { this.options = options; } };
+  const context = vm.createContext({ elements: { "replay-round": list }, Option: class {},
+    roundResultText: (entry) => entry.result, ir: { rounds: [] }, roundIndex: 0 });
+  vm.runInContext(replayView.match(/function renderRounds\([\s\S]*?^}/m)[0], context);
+  for (const count of [1, 100, 2]) {
+    context.ir.rounds = Array(count).fill({ status: "ok", result: "RIGHT WIN" });
+    context.roundIndex = count - 1;
+    context.renderRounds();
+    assert.equal(list.options.length, count);
+    assert.equal(list.value, String(count - 1));
+    assert.equal(list.options.at(-1).textContent, `${count} / ${count} RIGHT WIN`);
+  }
 });
 
 test("a replay names its players over the boards only; rounds give the winner's side", () => {
   const panel = markup.slice(markup.indexOf('id="mode-panel-replay"'), markup.indexOf('id="bot-settings-dialog"'));
   assert.doesNotMatch(panel, /<select id="replay-self"/);
-  const order = ["replay-rounds", "replay-swap", "replay-left-name", "replay-left-field", "replay-right-name",
+  const order = ["replay-round", "replay-swap", "replay-left-name", "replay-left-field", "replay-right-name",
     "replay-right-field", "replay-seek", "replay-play", "replay-left-metrics", "replay-right-metrics"]
     .map((id) => panel.indexOf(`id="${id}"`));
   assert.ok(order.every((at, index) => at > (order[index - 1] ?? 0)), "swap beside the rounds, transport under the boards");
@@ -299,9 +296,9 @@ test("a replay names its players over the boards only; rounds give the winner's 
   }
   const players = [{ id: "a", terminal: { reason: "winner" } }, { id: "b", terminal: { reason: "top-out" } }];
   const round = { status: "ok", players, result: { winnerId: "a" } };
-  assert.equal(context.roundResultText(round), "左勝");
+  assert.equal(context.roundResultText(round), "LEFT WIN");
   context.selfId = "b";
-  assert.equal(context.roundResultText(round), "右勝", "the side follows a swap");
+  assert.equal(context.roundResultText(round), "RIGHT WIN", "the side follows a swap");
   assert.equal(context.roundResultText({ ...round, result: { winnerId: null } }), "");
   assert.equal(context.roundResultText({ status: "failed" }), "再生不可");
   assert.equal(context.roundResultText({ ...round, players: [...players, { id: "c" }], result: { winnerId: "c" } }), "",

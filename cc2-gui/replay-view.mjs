@@ -87,7 +87,7 @@ const EMPTY_FILE_NAME = "リプレイが開かれていません";
 const EMPTY_SUMMARY = "TETR.IO の .ttrm と、このサイトで保存した .ttrm / .json を再生できます";
 /* Why a turn cannot be handed to SINGLE ANALYSIS, by refusal reason. */
 const ANALYSIS_REFUSALS = Object.freeze({
-  "no-such-turn": "この先に左の手がありません",
+  "no-such-turn": "この先にLEFT の手がありません",
   "same-frame-lock": "前の手と同時で局面の記録なし",
   "no-current-piece": "ミノの記録がありません",
   "no-next-piece": "NEXT の記録がありません",
@@ -122,22 +122,9 @@ export function initReplayView({ onAnalyze = null, onOpenRecent = null, shortNam
   }
   elements["replay-recent-open"].addEventListener("click", () => onOpenRecent?.());
   elements["replay-clear"].addEventListener("click", clearReplay);
-  elements["replay-rounds"].addEventListener("click", (event) => {
-    const button = event.target.closest("button");
-    if (button !== null) selectRound(Number(button.dataset.round));
-  });
   elements["replay-round"].addEventListener("change", () => {
     selectRound(Number(elements["replay-round"].value));
   });
-  elements["replay-round-prev"].addEventListener("click", () => selectRound(roundIndex - 1));
-  elements["replay-round-next"].addEventListener("click", () => selectRound(roundIndex + 1));
-  // The row's width also goes from 0 to its real value when the tab is shown.
-  let fittedWidth = -1;
-  new ResizeObserver(([entry]) => {
-    if (entry.contentRect.width === fittedWidth) return;
-    fittedWidth = entry.contentRect.width;
-    fitRounds();
-  }).observe(elements["replay-rounds"].parentElement);
   // With two players this exchanges the sides; a larger room goes round, so every
   // player can still be put on the left.
   elements["replay-swap"].addEventListener("click", () => {
@@ -292,7 +279,6 @@ function fail(id, stage, message) {
   renderFileState();
   setStatus("FAILED", `開けませんでした（${stage}）: ${message}`);
   renderRoundView();
-  fitRounds();
   renderControls();
   return undefined;
 }
@@ -313,7 +299,6 @@ function adopt(imported, name, latestRound = false) {
   setStatus("READY", "");
   renderFileState();
   renderRoundView();
-  fitRounds();
   render();
 }
 
@@ -332,7 +317,6 @@ function clearReplay() {
   elements["replay-file"].value = "";
   renderFileState();
   renderRoundView();
-  fitRounds();
   setStatus("IDLE", "");
   renderControls();
   // The button that was just pressed is hidden now.
@@ -380,7 +364,7 @@ function clearSides() {
   elements["replay-time-current"].textContent = formatFrameTime(0);
   elements["replay-time-total"].textContent = formatFrameTime(0);
   elements["replay-turn"].textContent = "—";
-  elements["replay-turn-total"].textContent = "左の手番";
+  elements["replay-turn-total"].textContent = "LEFT の手番";
 }
 
 function currentRound() {
@@ -445,58 +429,27 @@ function renderRoundView() {
   renderMarkers();
 }
 
-/* One button and one list entry per round, updated in place so the control in
-   use keeps its focus. The winner is given as a side, so it follows a swap and
-   needs no name. */
 function renderRounds() {
-  const group = elements["replay-rounds"];
   const list = elements["replay-round"];
   const rounds = ir?.rounds ?? [];
-  if (group.children.length !== rounds.length) {
-    group.replaceChildren(...rounds.map((_, index) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.dataset.round = String(index);
-      button.append(String(index + 1), document.createElement("small"));
-      return button;
-    }));
+  if (list.options.length !== rounds.length) {
     list.replaceChildren(...rounds.map((_, index) => new Option("", String(index))));
   }
   rounds.forEach((entry, index) => {
-    const button = group.children[index];
-    button.lastChild.textContent = roundResultText(entry);
-    button.title = entry.status === "ok" ? "" : entry.failure?.stage ?? "failed";
-    button.setAttribute("aria-pressed", String(index === roundIndex));
-    list.options[index].textContent = `${index + 1} / ${rounds.length} ${roundResultText(entry)}`;
+    const option = list.options[index];
+    option.textContent = `${index + 1} / ${rounds.length} ${roundResultText(entry)}`.trimEnd();
+    option.title = entry.status === "ok" ? "" : entry.failure?.stage ?? "failed";
   });
   list.value = String(roundIndex);
-  elements["replay-round-prev"].disabled = roundIndex <= 0;
-  elements["replay-round-next"].disabled = roundIndex >= rounds.length - 1;
-}
-
-/* The buttons stay while they fit on one line; a longer series (FIRST TO goes up
-   to 100) gets the list. Whether they fit is measured, not counted, so a phone
-   switches earlier than a wide window. */
-function fitRounds() {
-  const group = elements["replay-rounds"];
-  const picker = elements["replay-round-picker"];
-  picker.hidden = true;
-  group.hidden = false;
-  // More than half a button lower is a second line; less is only a label whose
-  // font makes its button a little shorter.
-  const wrapped = group.childElementCount > 1 && group.lastElementChild.offsetTop -
-    group.firstElementChild.offsetTop > group.firstElementChild.offsetHeight / 2;
-  group.hidden = wrapped;
-  picker.hidden = !wrapped;
 }
 
 function roundResultText(entry) {
   if (entry.status !== "ok") return "再生不可";
   const { winnerId } = entry.result;
   if (!entry.players.some((player) => player.id === winnerId)) return "";
-  if (winnerId === selfId) return "左勝";
+  if (winnerId === selfId) return "LEFT WIN";
   // In a larger room the winner may be on neither side.
-  return winnerId === entry.players.find((player) => player.id !== selfId).id ? "右勝" : "";
+  return winnerId === entry.players.find((player) => player.id !== selfId).id ? "RIGHT WIN" : "";
 }
 
 function setStatus(state, text) {
@@ -518,8 +471,8 @@ function renderControls() {
   // The reason a turn cannot be analysed stands on the button itself.
   const check = ready && player !== undefined ? analysisCheck(player, analysisTurn()) : null;
   elements["replay-analyze"].disabled = analyzeHandler === null || check?.status !== "ready";
-  setText(elements["replay-analyze-detail"], check === null ? "左の手番"
-    : check.status === "ready" ? `左の ${analysisTurn()}手目` : check.reason);
+  setText(elements["replay-analyze-detail"], check === null ? "LEFT の手番"
+    : check.status === "ready" ? `LEFT の ${analysisTurn()}手目` : check.reason);
   setText(elements["replay-play-label"], playing ? "■ 一時停止" : "▶ 再生");
   elements["replay-play"].setAttribute("aria-pressed", String(playing));
 }
@@ -705,7 +658,7 @@ function render() {
   // count belong to the left player. Say so here so a placement on the other
   // field is not mistaken for the displayed turn number.
   setText(elements["replay-turn"], `${Math.min(analysisTurn(), self.locks.length)}手目`);
-  setText(elements["replay-turn-total"], `左 · 全${self.locks.length}手`);
+  setText(elements["replay-turn-total"], `LEFT · 全${self.locks.length}手`);
   elements["replay-summary"].textContent = summaryText(round, self);
 
   // Only the stepped side is shown just before its placement settles: the
@@ -743,7 +696,7 @@ function renderSideHeading(side, player) {
   const [verdict, ...cause] = (known ? sideResultText(round, player) : "").split(" · ");
   result.textContent = verdict;
   elements[`replay-${side}-cause`].textContent = cause.join(" · ");
-  elements[`replay-${side}-metrics-name`].textContent = `${side === "left" ? "左" : "右"} ${player === undefined ? "" : playerName(player)}`;
+  elements[`replay-${side}-metrics-name`].textContent = `${side.toUpperCase()} ${player === undefined ? "" : playerName(player)}`;
   result.dataset.result = !known || verdict === "" ? ""
     : player.id === round.result.winnerId ? "win" : round.result.winnerId === null ? "none" : "lose";
 }

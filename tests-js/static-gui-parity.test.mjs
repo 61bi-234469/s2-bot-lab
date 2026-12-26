@@ -451,7 +451,7 @@ test("bot-vs-bot exposes You (1P) only in the left-player selector", async () =>
   const optionsFor = (id) => html.match(new RegExp(`<select id="${id}">([\\s\\S]*?)</select>`))?.[1] ?? "";
   assert.match(optionsFor("left-bot"), /<option value="human">You \(1P\)<\/option>/);
   assert.doesNotMatch(optionsFor("right-bot"), /value="human"/);
-  assert.match(html, /<strong>左<\/strong> で <strong>You \(1P\)<\/strong> を選ぶと自分でプレイ/);
+  assert.match(html, /<strong>LEFT<\/strong> で <strong>You \(1P\)<\/strong> を選ぶと自分でプレイ/);
 });
 
 test("bot-vs-bot defaults to a random seed and unlimited turns", async () => {

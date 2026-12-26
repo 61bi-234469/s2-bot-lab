@@ -194,7 +194,7 @@ test("the strip keeps the winner after a match, for a person and for two bots", 
   assert.deepEqual(plain(app.matchResultView(series)), { state: "finished", label: "対戦終了",
     title: "Raw CC2 の勝ち 2 – 1", detail: "最後はラウンド3 · 2.2秒 · 自分のトップアウト" });
   series.lastResult.humanSide = null;
-  assert.match(app.matchResultView(series).detail, /左のトップアウト$/);
+  assert.match(app.matchResultView(series).detail, /LEFTのトップアウト$/);
 });
 
 test("a board shows the short bot name and still tells the CC2 lines apart", () => {

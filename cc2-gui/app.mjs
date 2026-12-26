@@ -689,12 +689,12 @@ function openBotSettings(side) {
   const capability = botCapabilities.get(botType) ?? BOT_PARAMETER_DEFINITIONS[botType];
   const values = botParameters[side][botType];
   settingsSide = side;
-  elements["bot-settings-side"].textContent = `${sideName(side)}${botType === "human" ? "のプレイヤー" : "の bot"}`;
+  elements["bot-settings-side"].textContent = `${sideName(side)} 設定`;
   elements["bot-settings-title"].textContent = capability.label ?? botType;
   const fairNote = fairComparisonEnabled() && botType.startsWith("cc2-")
     ? "\nいまは公平比較が ON のため、対局中は SELECTION 512・1 PPS に揃えられます。ここでの設定は上書きされず、OFF に戻すと元に戻ります。"
     : "";
-  elements["bot-settings-description"].textContent = `${capability.description ?? ""}${fairNote}`;
+  elements["bot-settings-description"].textContent = botType === "human" ? capability.description ?? "" : fairNote.trim();
   setBotSettingsValidation("");
   // A dialog closed with Escape keeps the last answer, which must not read as SAVE.
   elements["bot-settings-dialog"].returnValue = "";
@@ -713,6 +713,7 @@ function openBotSettings(side) {
   elements["bot-settings-fields"].hidden = false;
   elements["human-settings-fields"].hidden = true;
   elements["bot-settings-fields"].replaceChildren(...botSettingsFields(capability, values));
+  elements["bot-settings-fields"].scrollTop = 0;
   syncBotSettingsForm(capability);
   elements["bot-settings-dialog"].showModal();
 }
@@ -773,6 +774,7 @@ function botSettingsFields(capability, values) {
     dependents.set(parameter.controlledBy, [...dependents.get(parameter.controlledBy) ?? [], parameter]);
   }
   const nodes = [];
+  if (capability.description) nodes.push(settingsDetails("Bot の説明", capability.description));
   const sections = new Map();
   for (const [groupId, parameters] of groupBotParameters(capability.parameters)) {
     const group = BOT_PARAMETER_GROUPS[groupId];
@@ -854,7 +856,7 @@ function botParameterCard(parameter, dependents, values) {
   // row: in the old layout the description pushed a limit further from its own
   // toggle than from the next unrelated setting, and a lock note put there would
   // do the same thing again.
-  if (parameter.description) card.append(botParameterDescription(parameter.description));
+  if (parameter.description) card.append(botParameterDescription(parameter));
   card.append(botParameterStateElement(parameter, values));
   return card;
 }
@@ -908,7 +910,7 @@ function botParameterRow(parameter, values, { nested = false, describe = true, s
     control.append(suffix);
   }
   row.append(label, control);
-  if (describe && parameter.description) row.append(botParameterDescription(parameter.description));
+  if (describe && parameter.description) row.append(botParameterDescription(parameter));
   if (state) row.append(botParameterStateElement(parameter, values));
   return row;
 }
@@ -929,11 +931,37 @@ function botParameterStateText(parameter, values) {
   return "";
 }
 
-function botParameterDescription(text) {
-  const description = document.createElement("small");
+const parameterSummaries = {
+  ppsBandAutoEnabled: "対局開始時の PPS LIMIT に合わせて探索方式を選びます。",
+  multithreadEnabled: "4 スレッドで並列探索します。静的 Web 版では対応環境が必要です。",
+  perMoveBudgetEnabled: "候補手の評価差に応じて、1手ごとの探索数を調整します。",
+  rgEnabled: "大きなせり上がりを想定し、盤面を低く保てる手を選び直します。",
+  rgCbEnabled: "RG が手を変えない場合に、反撃の火力を伸ばせる手を探します。",
+  freshIncomingEnabled: "置き始める前にガベージの予告量が変わると、手を選び直します。",
+  lowPpsBoostEnabled: "3 PPS 以下で探索数の上限を最低 4,096 に引き上げます。",
+  crisisPaceEnabled: "3 PPS 以下で、危険な局面に備えて置くタイミングを調整します。",
+};
+
+function botParameterDescription(parameter) {
+  const description = document.createElement("div");
   description.className = "bot-parameter-description";
-  description.textContent = text;
+  const brief = parameterSummaries[parameter.key];
+  if (!brief) {
+    description.textContent = parameter.description;
+    return description;
+  }
+  description.textContent = `${brief} 既定 ${parameter.defaultValue ? "ON" : "OFF"}`;
+  description.append(settingsDetails("詳細", parameter.description));
   return description;
+}
+
+function settingsDetails(label, text) {
+  const details = document.createElement("details");
+  details.className = "settings-details";
+  const summary = document.createElement("summary");
+  summary.textContent = label;
+  details.append(summary, text);
+  return details;
 }
 
 function botSettingsHeading(text) {
@@ -1651,7 +1679,7 @@ function renderAnalysisOrigin() {
       : id === "analysis-origin-prev" ? "◀ 前の手" : "次の手 ▶";
   }
   elements["analysis-replay-back"].disabled = neighbours === null;
-  elements["analysis-replay-back-detail"].textContent =
+  elements["analysis-replay-back"].title =
     neighbours === null ? "リプレイは閉じています" : `${position.turn}手目の再生位置へ`;
 }
 
@@ -3287,7 +3315,7 @@ async function finishSeriesGame(view) {
     matchSeries.lastResult = { winnerBotId: view.outcome.winnerBotId, reason: view.outcome.reason,
       humanSide: view.humanSide ?? null, elapsedMs: view.metricElapsedMs };
     const result = view.outcome.winnerBotId === null ? "引き分け"
-      : `${view.outcome.winnerBotId === "left" ? "左" : "右"}の勝ち`;
+      : `${sideName(view.outcome.winnerBotId)} WIN`;
     elements["match-status"].textContent = `ラウンド${matchSeries.completed}は${result} · ${view.turnNumber}手`;
     renderMatchSummary();
     const resultLabel = roundResultLabel(view);
@@ -3617,7 +3645,7 @@ function shortBotLabel(label) {
 }
 
 function sideName(side) {
-  return side === "left" ? "左" : "右";
+  return side === "left" ? "LEFT" : "RIGHT";
 }
 
 /* The names a match is shown and saved under. A bot playing itself is told
@@ -3861,7 +3889,7 @@ function renderMatchKeyLine() {
   const key = (action) => formatKeyCode(humanControls.keys[action]);
   elements["match-restart-key"].textContent = key("Reset");
   elements["match-key-line"].textContent = selectedHumanSide() === null
-    ? "左で You (1P) を選ぶと、自分で操作できます"
+    ? "LEFT で You (1P) を選ぶと、自分で操作できます"
     : [`${key("MoveLeft")} ${key("MoveRight")} 移動`, `${key("SoftDrop")} ソフトドロップ`, `${key("HardDrop")} ハードドロップ`,
       `${key("RotateLeft")} 左回転`, `${key("RotateRight")} 右回転`, `${key("Rotate180")} 180度`,
       `${key("Hold")} ホールド`, `${key("Reset")} やり直す`].join("　");

@@ -169,7 +169,7 @@
           <button id="auto-button" type="button" aria-pressed="false" title="AI の選択で毎手進め続けます"><span class="button-label">▶▶ 自動</span><small>Space</small></button>
         </div>
         <div class="transport-zone transport-zone-end">
-          <button class="jump" id="analysis-replay-back" type="button" hidden><span class="button-label">REPLAY に戻る</span><small id="analysis-replay-back-detail">同じ再生位置へ</small></button>
+          <button class="jump" id="analysis-replay-back" type="button" hidden><span class="button-label">REPLAY に戻る</span></button>
         </div>
       </div>
       <p class="key-line">← 戻す　→ 進む　Space 自動　候補はクリックで選択、ダブルクリックですぐ進む</p>
@@ -207,7 +207,7 @@
         <section class="setup-panel match-setup" aria-label="対戦の準備">
           <div class="setup-item bot-picker">
             <div class="setup-row">
-              <label for="left-bot">左</label>
+              <label for="left-bot">LEFT</label>
               <select id="left-bot">
                 <optgroup label="上流の CC2">
                   <option value="cc2-raw">Raw CC2 — MinusKelvin upstream (deterministic port)</option>
@@ -237,13 +237,13 @@
                   <option value="human">You (1P)</option>
                 </optgroup>
               </select>
-              <button class="bot-settings-button" id="left-bot-settings" type="button" aria-label="左の設定">設定</button>
+              <button class="bot-settings-button" id="left-bot-settings" type="button" aria-label="LEFT 設定" title="LEFT 設定">⚙︎</button>
             </div>
             <small id="left-bot-settings-summary"></small>
           </div>
           <div class="setup-item bot-picker">
             <div class="setup-row">
-              <label for="right-bot">右</label>
+              <label for="right-bot">RIGHT</label>
               <select id="right-bot">
                 <optgroup label="上流の CC2">
                   <option value="cc2-raw">Raw CC2 — MinusKelvin upstream (deterministic port)</option>
@@ -270,7 +270,7 @@
                   <option value="cc2-s2-champion">Sold Slear 1.6 — PPS-band RG-CB re-rank (current champion)</option>
                 </optgroup>
               </select>
-              <button class="bot-settings-button" id="right-bot-settings" type="button" aria-label="右の設定">設定</button>
+              <button class="bot-settings-button" id="right-bot-settings" type="button" aria-label="RIGHT 設定" title="RIGHT 設定">⚙︎</button>
             </div>
             <small id="right-bot-settings-summary"></small>
           </div>
@@ -352,13 +352,13 @@
               </div>
             </div>
           </div>
-          <article class="match-player" aria-label="左">
-            <header><small class="player-side">左</small><strong id="match-left-name">—</strong><span class="player-result" id="match-left-result"></span><span class="match-turn" id="match-left-turn" role="status" aria-live="polite" hidden></span><span class="player-stats" id="match-left-stats">0 ATK · 0 LINES</span></header>
+          <article class="match-player" aria-label="LEFT">
+            <header><small class="player-side">LEFT</small><strong id="match-left-name">—</strong><span class="player-result" id="match-left-result"></span><span class="match-turn" id="match-left-turn" role="status" aria-live="polite" hidden></span><span class="player-stats" id="match-left-stats">0 ATK · 0 LINES</span></header>
             <div class="match-body">
               <div class="match-rail rail-hold">
                 <span class="rail-label">HOLD</span>
-                <div class="mini-box" id="match-left-hold" aria-label="左の HOLD"></div>
-                <div class="clear-info" aria-label="左の B2B・COMBO・直前の消去">
+                <div class="mini-box" id="match-left-hold" aria-label="LEFT の HOLD"></div>
+                <div class="clear-info" aria-label="LEFT の B2B・COMBO・直前の消去">
                   <span id="match-left-b2b" data-active="false">B2B —</span>
                   <span id="match-left-ren" data-active="false">COMBO —</span>
                   <span class="clear-name" id="match-left-clear"></span>
@@ -366,13 +366,13 @@
               </div>
               <div class="garbage-gauge" id="match-left-gauge" data-pending="0" role="img" aria-label="Left bot incoming garbage: 0 rows"></div>
               <div class="match-field-wrap">
-                <div class="field-rate-stats field-rate-left" id="match-left-rate-left" aria-label="左の設置数・PPS・APM・APP"></div>
-                <div class="match-field" id="match-left-field" role="img" aria-label="左の盤面"></div>
-                <div class="field-rate-stats field-rate-right" id="match-left-rate-right" aria-label="左の VS・AREA"></div>
+                <div class="field-rate-stats field-rate-left" id="match-left-rate-left" aria-label="LEFT の設置数・PPS・APM・APP"></div>
+                <div class="match-field" id="match-left-field" role="img" aria-label="LEFT の盤面"></div>
+                <div class="field-rate-stats field-rate-right" id="match-left-rate-right" aria-label="LEFT の VS・AREA"></div>
               </div>
               <div class="match-rail rail-next">
                 <span class="rail-label">NEXT</span>
-                <div class="mini-next" id="match-left-next" aria-label="左の NEXT"></div>
+                <div class="mini-next" id="match-left-next" aria-label="LEFT の NEXT"></div>
               </div>
             </div>
             <footer><span id="match-left-score"></span><time id="match-left-clock">00:00.000</time></footer>
@@ -386,13 +386,13 @@
               <span class="match-score-detail" id="match-score-draws" hidden></span>
             </span>
           </div>
-          <article class="match-player" aria-label="右">
-            <header><small class="player-side">右</small><strong id="match-right-name">—</strong><span class="player-result" id="match-right-result"></span><span class="match-turn" id="match-right-turn" role="status" aria-live="polite" hidden></span><span class="player-stats" id="match-right-stats">0 ATK · 0 LINES</span></header>
+          <article class="match-player" aria-label="RIGHT">
+            <header><small class="player-side">RIGHT</small><strong id="match-right-name">—</strong><span class="player-result" id="match-right-result"></span><span class="match-turn" id="match-right-turn" role="status" aria-live="polite" hidden></span><span class="player-stats" id="match-right-stats">0 ATK · 0 LINES</span></header>
             <div class="match-body">
               <div class="match-rail rail-hold">
                 <span class="rail-label">HOLD</span>
-                <div class="mini-box" id="match-right-hold" aria-label="右の HOLD"></div>
-                <div class="clear-info" aria-label="右の B2B・COMBO・直前の消去">
+                <div class="mini-box" id="match-right-hold" aria-label="RIGHT の HOLD"></div>
+                <div class="clear-info" aria-label="RIGHT の B2B・COMBO・直前の消去">
                   <span id="match-right-b2b" data-active="false">B2B —</span>
                   <span id="match-right-ren" data-active="false">COMBO —</span>
                   <span class="clear-name" id="match-right-clear"></span>
@@ -400,13 +400,13 @@
               </div>
               <div class="garbage-gauge" id="match-right-gauge" data-pending="0" role="img" aria-label="Right bot incoming garbage: 0 rows"></div>
               <div class="match-field-wrap">
-                <div class="field-rate-stats field-rate-left" id="match-right-rate-left" aria-label="右の設置数・PPS・APM・APP"></div>
-                <div class="match-field" id="match-right-field" role="img" aria-label="右の盤面"></div>
-                <div class="field-rate-stats field-rate-right" id="match-right-rate-right" aria-label="右の VS・AREA"></div>
+                <div class="field-rate-stats field-rate-left" id="match-right-rate-left" aria-label="RIGHT の設置数・PPS・APM・APP"></div>
+                <div class="match-field" id="match-right-field" role="img" aria-label="RIGHT の盤面"></div>
+                <div class="field-rate-stats field-rate-right" id="match-right-rate-right" aria-label="RIGHT の VS・AREA"></div>
               </div>
               <div class="match-rail rail-next">
                 <span class="rail-label">NEXT</span>
-                <div class="mini-next" id="match-right-next" aria-label="右の NEXT"></div>
+                <div class="mini-next" id="match-right-next" aria-label="RIGHT の NEXT"></div>
               </div>
             </div>
             <footer><span id="match-right-score"></span><time id="match-right-clock">00:00.000</time></footer>
@@ -415,12 +415,12 @@
         <div class="match-controls">
           <div class="transport" role="group" aria-label="対戦の操作">
             <div class="transport-zone">
-              <button class="quiet" id="match-reset" type="button" disabled><span class="button-label">対戦を破棄</span><small>記録も消えます</small></button>
+              <button class="quiet" id="match-reset" title="対戦と記録を破棄します" type="button" disabled><span class="button-label">対戦を破棄</span></button>
             </div>
             <div class="transport-main">
-              <button id="match-restart-game" type="button" disabled><span class="button-label">この試合をやり直す</span><small id="match-restart-key">Esc</small></button>
+              <button id="match-restart-game" type="button" disabled><span class="button-label">↻ やり直す</span><small id="match-restart-key">Esc</small></button>
               <button class="primary match-run-button" id="match-run" type="button" data-state="start" aria-pressed="false">▶ 対戦を開始</button>
-              <button id="match-step" type="button" disabled><span class="button-label">1コマ進める</span><small>一時停止中のみ</small></button>
+              <button id="match-step" type="button" disabled><span class="button-label">1コマ進める</span></button>
             </div>
             <div class="match-export-actions transport-zone transport-zone-end">
               <button id="match-save-replay" class="match-save-button" type="button" data-format="json" disabled>.json を保存</button>
@@ -431,15 +431,15 @@
         <output id="match-export-message" class="match-export-message" hidden></output>
         <p class="key-line" id="match-key-line"></p>
         <details class="metrics-panel" id="match-metrics-panel">
-          <summary>詳細指標 <small>17項目 · 左右を並べて表示</small></summary>
+          <summary>詳細指標</summary>
           <div class="metrics-pair">
             <div>
-              <p id="match-left-metrics-name">左</p>
-              <dl class="match-metrics" id="match-left-metrics" aria-label="左の詳細指標"></dl>
+              <p id="match-left-metrics-name">LEFT</p>
+              <dl class="match-metrics" id="match-left-metrics" aria-label="LEFT の詳細指標"></dl>
             </div>
             <div>
-              <p id="match-right-metrics-name">右</p>
-              <dl class="match-metrics" id="match-right-metrics" aria-label="右の詳細指標"></dl>
+              <p id="match-right-metrics-name">RIGHT</p>
+              <dl class="match-metrics" id="match-right-metrics" aria-label="RIGHT の詳細指標"></dl>
             </div>
           </div>
         </details>
@@ -470,25 +470,18 @@
         </section>
         <div class="replay-viewer" id="replay-viewer" hidden>
           <section class="status-strip" aria-label="ラウンド">
-            <span id="replay-round-label">ラウンド</span>
-            <div class="replay-round-row">
-              <div id="replay-rounds" class="replay-rounds" role="group" aria-labelledby="replay-round-label"></div>
-              <div id="replay-round-picker" class="replay-round-picker" hidden>
-                <button id="replay-round-prev" type="button" aria-label="前のラウンド">◀</button>
-                <select id="replay-round" aria-labelledby="replay-round-label"></select>
-                <button id="replay-round-next" type="button" aria-label="次のラウンド">▶</button>
-              </div>
-            </div>
-            <button id="replay-swap" type="button" disabled>⇄ 左右を入れ替え</button>
+            <label id="replay-round-label" for="replay-round">ROUND</label>
+            <select id="replay-round"></select>
+            <button id="replay-swap" type="button" disabled title="左右を入れ替え" aria-label="左右を入れ替え">⇄</button>
           </section>
           <div class="match-fields">
-          <article class="match-player" aria-label="左">
-            <header><small class="player-side">左</small><strong id="replay-left-name">—</strong><span class="player-result" id="replay-left-result"></span><span class="player-stats" id="replay-left-stats">0 ATK · 0 LINES</span></header>
+          <article class="match-player" aria-label="LEFT">
+            <header><small class="player-side">LEFT</small><strong id="replay-left-name">—</strong><span class="player-result" id="replay-left-result"></span><span class="player-stats" id="replay-left-stats">0 ATK · 0 LINES</span></header>
             <div class="match-body">
               <div class="match-rail rail-hold">
                 <span class="rail-label">HOLD</span>
-                <div class="mini-box" id="replay-left-hold" aria-label="左の HOLD"></div>
-                <div class="clear-info" aria-label="左の B2B・COMBO・直前の消去">
+                <div class="mini-box" id="replay-left-hold" aria-label="LEFT の HOLD"></div>
+                <div class="clear-info" aria-label="LEFT の B2B・COMBO・直前の消去">
                   <span id="replay-left-b2b" data-active="false">B2B —</span>
                   <span id="replay-left-ren" data-active="false">COMBO —</span>
                   <span class="clear-name" id="replay-left-clear"></span>
@@ -496,25 +489,25 @@
               </div>
               <div class="garbage-gauge" id="replay-left-gauge" data-pending="0" role="img" aria-label="Left player incoming garbage: 0 rows"></div>
               <div class="match-field-wrap">
-                <div class="field-rate-stats field-rate-left" id="replay-left-rate-left" aria-label="左の設置数・PPS・APM・APP"></div>
-                <div class="match-field" id="replay-left-field" role="img" aria-label="左の盤面"></div>
-                <div class="field-rate-stats field-rate-right" id="replay-left-rate-right" aria-label="左の VS・AREA"></div>
+                <div class="field-rate-stats field-rate-left" id="replay-left-rate-left" aria-label="LEFT の設置数・PPS・APM・APP"></div>
+                <div class="match-field" id="replay-left-field" role="img" aria-label="LEFT の盤面"></div>
+                <div class="field-rate-stats field-rate-right" id="replay-left-rate-right" aria-label="LEFT の VS・AREA"></div>
               </div>
               <div class="match-rail rail-next">
                 <span class="rail-label">NEXT</span>
-                <div class="mini-next" id="replay-left-next" aria-label="左の NEXT"></div>
+                <div class="mini-next" id="replay-left-next" aria-label="LEFT の NEXT"></div>
               </div>
             </div>
             <footer><span id="replay-left-score"></span><span id="replay-left-cause"></span></footer>
           </article>
-            <div class="versus-mark replay-turn-mark"><strong id="replay-turn">1手目</strong><small id="replay-turn-total">左 · 全0手</small></div>
-          <article class="match-player" aria-label="右">
-            <header><small class="player-side">右</small><strong id="replay-right-name">—</strong><span class="player-result" id="replay-right-result"></span><span class="player-stats" id="replay-right-stats">0 ATK · 0 LINES</span></header>
+            <div class="versus-mark replay-turn-mark"><strong id="replay-turn">1手目</strong><small id="replay-turn-total">LEFT · 全0手</small></div>
+          <article class="match-player" aria-label="RIGHT">
+            <header><small class="player-side">RIGHT</small><strong id="replay-right-name">—</strong><span class="player-result" id="replay-right-result"></span><span class="player-stats" id="replay-right-stats">0 ATK · 0 LINES</span></header>
             <div class="match-body">
               <div class="match-rail rail-hold">
                 <span class="rail-label">HOLD</span>
-                <div class="mini-box" id="replay-right-hold" aria-label="右の HOLD"></div>
-                <div class="clear-info" aria-label="右の B2B・COMBO・直前の消去">
+                <div class="mini-box" id="replay-right-hold" aria-label="RIGHT の HOLD"></div>
+                <div class="clear-info" aria-label="RIGHT の B2B・COMBO・直前の消去">
                   <span id="replay-right-b2b" data-active="false">B2B —</span>
                   <span id="replay-right-ren" data-active="false">COMBO —</span>
                   <span class="clear-name" id="replay-right-clear"></span>
@@ -522,13 +515,13 @@
               </div>
               <div class="garbage-gauge" id="replay-right-gauge" data-pending="0" role="img" aria-label="Right player incoming garbage: 0 rows"></div>
               <div class="match-field-wrap">
-                <div class="field-rate-stats field-rate-left" id="replay-right-rate-left" aria-label="右の設置数・PPS・APM・APP"></div>
-                <div class="match-field" id="replay-right-field" role="img" aria-label="右の盤面"></div>
-                <div class="field-rate-stats field-rate-right" id="replay-right-rate-right" aria-label="右の VS・AREA"></div>
+                <div class="field-rate-stats field-rate-left" id="replay-right-rate-left" aria-label="RIGHT の設置数・PPS・APM・APP"></div>
+                <div class="match-field" id="replay-right-field" role="img" aria-label="RIGHT の盤面"></div>
+                <div class="field-rate-stats field-rate-right" id="replay-right-rate-right" aria-label="RIGHT の VS・AREA"></div>
               </div>
               <div class="match-rail rail-next">
                 <span class="rail-label">NEXT</span>
-                <div class="mini-next" id="replay-right-next" aria-label="右の NEXT"></div>
+                <div class="mini-next" id="replay-right-next" aria-label="RIGHT の NEXT"></div>
               </div>
             </div>
             <footer><span id="replay-right-score"></span><span id="replay-right-cause"></span></footer>
@@ -536,7 +529,7 @@
           </div>
           <div class="replay-timeline">
             <input id="replay-seek" class="replay-seek" type="range" min="0" max="1" step="1" value="0" aria-label="再生位置" disabled>
-            <div class="replay-band-labels"><span>左</span><span>右</span></div>
+            <div class="replay-band-labels"><span>LEFT</span><span>RIGHT</span></div>
             <div id="replay-bands" class="replay-bands" aria-hidden="true">
               <canvas id="replay-left-markers" class="replay-markers" width="1000" height="6"></canvas>
               <canvas id="replay-right-markers" class="replay-markers" width="1000" height="6"></canvas>
@@ -561,27 +554,27 @@
             </label>
           </div>
           <div class="transport-main">
-            <button id="replay-first" type="button" disabled><span class="button-label" aria-hidden="true">|◀</span><small>最初</small></button>
+            <button id="replay-first" type="button" disabled title="最初" aria-label="最初"><span class="button-label" aria-hidden="true">|◀</span></button>
             <button id="replay-prev" type="button" disabled><span class="button-label">◀ 前の手</span><small>←</small></button>
             <button id="replay-play" class="primary" type="button" disabled aria-pressed="false"><span class="button-label" id="replay-play-label">▶ 再生</span><small>Space</small></button>
             <button id="replay-next" type="button" disabled><span class="button-label">次の手 ▶</span><small>→</small></button>
-            <button id="replay-last" type="button" disabled><span class="button-label" aria-hidden="true">▶|</span><small>最後</small></button>
+            <button id="replay-last" type="button" disabled title="最後" aria-label="最後"><span class="button-label" aria-hidden="true">▶|</span></button>
           </div>
           <div class="transport-zone transport-zone-end">
-            <button class="jump" id="replay-analyze" type="button" disabled title="左のプレイヤーが次に置く手の直前の局面を SINGLE ANALYSIS で開きます"><span class="button-label">この局面を解析</span><small id="replay-analyze-detail">左の手番</small></button>
+            <button class="jump" id="replay-analyze" type="button" disabled title="左のプレイヤーが次に置く手の直前の局面を SINGLE ANALYSIS で開きます"><span class="button-label">局面を解析</span><small id="replay-analyze-detail">LEFT の手番</small></button>
           </div>
         </div>
         <p class="key-line">Space 再生／一時停止　← → 左のプレイヤーの手を送る</p>
         <details class="metrics-panel" id="replay-metrics-panel">
-          <summary>詳細指標 <small>17項目 · 左右を並べて表示</small></summary>
+          <summary>詳細指標</summary>
           <div class="metrics-pair">
             <div>
-              <p id="replay-left-metrics-name">左</p>
-              <dl class="match-metrics" id="replay-left-metrics" aria-label="左の詳細指標"></dl>
+              <p id="replay-left-metrics-name">LEFT</p>
+              <dl class="match-metrics" id="replay-left-metrics" aria-label="LEFT の詳細指標"></dl>
             </div>
             <div>
-              <p id="replay-right-metrics-name">右</p>
-              <dl class="match-metrics" id="replay-right-metrics" aria-label="右の詳細指標"></dl>
+              <p id="replay-right-metrics-name">RIGHT</p>
+              <dl class="match-metrics" id="replay-right-metrics" aria-label="RIGHT の詳細指標"></dl>
             </div>
           </div>
         </details>
@@ -604,7 +597,7 @@
       <form id="bot-settings-form" method="dialog" novalidate>
         <header>
           <div>
-            <p class="deck-label" id="bot-settings-side">左の bot</p>
+            <p class="deck-label" id="bot-settings-side">LEFT 設定</p>
             <h2 id="bot-settings-title">bot の設定</h2>
           </div>
           <button class="dialog-close" value="cancel" formmethod="dialog" formnovalidate aria-label="設定を閉じる">×</button>
@@ -696,7 +689,7 @@
             </ul>
             <h4>リプレイの局面</h4>
             <ul>
-              <li>REPLAY の <strong>この局面を解析</strong> で開くと、<strong>◀ ▶</strong> で前後の手の局面へ移れます。<strong>REPLAY に戻る</strong> は同じ手の再生位置に戻ります</li>
+              <li>REPLAY の <strong>局面を解析</strong> で開くと、<strong>◀ ▶</strong> で前後の手の局面へ移れます。<strong>REPLAY に戻る</strong> は同じ手の再生位置に戻ります</li>
               <li>実戦で置かれた手には <strong>実戦の手</strong> が付きます</li>
               <li>はじめて開いたときの bot は現行 champion です。通常の局面で選んだ bot は変わりません</li>
             </ul>
@@ -709,16 +702,16 @@
           <section data-help-mode="match">
             <h3>BOT vs BOT / 1P（対戦）</h3>
             <ul>
-              <li><strong>左</strong>・<strong>右</strong> の bot を選んで <strong>対戦を開始</strong></li>
+              <li><strong>LEFT</strong>・<strong>RIGHT</strong> の bot を選んで <strong>対戦を開始</strong></li>
               <li>もう一度押すと一時停止／再開。一時停止中は <strong>1コマ進める</strong> で少しずつ進められます</li>
-              <li><strong>左</strong> で <strong>You (1P)</strong> を選ぶと自分でプレイ</li>
+              <li><strong>LEFT</strong> で <strong>You (1P)</strong> を選ぶと自分でプレイ</li>
               <li>結果は次の対戦を始めるまで残ります。<strong>リプレイで見る</strong> でそのまま REPLAY に開けます</li>
             </ul>
             <h4>1P の操作（初期設定）</h4>
             <ul>
               <li>← → 移動 ／ ↓ ソフトドロップ ／ Space ハードドロップ</li>
               <li>Z・X 回転 ／ A 180度回転 ／ C ホールド ／ Esc この試合をやり直す</li>
-              <li>キー・DAS・ARR・対局ルールは、左の <strong>設定</strong> で変更</li>
+              <li>キー・DAS・ARR・対局ルールは、左の <strong>⚙︎ 設定</strong> で変更</li>
             </ul>
             <h4>実行方式</h4>
             <ul>
@@ -729,7 +722,7 @@
             <h4>設定</h4>
             <ul>
               <li><strong>対局設定</strong>：先取（FT）・SEED・手数上限など</li>
-              <li>各 bot の <strong>設定</strong>：思考時間・PPS など</li>
+              <li>各 bot の <strong>⚙︎ 設定</strong>：思考時間・PPS など</li>
               <li><strong>SEL</strong> は探索数の上限、<strong>Q</strong> は読めるミノ数、<strong>AUTO</strong> は PPS BAND AUTO の設定です</li>
               <li><strong>CNL</strong> は相殺、<strong>SENT</strong> は送信、<strong>RECV</strong> は受信したガベージの合計です</li>
             </ul>
@@ -739,10 +732,10 @@
             <ul>
               <li><code>.ttrm</code> か <code>.json</code> を選ぶか、画面にドロップすると開きます。ほかのタブを開いているときにドロップしても、このタブで開きます</li>
               <li><strong>再生</strong>（Space）：再生／一時停止。<strong>前の手</strong>・<strong>次の手</strong>（← →）：左のプレイヤーの手を送る</li>
-              <li><strong>ラウンド</strong>：番号の横は、いまの左右どちらが勝ったか。1段に収まらない数のときは一覧になり、◀ ▶ で前後のラウンドへ移ります</li>
-              <li><strong>左右を入れ替え</strong>：再生位置はそのままで左右の盤面を入れ替えます。手送りと解析は左のプレイヤーが対象です</li>
+              <li><strong>ROUND</strong> でラウンドを選択。番号の横に勝った側を表示します</li>
+              <li><strong>⇄</strong>：再生位置はそのままで左右の盤面を入れ替えます。手送りと解析は左のプレイヤーが対象です</li>
               <li>再生バーの下のしるし：左右それぞれの、赤＝せり上がったガベージ、緑＝相殺したガベージ。クリックやドラッグでその位置へ移れます</li>
-              <li><strong>この局面を解析</strong>：左のプレイヤーが次に置く手の直前の局面を SINGLE ANALYSIS で開きます（盤面・HOLD・NEXT・B2B・COMBO・受信中のガベージ）</li>
+              <li><strong>局面を解析</strong>：左のプレイヤーが次に置く手の直前の局面を SINGLE ANALYSIS で開きます（盤面・HOLD・NEXT・B2B・COMBO・受信中のガベージ）</li>
             </ul>
             <h4>補足</h4>
             <ul>

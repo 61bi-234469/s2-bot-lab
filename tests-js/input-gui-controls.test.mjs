@@ -92,11 +92,13 @@ test('FT3 automatically schedules game two after saving an Engine-completed inpu
     beginSeriesGame: async () => { starts++; }, handleMatchError: error => { throw error; },
   });
   vm.runInContext(source.match(/async function finishSeriesGame\([\s\S]*?^}/m)[0], app);
+  vm.runInContext(source.match(/function sideName\([\s\S]*?^}/m)[0], app);
   vm.runInContext(source.match(/function roundResultLabel\([\s\S]*?^}/m)[0], app);
   await app.finishSeriesGame({ turnNumber: 34, outcome: { complete: true, winnerBotId: 'left', reason: 'topout' } });
   await app.matchRoundFinalization;
   assert.equal(app.matchSeries.completed, 1);
   assert.equal(app.matchSeries.leftWins, 1);
+  assert.match(app.elements['match-status'].textContent, /LEFT WIN/);
   assert.equal(app.matchRoundFinalization, null);
   scheduled();
   assert.equal(starts, 1);
@@ -127,7 +129,7 @@ test('arena reset restores the pre-match field including spawn rows', () => {
   // The idle header names the selected bot: the short name, with the full one on the title.
   assert.equal(elements['match-left-name'].textContent, 'label:cc2-raw');
   assert.equal(elements['match-left-name'].title, 'label:cc2-raw — long name (deterministic port)');
-  assert.equal(elements['match-left-metrics-name'].textContent, '左 label:cc2-raw');
+  assert.equal(elements['match-left-metrics-name'].textContent, 'LEFT label:cc2-raw');
   assert.equal(elements['match-left-field'].rows, 23);
   assert.equal(elements['match-right-field'].rows, 23);
   // The metrics grid is redrawn as an unstarted round, not left empty.

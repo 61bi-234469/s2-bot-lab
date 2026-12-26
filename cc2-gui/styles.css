@@ -132,6 +132,7 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .transport button[aria-pressed="true"]:not(.primary) { border-color: var(--green); color: var(--green); }
 /* The wrapper only groups the match controls: its rows sit in the deck itself. */
 .match-controls { display: contents; }
+.match-controls .transport button { display: flex; align-items: center; justify-content: center; gap: 7px; height: 38px; }
 .key-line { margin: 0; min-height: 1.45em; color: var(--muted); text-align: center; }
 /* One button drives start, pause and resume, so its colour has to carry the
    state the two separate buttons used to show by being present at all. */
@@ -462,8 +463,9 @@ dialog form { margin: 0; }
 .bot-settings-dialog header, .help-dialog header { display: flex; flex: none; align-items: start; justify-content: space-between; gap: 16px; padding: 12px 15px 10px; border-bottom: 1px solid var(--line); }
 .bot-settings-dialog h2, .help-dialog h2 { margin-top: 2px; color: var(--text); font-size: 15px; }
 .dialog-close { width: 30px; height: 30px; padding: 0; color: var(--muted); font-size: 15px; line-height: 1; }
+.bot-settings-description:empty { display: none; }
 .bot-settings-description { flex: none; margin: 0; padding: 9px 15px 0; color: var(--muted); line-height: 1.6; white-space: pre-line; }
-.bot-settings-fields { display: grid; align-content: start; gap: 6px; flex: 1 1 auto; min-height: 0; padding: 11px 15px 15px; overflow-y: auto; }
+.bot-settings-fields { display: grid; grid-auto-rows: max-content; align-content: start; gap: 6px; flex: 1 1 auto; min-height: 0; padding: 11px 15px 15px; overflow-y: auto; }
 /* The dialog shows one panel at a time by toggling `hidden`; the grid rule above would otherwise win over it. */
 .bot-settings-fields[hidden] { display: none; }
 .human-settings-fields { height: 60vh; }
@@ -483,6 +485,9 @@ dialog form { margin: 0; }
 .ttrm-warning { margin: 4px 0 0; padding: 7px 10px; border: 1px solid var(--line-dim); color: var(--muted); }
 .ttrm-warning[data-state="blocked"] { border-color: var(--accent); color: var(--accent); }
 .bot-parameter { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, .7fr); align-items: center; gap: 6px 14px; min-height: 44px; padding: 6px 10px; border: 1px solid var(--line-dim); }
+.bot-parameter[data-control="boolean"] { grid-template-columns: minmax(0, 1fr) auto; }
+.settings-details { color: var(--muted); line-height: 1.6; white-space: pre-line; }
+.settings-details summary { width: fit-content; color: var(--accent); cursor: pointer; margin-top: 3px; }
 .bot-parameter-control { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .bot-parameter-control span { color: var(--muted); font-size: 11px; }
 .bot-parameter-control input[type="checkbox"] { margin-left: auto; appearance: none; border: 1px solid var(--accent); background: transparent; cursor: pointer; }
@@ -504,7 +509,7 @@ dialog form { margin: 0; }
 .bot-parameter-summary { margin: 0; padding: 6px 10px; border: 1px solid var(--line-dim); border-left: 2px solid var(--line); color: var(--muted); }
 .bot-parameter-note { margin: 0; padding: 0 2px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 /* The default-off opt-ins fold into one block; the summary says how many are ON. */
-.bot-parameter-section { grid-column: 1 / -1; display: grid; gap: 7px; margin-top: 10px; border-top: 1px solid var(--line-dim); }
+.bot-parameter-section { grid-column: 1 / -1; display: grid; grid-auto-rows: max-content; gap: 7px; margin-top: 10px; border-top: 1px solid var(--line-dim); }
 .bot-parameter-section > summary { display: flex; align-items: baseline; gap: 10px; padding: 8px 2px 0; cursor: pointer; list-style: none; }
 .bot-parameter-section > summary::-webkit-details-marker { display: none; }
 .bot-parameter-section > summary::before { content: "+"; width: 10px; color: var(--accent); font-weight: 700; }
@@ -548,14 +553,9 @@ dialog form { margin: 0; }
 .replay-recent { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 14px; margin-top: 18px; padding: 10px 14px; border: 1px solid var(--line); background: var(--panel); }
 .replay-recent strong { color: var(--text); }
 #replay-round-label { flex: none; color: var(--muted); }
-.replay-round-row { flex: 1 1 0; min-width: 0; }
-.replay-rounds { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-.replay-round-picker { display: flex; gap: 5px; }
-.replay-round-picker select { width: auto; min-width: 140px; min-height: 28px; font-variant-numeric: tabular-nums; }
-.replay-rounds button { font-variant-numeric: tabular-nums; }
-.replay-rounds button small { margin-left: 5px; color: var(--muted); }
-.replay-rounds button[aria-pressed="true"], .replay-rounds button[aria-pressed="true"] small { border-color: var(--accent); color: var(--accent); }
-#replay-swap { flex: none; }
+#replay-round { width: auto; min-width: 0; min-height: 30px; font-variant-numeric: tabular-nums; }
+#replay-swap { flex: none; margin-left: auto; }
+.bot-settings-button, #replay-swap { min-width: 36px; font-size: 18px; line-height: 1; }
 /* The timeline, its two marker bands and the time labels share one column so a
    mark, a slider position and a time all point at the same frame. */
 .replay-timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 7px; align-items: center; }
@@ -665,8 +665,6 @@ dialog form { margin: 0; }
   .transport-main > button { flex: 0 1 auto; }
   #match-restart-game[data-unused="true"] { display: none; }
   .match-settings { grid-template-columns: minmax(0, 1fr); }
-  .replay-round-row { flex: 1 1 180px; }
-  .replay-round-picker select { flex: 1; min-width: 0; }
   #replay-swap { margin-left: auto; }
   .replay-file-info { flex: 1 1 100%; order: -1; }
   .metrics-pair { grid-template-columns: minmax(0, 1fr); }
