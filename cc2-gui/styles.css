@@ -17,7 +17,8 @@
   --cyan: #2fc7d4;        /* moves to another mode */
   --red: #f07070;
   --purple: #c792ea;
-  --cell: clamp(17px, 2.6vh, 24px);
+  /* Leave room for the analysis controls, then use the available height. */
+  --cell: clamp(20px, min(5vh - 14px, 3vw), 34px);
   --mono: Consolas, "DejaVu Sans Mono", "Liberation Mono", "BIZ UDGothic", "Noto Sans JP", Meiryo, "MS Gothic", monospace;
 }
 
@@ -28,7 +29,7 @@ body {
   min-height: 100vh;
   background: var(--bg);
   color: var(--text);
-  font: 12px/1.45 var(--mono);
+  font: 13px/1.45 var(--mono);
 }
 /* Everything is the terminal font: no proportional text anywhere. */
 button, select, input, h1, h2, h3, p, time { font-family: var(--mono); }
@@ -58,7 +59,7 @@ h2, .deck-label { margin: 0; color: var(--accent); font-size: 12px; font-weight:
 .mode-panel:focus-visible { outline: 1px solid var(--line); outline-offset: 4px; }
 
 /* Controls */
-button { min-height: 30px; padding: 5px 11px; border: 1px solid var(--line); background: #161816; color: var(--text); font-size: 12px; font-weight: 700; cursor: pointer; }
+button { min-height: 30px; padding: 5px 11px; border: 1px solid var(--line); background: #161816; color: var(--text); font-size: 13px; font-weight: 700; cursor: pointer; }
 button:hover:not(:disabled), summary:hover { border-color: var(--text); }
 button:disabled { border-color: var(--line-dim); color: var(--off); cursor: not-allowed; }
 button.primary { border-color: var(--accent); background: transparent; color: var(--accent); }
@@ -69,7 +70,7 @@ button.jump { border-color: var(--cyan); background: transparent; color: var(--c
 button.jump:disabled { border-color: var(--line-dim); color: var(--off); }
 button.quiet { background: transparent; }
 button.danger { border-color: var(--red); background: transparent; color: var(--red); }
-select, input[type="number"] { width: 100%; min-width: 0; min-height: 30px; padding: 4px 7px; border: 1px solid var(--line); background: var(--field); color: var(--text); font-size: 12px; }
+select, input[type="number"] { width: 100%; min-width: 0; min-height: 30px; padding: 4px 7px; border: 1px solid var(--line); background: var(--field); color: var(--text); font-size: 13px; }
 select:disabled, input[type="number"]:disabled { border-color: var(--line-dim); color: var(--off); cursor: not-allowed; }
 /* A name the current execution path cannot run is greyed rather than removed,
    so the roster reads the same on both paths. */
@@ -85,6 +86,12 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .setup-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 30px; }
 .setup-row > label { flex: none; color: var(--muted); white-space: nowrap; }
 .setup-row > select { flex: 1 1 0; }
+.match-setup { display: grid; grid-template-columns: minmax(0, 320px) 208px minmax(0, 320px); justify-content: center; align-items: center; gap: 6px 16px; }
+.match-setup .bot-picker { gap: 6px; }
+.match-setup .bot-picker > small { font-size: 12px; color: var(--text); white-space: normal; overflow-wrap: anywhere; }
+#match-settings-state { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
+#match-strip { flex-wrap: wrap; }
+#match-strip > .strip-detail { flex-basis: 220px; white-space: normal; overflow-wrap: anywhere; }
 .setup-value { flex: none; min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; }
 .setup-item > small { overflow: hidden; min-height: 1.45em; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
 
@@ -100,6 +107,7 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .engine-status[data-state="ready"] .status-light { background: var(--green); }
 .engine-status[data-state="error"] .status-light { background: var(--red); }
 #analysis-strip[data-origin="replay"] { border-color: var(--cyan); }
+#analysis-origin-detail { font-size: 12px; white-space: normal; text-wrap: pretty; overflow-wrap: anywhere; }
 #analysis-strip[data-origin="replay"] > strong { color: var(--cyan); }
 .strip-state { flex: none; min-width: 7.5em; color: var(--muted); font-weight: 700; }
 #match-strip[data-state="running"] .strip-state { color: var(--green); }
@@ -113,7 +121,7 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 /* Transport: the same three zones in every mode, with the main action in the
    middle under the boards and the way to another mode at the right end. */
 .transport { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
-.transport-zone { display: flex; flex: 1 1 250px; flex-wrap: wrap; gap: 6px; justify-content: flex-start; }
+.transport-zone { display: flex; flex: 1 1 185px; flex-wrap: wrap; gap: 6px; justify-content: flex-start; }
 .transport-zone-end { justify-content: flex-end; }
 .transport-main { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
 .transport button { display: grid; align-content: center; justify-items: center; gap: 1px; min-width: 46px; height: 46px; padding: 3px 11px; line-height: 1.25; white-space: nowrap; }
@@ -135,19 +143,21 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 #match-restart-game[data-unused="true"] { visibility: hidden; }
 
 /* SINGLE ANALYSIS: the board, and the list beside it at the board's height. */
-.analysis-stage { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 18px; align-items: start; }
+.analysis-stage { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, 1.08fr); gap: 10px 20px; align-items: start; }
 .analysis-board { display: grid; justify-items: center; gap: 5px; }
 .analysis-body { display: grid; grid-template-columns: 104px auto 78px; gap: 6px; }
 .analysis-rail { display: grid; align-content: start; grid-auto-rows: min-content; gap: 4px; min-width: 0; }
 .analysis-rail .mini-box { min-height: 48px; }
-.analysis-body { --mini-cell: 14px; }
+.analysis-body { --mini-cell: min(17px, calc(var(--cell) * .65)); }
+.analysis-stats .field-rate-stats b { font-size: 15px; }
+.analysis-stats .field-rate-stats small { font-size: 12px; }
 .rail-label { color: var(--muted); font-size: 11px; }
 .next-list { display: grid; gap: 4px; }
 .next-item { display: grid; place-items: center; min-height: 44px; border: 1px solid var(--line-dim); background: var(--field); }
 .analysis-stats { display: grid; gap: 1px; margin-top: 10px; }
 .analysis-stats > div:not(.field-rate-stats) { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
 .analysis-stats small { color: var(--muted); }
-.analysis-stats strong, .analysis-stats time { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.analysis-stats strong, .analysis-stats time { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .analysis-stats .field-rate-stats span { display: flex; flex-direction: row-reverse; align-items: baseline; justify-content: space-between; gap: 6px; }
 .field-frame { border: 1px solid var(--line); }
 .field { --grid-line: transparent; display: grid; grid-template-columns: repeat(10, var(--cell)); grid-template-rows: repeat(20, var(--cell)); background: #050505; }
@@ -174,6 +184,7 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .cell.eb { --edge-bottom: inset 0 -1px 0 var(--edge-color); }
 .cell.el { --edge-left: inset 1px 0 0 var(--edge-color); }
 /* Planned placement: outline only, and the only thing on the field that moves. */
+.field .cell.ghost { background: color-mix(in srgb, var(--piece-color) 35%, transparent); }
 .cell.ghost { --edge-color: var(--piece-color); background: transparent; animation: current-pulse 1.4s steps(2, end) infinite; }
 /* Most recent locked piece: solid, with a white rim so it stands out from the
    identically coloured blocks already on the stack. Deliberately static. */
@@ -194,7 +205,7 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 /* B2B / COMBO / latest clear, under the HOLD box as in the fumen-mobile-fork
    replay screen. The clear name keeps its line height while empty, so a clear
    appearing and expiring does not shift what is under it. */
-.clear-info { display: grid; gap: 1px; color: var(--muted); font-size: 11px; text-align: center; }
+.clear-info { display: grid; gap: 1px; color: var(--muted); font-size: 12px; text-align: center; }
 .clear-info span { white-space: nowrap; }
 .clear-info span[data-active="true"] { color: var(--green); }
 /* Charged: breaking the chain from here releases a Surge. Keep the active
@@ -223,13 +234,15 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .candidate-item:disabled { color: var(--off); }
 .candidate-item:disabled .candidate-thumb { opacity: .4; }
 .candidate-thumb { --grid-line: transparent; display: grid; grid-template-columns: repeat(10, 6px); grid-template-rows: repeat(10, 6px); width: 62px; border: 1px solid var(--line-dim); background: #050505; }
+.candidate-list.full-height .candidate-thumb { grid-template-columns: repeat(10, 4px); grid-template-rows: repeat(20, 4px); width: 42px; justify-self: center; }
 .candidate-thumb .cell { min-width: 0; min-height: 0; border-width: 0 1px 1px 0; }
 .candidate-main, .candidate-side { display: grid; gap: 2px; min-width: 0; }
 .candidate-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
 .candidate-rank { color: var(--muted); }
-.candidate-main small, .candidate-side small { color: var(--muted); overflow-wrap: anywhere; }
+.candidate-main small, .candidate-side small { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.candidate-side .candidate-score { color: var(--text); font-weight: 700; }
 .candidate-item .candidate-hold { color: var(--cyan); }
-.candidate-item .candidate-ai { color: var(--text); font-size: 12px; font-weight: 700; }
+.candidate-item .candidate-ai { color: var(--text); font-size: 14px; font-weight: 700; }
 .candidate-item .candidate-reason { color: var(--red); }
 /* The core's own choice and the move played in the replay are named on the row
    rather than left to the order: the list is ordered by the AI's value, and
@@ -243,12 +256,12 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .score-grid > div { display: grid; align-content: start; gap: 1px; min-width: 0; padding: 6px 11px; }
 .score-grid > div + div { border-left: 1px solid var(--line-dim); }
 .score-grid span, .score-grid small { color: var(--muted); font-size: 11px; }
-.score-grid strong { overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.score-grid strong { overflow: hidden; font-size: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .score-grid strong span { color: inherit; font-size: inherit; }
-.score-grid small { overflow: hidden; min-height: 1.45em; text-overflow: ellipsis; white-space: nowrap; }
+.score-grid small { min-height: 1.45em; overflow-wrap: anywhere; }
 
 /* Match and replay boards share every rule below. */
-.match-fields { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 14px; align-items: center; }
+.match-fields { position: relative; width: min(100%, clamp(968px, 100vh + 100px, 1040px)); margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); column-gap: 14px; align-items: center; }
 /* The 1P start countdown is one flat readout in the middle of the arena, built
    like the deck's other status boxes. Both fields, the NEXT queues and the
    gauges stay readable around it, which is the point of holding the round. */
@@ -301,16 +314,17 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .ft-side[data-tone="left"] .ft-bar-fill { background: var(--cyan); }
 .ft-side[data-tone="right"] .ft-bar-fill { background: var(--accent); }
 .ft-ratio { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.match-player { min-width: 0; }
-/* One line, whatever the counts grow to: a wrapped header would push the field
-   down mid-match. The name gives way and clips; the counts never wrap. */
-.match-player header { display: flex; align-items: baseline; justify-content: center; gap: 9px; min-width: 0; height: 28px; line-height: 28px; white-space: nowrap; }
-.match-player header strong { flex: none; overflow: hidden; max-width: 64%; font-size: 15px; text-overflow: ellipsis; }
+.match-player { container-type: inline-size; min-width: 0; display: grid; grid-template-rows: subgrid; grid-row: span 3; align-self: stretch; }
+.match-fields > .versus-mark { grid-row: span 3; }
+/* Reserve a separate line for counters so longer names and results never
+   compete with them. Both boards start at the same height. */
+.match-player header { display: flex; flex-wrap: wrap; align-items: baseline; align-content: start; justify-content: center; gap: 0 8px; min-width: 0; line-height: 1.35; padding-bottom: 5px; white-space: nowrap; }
+.match-player header strong { flex: 0 1 auto; overflow: hidden; max-width: 68%; font-size: 17px; text-overflow: ellipsis; }
 .match-player header strong[data-player="0"] { color: var(--cyan); }
 .match-player header strong[data-player="1"] { color: var(--purple); }
 .player-side, .player-stats { flex: none; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.player-stats { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
-.player-result { flex: none; color: var(--accent); font-weight: 700; }
+.player-stats { flex: 1 1 100%; min-width: 0; text-align: center; font-size: 12px; white-space: normal; text-wrap: balance; }
+.player-result { flex: none; color: var(--accent); font-size: 15px; font-weight: 700; }
 .player-result:empty { display: none; }
 .player-result[data-result="win"] { color: var(--green); }
 .player-result[data-result="lose"] { color: var(--red); }
@@ -322,16 +336,15 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .match-turn[data-state="human"] { border-color: var(--accent); background: var(--accent); color: #100b00; }
 /* A topped-out board goes dark at once, in every match. */
 .match-field[data-topped-out] { opacity: .45; filter: grayscale(.6); }
-/* Every part of a match player is sized from the field cell so the HOLD and
-   NEXT boxes keep the proportions of the reference replay screen: a rail is
-   3.4 cells wide and a piece box 2.9 cells tall, roughly a third of the board
-   width, but never narrower than its own text. The board itself is a 1:2 box,
-   so one cell is a twentieth of its height. */
+/* A 1:2 board fits the player's column after both rails, the gauge and the
+   three gaps. Size it from the smaller of that space and the viewport budget. */
 .match-body {
-  --match-field-h: clamp(240px, min(45vh, 32vw), 420px);
+  --available-h: calc(100vh - 440px);
+  --board-width: calc(100cqw - 2 * var(--rail-width) - var(--gauge-width) - 3 * var(--match-gap));
+  --match-field-h: clamp(240px, min(var(--available-h), 2 * var(--board-width)), 510px);
   --match-cell: calc(var(--match-field-h) / 20);
   --mini-cell: calc(var(--match-cell) * .72);
-  --rail-width: max(80px, calc(var(--match-cell) * 3.4));
+  --rail-width: 90px;
   --gauge-width: 12px;
   --match-gap: 4px;
   display: grid; grid-template-columns: auto auto auto auto; gap: var(--match-gap); justify-content: center; align-items: stretch;
@@ -367,17 +380,17 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .match-field { --grid-line: transparent; display: grid; grid-template-columns: repeat(10, 1fr); grid-template-rows: repeat(20, 1fr); width: 100%; height: 100%; border: 1px solid var(--line); background: #050505; }
 .match-field .cell { min-width: 0; min-height: 0; }
 .match-field.input-spawn-field { grid-template-rows: repeat(23, 1fr); height: 115%; position: absolute; bottom: 0; }
-.match-body:has(.input-spawn-field) { padding-top: calc(var(--match-field-h) * .15); }
+.match-body:has(.input-spawn-field) { --available-h: calc(87vh - 336px); padding-top: calc(var(--match-field-h) * .15); }
 .input-spawn-field .cell:not(.filled):nth-child(-n+30) { background-color: #111815; }
 .input-spawn-field .cell:nth-child(n+21):nth-child(-n+30) { border-bottom: 1px dashed var(--line-dim); }
 .field-rate-stats { display: grid; gap: 1px; font-weight: 700; }
 .field-rate-stats span { display: block; white-space: nowrap; }
-.field-rate-stats b { color: var(--text); font-weight: 700; }
+.field-rate-stats b { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
 .field-rate-stats small { color: var(--muted); text-transform: uppercase; }
 /* No gutter is reserved for the match readouts: the board sits against its
    rails and the readouts overhang into the empty lower part of the rail
    columns, which is why they are sized to a rail width and lifted above it. */
-.match-field-wrap .field-rate-stats { position: absolute; bottom: 3px; z-index: 2; max-width: var(--rail-width); font-size: 12px; pointer-events: none; }
+.match-field-wrap .field-rate-stats { position: absolute; bottom: 3px; z-index: 2; max-width: var(--rail-width); font-size: 15px; line-height: 1.25; pointer-events: none; }
 .match-field-wrap .field-rate-left { right: calc(100% + var(--gauge-width) + var(--match-gap) + 3px); text-align: right; }
 .match-field-wrap .field-rate-right { left: calc(100% + 3px); }
 
@@ -386,10 +399,10 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
    when the match begins. */
 .match-score, .replay-turn-mark { position: relative; display: grid; align-content: center; justify-items: center; width: 92px; }
 .match-score-board { display: grid; justify-items: center; gap: 4px; width: 100%; }
-.match-score-wins { font-size: 22px; white-space: nowrap; }
+.match-score-wins { font-size: 26px; white-space: nowrap; }
 .match-score-board[data-match-point="true"] .match-score-wins { color: var(--accent); }
 .match-score-detail { color: var(--muted); font-size: 11px; font-weight: 400; white-space: nowrap; }
-.replay-turn-mark strong { font-size: 15px; font-variant-numeric: tabular-nums; }
+.replay-turn-mark strong { font-size: 19px; font-variant-numeric: tabular-nums; }
 .replay-turn-mark small { color: var(--muted); }
 
 /* An explained block keeps the button hoverable for its title, so it wears the
@@ -401,28 +414,26 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .match-export-message[data-state="failed"] { color: var(--red); }
 .match-note { margin: 0; color: var(--muted); font-size: 11px; text-align: center; }
 
-/* 17 derived metrics per side, folded: they are read after a match, not during
-   one. Each cell draws its own 1px frame, so a short last row leaves no block. */
+/* Each side has the same columns, including for a short final row. */
 .metrics-panel { padding: 7px 12px; border: 1px solid var(--line); background: var(--panel); }
 .metrics-panel > summary { cursor: pointer; }
 .metrics-panel > summary small { color: var(--muted); }
 .metrics-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding-top: 8px; }
 .metrics-pair p { overflow: hidden; margin: 0 0 4px; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
-.match-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 1px; margin: 0; padding: 1px; }
+.match-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(106px, 1fr)); gap: 1px; margin: 0; padding: 1px; }
 .match-metrics > div { min-width: 0; padding: 3px 7px; box-shadow: 0 0 0 1px var(--line-dim); }
-.match-metrics dt { overflow: hidden; margin: 0; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.match-metrics dd { overflow: hidden; margin: 0; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.match-metrics dt { overflow: hidden; margin: 0; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.match-metrics dd { overflow: hidden; margin: 0; font-size: 15px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 
 /* MATCH SETTINGS opens as a sheet over the boards, so opening it moves nothing. */
-.match-path { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 3px 8px; flex: 1 1 330px; }
-.match-path > small { flex: 1 1 100%; }
+.match-path { grid-area: 1 / 2; }
 .path-switch { display: flex; }
+.path-switch button { flex: auto; padding-inline: 5px; white-space: nowrap; background: var(--field); color: var(--muted); }
 .path-switch button + button { border-left: 0; }
-.path-switch button { background: var(--field); color: var(--muted); }
 .path-switch button[aria-pressed="true"] { background: #1c1a12; color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .path-switch button:disabled { color: var(--off); }
 .path-switch button[aria-pressed="true"]:disabled { color: var(--off); box-shadow: inset 0 0 0 1px var(--line); }
-.match-settings-disclosure > summary { display: flex; align-items: center; min-height: 30px; padding: 5px 11px; border: 1px solid var(--line); background: #161816; font-weight: 700; cursor: pointer; list-style: none; }
+.match-settings-disclosure > summary { display: flex; align-items: center; justify-content: center; min-height: 26px; padding: 2px 10px; border: 1px solid var(--line); background: #161816; font-weight: 700; cursor: pointer; list-style: none; }
 .match-settings-disclosure > summary::-webkit-details-marker { display: none; }
 .settings-name::before { content: "▸ "; }
 .match-settings-disclosure[open] .settings-name::before { content: "▾ "; }
@@ -583,6 +594,9 @@ dialog form { margin: 0; }
 @media (max-width: 1100px) {
   .mode-tab small { display: none; }
   .mode-tabs { flex-basis: 380px; }
+  .match-body { --rail-width: 80px; }
+  .match-field-wrap .field-rate-stats { font-size: 13px; }
+  .candidate-item { gap: 0 8px; grid-template-columns: 62px minmax(0, 1.5fr) minmax(0, 1fr); }
 }
 
 /* Between a phone and the full width the list goes under the board. */
@@ -593,6 +607,18 @@ dialog form { margin: 0; }
   .sound-controls input[type="range"] { width: 48px; }
   /* The label keeps its name for a screen reader; the row has no space for it. */
   .sound-preset { font-size: 0; }
+  #match-settings-state { flex-basis: 100%; text-align: left; }
+  #analysis-strip { flex-wrap: wrap; }
+  #analysis-origin-detail:not(:empty) { order: 5; flex-basis: 100%; }
+  .replay-file-info small { white-space: normal; }
+  .match-setup { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .match-path { grid-area: auto / 1 / -1; display: flex; justify-content: center; gap: 8px; }
+  .match-settings-disclosure > summary { min-height: 30px; }
+  .match-score, .replay-turn-mark { width: 72px; }
+  .match-body { --rail-width: 74px; }
+  .match-field-wrap .field-rate-stats { font-size: 12px; }
+  .player-stats { font-size: 11px; }
+  .match-player header strong { font-size: 15px; }
   .analysis-stage { grid-template-columns: minmax(0, 1fr); }
   .candidate-deck { height: auto; }
   .candidate-list { max-height: 360px; }
@@ -605,7 +631,7 @@ dialog form { margin: 0; }
 }
 
 @media (max-width: 720px) {
-  :root { --cell: min(5.4vw, 24px); }
+  :root { --cell: min(10vw - 17px, 28px); }
   .shell { padding: 8px 8px 14px; }
   .masthead { gap: 8px 10px; justify-content: space-between; }
   .mode-tabs { order: 3; flex: 1 1 100%; }
@@ -616,14 +642,21 @@ dialog form { margin: 0; }
   .sound-controls input[type="range"] { width: 44px; }
   .setup-item, .setup-item-narrow, .match-path { flex: 1 1 100%; }
   .setup-panel { gap: 6px 12px; padding: 8px 10px; }
+  .match-setup { grid-template-columns: minmax(0, 1fr); }
+  .match-setup .bot-picker { gap: 2px; }
+  .match-path { flex-wrap: wrap; gap: 4px; }
+  #match-settings-state { font-size: 11px; }
+  #match-strip > .strip-detail { order: 0; flex-basis: 190px; font-size: 12px; }
+  .strip-state { font-size: 12px; }
+  .status-strip > strong:empty { display: none; }
   .status-strip { flex-wrap: wrap; }
   .strip-detail { flex: 0 1 auto; order: 5; white-space: normal; }
   .strip-state { min-width: 0; }
   .strip-actions { flex: 1 1 100%; }
   .strip-actions button { flex: 1 1 auto; }
-  /* The controls stay within reach at the bottom while the page scrolls. */
-  .transport { position: sticky; bottom: 0; z-index: 4; margin: 0 -8px; padding: 6px 8px; border-top: 1px solid var(--line); background: var(--bg); }
-  .transport button { min-width: 44px; padding: 3px 6px; }
+  /* Keep controls in flow: the bottom rows of the board must stay visible. */
+  .transport { padding-top: 6px; border-top: 1px solid var(--line); }
+  .transport button { min-width: 44px; padding: 3px 6px; font-size: 12px; }
   .transport button.primary { min-width: 112px; }
   .transport-main { flex-wrap: nowrap; gap: 4px; }
   .transport-zone { flex: 0 1 auto; flex-wrap: nowrap; }
@@ -632,8 +665,10 @@ dialog form { margin: 0; }
   .transport-main > button { flex: 0 1 auto; }
   #match-restart-game[data-unused="true"] { display: none; }
   .match-settings { grid-template-columns: minmax(0, 1fr); }
+  .replay-round-row { flex: 1 1 180px; }
+  .replay-round-picker select { flex: 1; min-width: 0; }
+  #replay-swap { margin-left: auto; }
   .replay-file-info { flex: 1 1 100%; order: -1; }
-  .replay-file-info small { white-space: normal; }
   .metrics-pair { grid-template-columns: minmax(0, 1fr); }
   #human-key-fields { grid-template-columns: minmax(0, 1fr); }
   .rule-row { grid-template-columns: minmax(0, 1fr); gap: 5px; }
@@ -642,23 +677,25 @@ dialog form { margin: 0; }
 
   /* The two boards stay side by side. Their rails move above them, so the
      field gets the width and the text beside it stays readable. */
-  .match-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; align-items: start; }
+  .match-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px; align-items: start; }
   .match-fields > .versus-mark { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; justify-content: center; gap: 10px; width: auto; min-height: 24px; }
   .match-score-board { display: flex; align-items: center; justify-content: center; gap: 10px; width: auto; }
   .match-score-wins { font-size: 16px; }
   .versus-mark .ft-progress { width: auto; }
-  .match-player header { flex-wrap: wrap; justify-content: flex-start; gap: 0 6px; height: auto; line-height: 1.45; }
-  .match-player header strong { flex: 1 1 calc(100% - 24px); max-width: none; font-size: 13px; }
-  .match-player header .player-stats { flex: 1 1 90px; min-width: 0; }
+  .match-player header { justify-content: flex-start; gap: 0 4px; }
+  .match-player header strong { flex: 1 1 0; max-width: none; font-size: 14px; }
+  .match-player header .player-stats { text-align: left; }
+  .player-result { font-size: 12px; }
   .match-round-result { top: 30px; }
-  .match-body, .match-body:has(.input-spawn-field) { --match-cell: 3.7vw; --mini-cell: 2vw; --rail-width: 100%; grid-template-columns: 10px minmax(0, 1fr); gap: 4px 3px; padding-top: 0; }
+  .match-body, .match-body:has(.input-spawn-field) { --mini-cell: min(2vw, 12px); --rail-width: 100%; grid-template-columns: 10px minmax(0, 1fr); gap: 4px 3px; padding-top: 0; }
+  .match-deck .match-fields { max-width: clamp(300px, 87svh - 396px, 560px); }
   .match-rail { grid-column: 1 / -1; }
   .rail-hold { display: grid; grid-template-columns: 34px 52px minmax(0, 1fr); align-items: center; justify-items: start; grid-row: 1; }
-  .rail-next { display: grid; grid-template-columns: 34px minmax(0, 1fr); align-items: center; justify-items: start; grid-row: 2; }
+  .rail-next { display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: center; justify-items: start; grid-row: 2; }
   .match-rail .mini-box { min-height: 7vw; }
-  .mini-next { display: flex; gap: 2px; }
-  .mini-next .mini-box { flex: 1 1 0; width: auto; min-width: 0; }
-  .mini-next .mini-box:nth-child(n+4) { display: none; }
+  .mini-next { container-type: inline-size; display: flex; gap: 2px; }
+  .mini-next .mini-box { --mini-cell: calc(5cqw - 1px); flex: 1 1 0; width: auto; min-width: 0; }
+  .mini-next .mini-cell { margin: .5px; }
   .match-rail .clear-info { padding: 0; text-align: left; }
   .match-rail .clear-info .clear-name { overflow: hidden; min-height: 1.25em; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
   .garbage-gauge { width: 10px; grid-row: 3; }
@@ -671,12 +708,30 @@ dialog form { margin: 0; }
   /* SINGLE ANALYSIS on a phone: candidates scroll sideways as cards. */
   .analysis-body { grid-template-columns: 88px auto minmax(0, 58px); gap: 4px; --mini-cell: 11px; }
   .analysis-stats small { white-space: nowrap; }
+  .analysis-stats .field-rate-stats b { font-size: 13px; }
+  .analysis-stats .field-rate-stats small { font-size: 11px; }
   .analysis-stats time { font-size: 11px; }
+  .analysis-stats > div:not(.field-rate-stats) { gap: 2px; }
   .candidate-list { display: flex; max-height: none; overflow-x: auto; overflow-y: hidden; padding-bottom: 4px; scroll-snap-type: x proximity; }
   .candidate-item { flex: 0 0 236px; grid-template-columns: 62px minmax(0, 1fr); align-items: start; scroll-snap-align: start; }
   .candidate-side { grid-column: 1 / -1; padding-top: 5px; }
   .score-grid, .score-grid > div, .score-grid > div:nth-child(n+4) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .score-grid > div, .score-grid > div:nth-child(n+4) { display: block; grid-column: auto; border: 0; border-top: 1px solid var(--line-dim); }
   .score-grid > div > * { display: block; }
+  .score-grid strong { white-space: normal; font-size: 14px; }
+  .analysis-stage { gap: 6px; }
   .analysis-transport #advance-button { flex: 1 1 auto; width: auto; min-width: 0; }
+}
+
+@media (max-width: 375px) {
+  .transport button { padding-inline: 2px; }
+  .transport-main { flex-wrap: wrap; }
+  .transport button.primary { min-width: 90px; }
+  .header-actions { gap: 4px; }
+  .header-actions button, .status-strip button, .path-switch button, .match-settings-disclosure > summary { padding-inline: 4px; font-size: 12px; }
+  .sound-preset select { width: 64px; }
+  .sound-controls { gap: 4px; }
+  .sound-controls input[type="range"] { width: 36px; }
+  .rail-hold { grid-template-columns: 30px 36px minmax(0, 1fr); }
+  .mode-tab { font-size: 11px; }
 }

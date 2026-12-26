@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { BOT_PARAMETER_DEFINITIONS, defaultBotParameters, fairComparisonBotParameters } from "../src-js/bot-parameters.mjs";
 
 const source = readFileSync(new URL("../cc2-gui/app.mjs", import.meta.url), "utf8");
 const page = readFileSync(new URL("../cc2-gui/index.html", import.meta.url), "utf8");
@@ -16,6 +17,31 @@ function run(context, ...names) {
 }
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
+
+test("the compact bot line shows active limits, opt-ins and fair overrides", () => {
+  const bot = "cc2-s2-champion";
+  const values = { ...defaultBotParameters(bot) };
+  const summary = {};
+  const app = run({
+    elements: { "left-bot": { value: bot }, "left-bot-settings-summary": summary,
+      "match-fair-comparison": { checked: false } },
+    lastMatchView: {}, botCapabilities: new Map(), BOT_PARAMETER_DEFINITIONS, fairComparisonBotParameters,
+    botParameters: { left: { [bot]: values } },
+  }, "renderBotSettingsSummary", "fairComparisonEnabled", "ppsIsOverridden", "effectivePps");
+  app.renderBotSettingsSummary("left");
+  assert.equal(summary.textContent, "1.00 PPS · 2,048 SEL · Q14 · AUTO ON");
+  assert.match(summary.title, /SELECTION LIMIT 2048 selections/);
+  Object.assign(values, { ppsEnabled: false, thinkTimeEnabled: true, multithreadEnabled: true });
+  app.renderBotSettingsSummary("left");
+  assert.match(summary.textContent, /^PPS OFF · 2,048 SEL · 250 ms .*MULTITHREAD/);
+  values.selectionEnabled = false;
+  app.renderBotSettingsSummary("left");
+  assert.doesNotMatch(summary.textContent, /SEL/);
+  app.elements["match-fair-comparison"].checked = true;
+  app.renderBotSettingsSummary("left");
+  assert.equal(summary.textContent, "1.00 PPS（公平比較） · 512 SEL · Q14 · AUTO OFF");
+  assert.doesNotMatch(summary.title, /PPS OFF|MULTITHREAD|250 ms/);
+});
 
 test("game keys stay with the page unless a person is playing on the match tab", () => {
   class Element {

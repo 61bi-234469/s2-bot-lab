@@ -134,9 +134,9 @@
                 <span class="clear-name" id="hold-clear"></span>
               </div>
               <div class="analysis-stats">
-                <div><small>手</small><strong id="pieces-count">0</strong></div>
-                <div><small>ライン</small><strong id="lines-count">0</strong></div>
-                <div><small>時間</small><time id="game-clock">00:00.000</time></div>
+                <div><small>PIECES</small><strong id="pieces-count">0</strong></div>
+                <div><small>LINES</small><strong id="lines-count">0</strong></div>
+                <div><small>TIME</small><time id="game-clock">00:00.000</time></div>
                 <div class="field-rate-stats" id="field-rate-left" aria-label="PPS・APM・APP"></div>
                 <div class="field-rate-stats" id="field-rate-right" aria-label="VS・AREA"></div>
               </div>
@@ -197,7 +197,7 @@
         <div>
           <span>探索</span>
           <strong><span id="nodes-value">—</span> nodes</strong>
-          <small><span id="nps-value">—</span> nodes/秒</small>
+          <small><span id="nps-value">—</span> nodes/s</small>
         </div>
       </section>
     </div>
@@ -329,7 +329,6 @@
                 </section>
               </div>
             </details>
-            <small id="match-settings-state"></small>
           </div>
         </section>
         <section class="status-strip" id="match-strip" data-state="idle" aria-label="対戦の状態">
@@ -337,6 +336,7 @@
           <strong id="match-strip-title"></strong>
           <span class="strip-detail" id="match-status">bot を選んで「対戦を開始」を押してください</span>
           <span class="strip-unsaved" id="match-strip-unsaved" hidden></span>
+          <small id="match-settings-state"></small>
         </section>
         <div class="match-fields">
           <div class="match-countdown" id="match-countdown" role="status" aria-live="assertive" hidden></div>
@@ -430,7 +430,7 @@
         </div>
         <output id="match-export-message" class="match-export-message" hidden></output>
         <p class="key-line" id="match-key-line"></p>
-        <details class="metrics-panel">
+        <details class="metrics-panel" id="match-metrics-panel">
           <summary>詳細指標 <small>17項目 · 左右を並べて表示</small></summary>
           <div class="metrics-pair">
             <div>
@@ -572,7 +572,7 @@
           </div>
         </div>
         <p class="key-line">Space 再生／一時停止　← → 左のプレイヤーの手を送る</p>
-        <details class="metrics-panel">
+        <details class="metrics-panel" id="replay-metrics-panel">
           <summary>詳細指標 <small>17項目 · 左右を並べて表示</small></summary>
           <div class="metrics-pair">
             <div>
@@ -730,6 +730,8 @@
             <ul>
               <li><strong>対局設定</strong>：先取（FT）・SEED・手数上限など</li>
               <li>各 bot の <strong>設定</strong>：思考時間・PPS など</li>
+              <li><strong>SEL</strong> は探索数の上限、<strong>Q</strong> は読めるミノ数、<strong>AUTO</strong> は PPS BAND AUTO の設定です</li>
+              <li><strong>CNL</strong> は相殺、<strong>SENT</strong> は送信、<strong>RECV</strong> は受信したガベージの合計です</li>
             </ul>
           </section>
           <section data-help-mode="replay">
@@ -745,6 +747,7 @@
             <h4>補足</h4>
             <ul>
               <li>ガベージの数値は再生から計算した値です（TETR.IO 公式の集計ではありません）</li>
+              <li><strong>☢</strong> は受信中のガベージ、<strong>☢↓</strong> はせり上がったガベージの合計です</li>
             </ul>
           </section>
         </div>

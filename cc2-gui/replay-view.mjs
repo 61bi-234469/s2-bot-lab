@@ -772,7 +772,7 @@ function renderSide(side, player, visualOverride, confirmedIndex, frame) {
   const lines = player.locks.slice(0, stats.placed).reduce((total, lock) => total + lock.clear.lines, 0);
 
   elements[`replay-${side}-stats`].textContent =
-    `${stats.attack} ATK · ${lines} LINES · DS ${stats.garbageCleared} · 受信中 ${garbage.gauge} · せり上がり ${stats.tanked}`;
+    `${stats.attack} ATK · ${lines} LINES · ${stats.garbageCleared} DS · ☢ ${garbage.gauge} · ☢↓ ${stats.tanked}`;
   renderMatchField(
     elements[`replay-${side}-field`],
     boardFromField(visual.field),

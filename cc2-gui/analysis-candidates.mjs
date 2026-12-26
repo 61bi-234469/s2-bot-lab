@@ -15,7 +15,7 @@ import {
   canonicalPlacementToGuiMove,
   simpleAnalysisToVerification,
 } from "./analysis-proposal.mjs";
-import { addOverlayPiece, renderMatchField } from "./field-render.mjs";
+import { addOverlayPiece, renderMatchField, VISIBLE_ROWS } from "./field-render.mjs";
 import { clearLabel, placementCells } from "./game.mjs";
 
 /* The strict prefix width the S2 selectors themselves rank, so the list can
@@ -72,7 +72,7 @@ export function championCandidateRowsForDeck(hostRows) {
 }
 
 const ACTUAL_BADGE = "実戦の手";
-const THUMBNAIL_ROWS = 10;
+const HALF_ROWS = VISIBLE_ROWS / 2;
 
 /**
  * The text of one row. A row whose witness the Simulator refused keeps its pose
@@ -118,6 +118,12 @@ export function describeCandidate(row, currentPiece) {
 }
 
 export function renderCandidateList(container, rows, { board, currentPiece, onSelect, onCommit = null }) {
+  // Every preview uses the same floor and scale. Include the upper half if
+  // any candidate or the current stack reaches it.
+  const placements = rows.map((row) => placementCells(row.move));
+  const high = board.slice(HALF_ROWS, VISIBLE_ROWS).some((line) => line.some((piece) => piece !== null))
+    || placements.some((cells) => cells.some(([, y]) => y >= HALF_ROWS));
+  container.classList.toggle("full-height", high);
   container.replaceChildren(...rows.map((row, index) => {
     const item = document.createElement("button");
     item.type = "button";
@@ -131,7 +137,9 @@ export function renderCandidateList(container, rows, { board, currentPiece, onSe
 
     const thumb = document.createElement("span");
     thumb.className = "candidate-thumb";
-    renderCandidateThumbnail(thumb, board, row.move);
+    const overlay = new Map();
+    addOverlayPiece(overlay, placements[index], row.move.location.type, false);
+    renderMatchField(thumb, board, [], overlay, { cellElement: "span", rows: high ? VISIBLE_ROWS : HALF_ROWS });
 
     const name = document.createElement("span");
     name.className = "candidate-name";
@@ -196,22 +204,6 @@ export function markCandidateSelection(container, selected) {
   for (const item of container.children) {
     item.setAttribute("aria-pressed", String(Number(item.dataset.index) === selected));
   }
-}
-
-/* Ten rows of the visible field around the placement, at thumbnail scale: the
-   placement is only readable against the stack it was proposed for, and the rest
-   of the field is beside the list already. The board is the one before the lock,
-   so a clearing candidate still shows the rows it fills rather than the rows it
-   leaves behind. */
-function renderCandidateThumbnail(container, board, move) {
-  const cells = placementCells(move);
-  const start = Math.max(0, Math.max(...cells.map(([, y]) => y)) - THUMBNAIL_ROWS + 2);
-  const overlay = new Map();
-  addOverlayPiece(overlay, cells.map(([x, y]) => [x, y - start]), move.location.type, false);
-  // A thumbnail sits inside the row's own button, whose content model admits
-  // phrasing content only, so its cells are spans rather than divs.
-  renderMatchField(container, board.slice(start, start + THUMBNAIL_ROWS), [], overlay,
-    { cellElement: "span", rows: THUMBNAIL_ROWS });
 }
 
 function line(tag, text, className = null) {

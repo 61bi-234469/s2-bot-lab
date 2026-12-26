@@ -328,7 +328,7 @@ renderMode();
 window.addEventListener("dragover", handleReplayFileDragOver);
 window.addEventListener("drop", handleReplayFileDrop);
 for (const id of [...CONTROL_PREFERENCE_IDS, ...TOGGLE_PREFERENCE_IDS]) {
-  elements[id].addEventListener("change", savePreferences);
+  elements[id].addEventListener(elements[id] instanceof HTMLDetailsElement ? "toggle" : "change", savePreferences);
 }
 elements["analysis-bot"].addEventListener("change", () => {
   if (analysisOrigin !== null) replayAnalysisBot = elements["analysis-bot"].value;
@@ -546,7 +546,7 @@ function savePreferences() {
       mode,
       controls: Object.fromEntries(CONTROL_PREFERENCE_IDS.map((id) =>
         [id, id === "analysis-bot" && normalAnalysisBot !== null ? normalAnalysisBot : elements[id].value])),
-      toggles: Object.fromEntries(TOGGLE_PREFERENCE_IDS.map((id) => [id, elements[id].checked])),
+      toggles: Object.fromEntries(TOGGLE_PREFERENCE_IDS.map((id) => [id, elements[id].open ?? elements[id].checked])),
       botParameters,
       humanControls,
       botDefaultsRevision: BOT_DEFAULTS_REVISION,
@@ -559,7 +559,10 @@ function savePreferences() {
 function applyStoredPreferences() {
   for (const id of CONTROL_PREFERENCE_IDS) applyStoredControl(id, preferences.controls[id]);
   for (const id of TOGGLE_PREFERENCE_IDS) {
-    if (id in preferences.toggles) elements[id].checked = preferences.toggles[id];
+    if (id in preferences.toggles) {
+      const property = elements[id] instanceof HTMLDetailsElement ? "open" : "checked";
+      elements[id][property] = preferences.toggles[id];
+    }
   }
   for (const side of BOT_SIDES) {
     for (const [botType, values] of Object.entries(preferences.botParameters[side])) {
@@ -1271,7 +1274,7 @@ function renderBotSettingsSummary(side) {
     summary.title = summary.textContent;
     return;
   }
-  summary.textContent = capability.parameters.filter((parameter) => {
+  const visible = capability.parameters.filter((parameter) => {
     // A default-off opt-in is named only while it is ON: listing every one of
     // them as OFF buried the settings that do apply.
     if (parameter.omitDefault === true && parameter.type === "boolean") return values[parameter.key] === true;
@@ -1280,18 +1283,37 @@ function renderBotSettingsSummary(side) {
     if (parameter.controlledBy === undefined) return true;
     return values[parameter.controlledBy] === true
       || (parameter.key === "pps" && fairComparisonEnabled());
-  }).map((parameter) => {
-    const overriddenPps = parameter.key === "pps" && ppsIsOverridden();
-    const value = overriddenPps ? effectivePps(values) : (values[parameter.key] ?? parameter.defaultValue);
-    if (parameter.type === "boolean") return `${parameter.label} ${value ? "ON" : "OFF"}`;
-    if (parameter.type === "enum") {
-      const label = parameter.options?.find((option) => option.value === value)?.label ?? value;
-      return `${parameter.label} ${label}`;
+  });
+  // Keep the full parameter names on hover. The line beside each board
+  // only needs one entry per active limit, even when both budgets apply.
+  const compact = [];
+  const full = [];
+  for (const parameter of visible) {
+    const { key, label, type } = parameter;
+    if (key === "ppsEnabled" && ppsIsOverridden()) continue;
+    const overriddenPps = key === "pps" && ppsIsOverridden();
+    const value = overriddenPps ? effectivePps(values) : (values[key] ?? parameter.defaultValue);
+    const source = overriddenPps ? "（公平比較）" : "";
+    const state = value ? "ON" : "OFF";
+    const shown = type === "boolean" ? state
+      : type === "enum" ? parameter.options?.find((option) => option.value === value)?.label ?? value
+        : `${value}${parameter.suffix ? ` ${parameter.suffix}` : ""}`;
+    const detail = `${label} ${shown}${source}`;
+    full.push(detail);
+    switch (key) {
+      case "ppsEnabled": if (!value) compact.push("PPS OFF"); break;
+      case "pps": compact.push(`${value.toFixed(2)} PPS${source}`); break;
+      case "selectionEnabled":
+      case "thinkTimeEnabled": break;
+      case "selectionLimit": compact.push(`${value.toLocaleString("en-US")} SEL`); break;
+      case "thinkMs": compact.push(`${value} ms`); break;
+      case "queueDepth": compact.push(`Q${value}`); break;
+      case "ppsBandAutoEnabled": compact.push(`AUTO ${state}`); break;
+      default: compact.push(parameter.omitDefault && type === "boolean" ? label : detail);
     }
-    const source = fairComparisonEnabled() ? "（公平比較）" : "";
-    return `${parameter.label} ${value}${parameter.suffix ? ` ${parameter.suffix}` : ""}${overriddenPps ? source : ""}`;
-  }).join(" · ");
-  summary.title = summary.textContent;
+  }
+  summary.title = full.join(" · ");
+  summary.textContent = compact.join(" · ");
 }
 
 function humanTurnMatchSummary() {
@@ -1606,8 +1628,8 @@ function renderAnalysisOrigin() {
   const parts = [
     `実戦の手: ${actual.piece}${actual.fromHold ? " ← HOLD" : ""} · ${clear || "消去なし"} · ${actual.attack} ATK`,
     position.garbage.packets.length > 0
-      ? `受信中のガベージ ${position.garbage.packets.reduce((sum, packet) => sum + packet.amount, 0)}段`
-      : "受信中のガベージなし",
+      ? `受信中 ${position.garbage.packets.reduce((sum, packet) => sum + packet.amount, 0)}段`
+      : "受信中 0段",
   ];
   if (position.notes.includes("incoming-garbage-not-recorded")) parts.push("ガベージの記録なし");
   if (moved > 0) parts.push("相手の新しい攻撃は届きません");
@@ -4628,7 +4650,7 @@ function paintMatchView(view) {
     const side = bot.id;
     elements[`match-${side}-field`].classList.toggle("input-spawn-field", inputModeActive());
     renderMatchName(side, bot.type);
-    elements[`match-${side}-stats`].textContent = `${bot.stats.attack} ATK · 相殺 ${bot.stats.garbageCancelled} · 送信 ${bot.stats.garbageSent} · 受信 ${bot.stats.garbageReceived}`;
+    elements[`match-${side}-stats`].textContent = `${bot.stats.attack} ATK · ${bot.stats.garbageCancelled} CNL · ${bot.stats.garbageSent} SENT · ${bot.stats.garbageReceived} RECV`;
     renderInputExecutionTooltip(side, bot.inputExecution && bot.type !== "human" ? bot.inputExecution : null);
     const clear = bot.lastClear;
     renderClearInfo(`match-${side}`, bot.b2b, bot.combo, clear === null
