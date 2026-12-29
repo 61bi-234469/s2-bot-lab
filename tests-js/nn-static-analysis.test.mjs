@@ -16,7 +16,7 @@ import { ABSENT, DIFFERENT, MALFORMED_COUNTS, MALFORMED_PIECES, SAME, caseOf, ca
 import { createGuiRequestHandlers } from "../src-js/gui-request-handlers.mjs";
 import { INPUT_BOT_PROFILES } from "../src-js/input-bot-contract.mjs";
 import { createInputExecutionRound } from "../src-js/input-execution-round.mjs";
-import { BOT_ID, BOT_LABEL, request } from "../src-js/nn-analysis-request.mjs";
+import { BOT_ID, BOT_LABEL, SCREEN_NETWORK, request } from "../src-js/nn-analysis-request.mjs";
 import { ARM, openSearch } from "../src-js/nn-search-bridge.mjs";
 import { buildExecutedInputTtrm } from "../src-js/replay/bot-match-ttrm-export.mjs";
 import { replayAnalysisPosition } from "../src-js/replay/replay-analysis-position.mjs";
@@ -157,7 +157,7 @@ test("the cases carry what the replay gives under the name the hosts read", () =
   // The two replays without a screen once handed it over as `screen`, which no host reads: even a usable screen is lost that way,
   // so those cases checked nothing.
   const { state, opponentScreen, decisionFrame } = cases.get("base");
-  assert.deepEqual([request({ state, opponentScreen, decisionFrame, arm: ARM }).network, request({ state, screen: opponentScreen, decisionFrame, arm: ARM }).network], ["O", "A"]);
+  assert.deepEqual([request({ state, opponentScreen, decisionFrame, arm: ARM }).network, request({ state, screen: opponentScreen, decisionFrame, arm: ARM }).network], ["Q", "A"]);
   for (const [name, observation] of Object.entries(ABSENT)) {
     assert.deepEqual(observation, { decisionFrame: 200, screen: null }, name);
     assert.deepEqual([cases.get(name).opponentScreen, cases.get(name).decisionFrame], [null, 200], name);
@@ -204,7 +204,7 @@ ${["openReplayPositionInAnalysis", "analysisOriginIsOnBoard", "requestAnalysisOn
     assert.equal(messages.length, before + 1);
     assert.deepEqual(opponent, { ...JSON.parse(JSON.stringify(shown)), frame: (turn - 1) * 60, current: { piece: shown.current.piece, cells: [] } }, `turn ${turn}`);
     // 1 visit where every move loses at once: the search then stops at the network's first choice.
-    assert.match(row.note, /^網 O（相手の画面あり）· (?:500|1) 訪問 · WebGPU$/u, `turn ${turn}`);
+    assert.match(row.note, /^網 Q（相手の画面あり）· (?:500|1) 訪問 · WebGPU$/u, `turn ${turn}`);
     assert.equal(row.rows.length, 1);
   }
   // Without a screen the network gets the assumed opponent, and nothing of the replay's other players.
@@ -212,7 +212,7 @@ ${["openReplayPositionInAnalysis", "analysisOriginIsOnBoard", "requestAnalysisOn
   const [, right] = ir.rounds[0].players, whole = ir.rounds[0].players, askedBefore = messages.length;
   const assumes = async () => {
     const row = await analyse(), { before, pieces, opponent } = messages.at(-1).request;
-    assert.match(row.note, /^網 O（相手は空の盤面と仮定）· \d+ 訪問 · WebGPU$/u);
+    assert.match(row.note, /^網 Q（相手は空の盤面と仮定）· \d+ 訪問 · WebGPU$/u);
     assert.equal("opponentScreen" in asked.at(-1).body, false);
     assert.deepEqual(opponent, { id: "s2-opponent-screen-observation/1", frame: pieces * 60, board: [], current: { piece: before.queue[0], cells: [] },
       hold: null, next: [...before.queue.slice(1, 6)], pendingRows: 0, b2b: 0, combo: 0 });
@@ -340,7 +340,7 @@ test("parts that do not finish loading are given up with the reason, and only th
     terminate() { this.ended = true; }
     say(data) { this.dispatchEvent(Object.assign(new Event("message"), { data })); }
   }
-  const { ask } = createNnClient({ assets: ASSETS, WorkerType: Silent, notify: (text) => texts.push(text) });
+  const { ask } = createNnClient({ assets: ASSETS, network: SCREEN_NETWORK, WorkerType: Silent, notify: (text) => texts.push(text) });
   const first = ask({ a: 1 });
   started[0].say({ loading: "WebGPU" });
   t.mock.timers.tick(LOAD_LIMIT_MS - 2);
@@ -349,7 +349,7 @@ test("parts that do not finish loading are given up with the reason, and only th
   t.mock.timers.tick(1);
   assert.deepEqual([started[0].ended, texts.at(-1)], [undefined, "ダウンロード中 約 40 MB（WASM）"]);
   t.mock.timers.tick(1);
-  await assert.rejects(first, /網 O の読み込みが 5 分で終わらなかったので、やめました/u);
+  await assert.rejects(first, /網 Q の読み込みが 5 分で終わらなかったので、やめました/u);
   assert.deepEqual([started[0].ended, texts.at(-1)], [true, null]);
   // The next question starts again. Once the parts are there, a long search is not cut off.
   const second = ask({ a: 2 });
@@ -368,12 +368,12 @@ test("a worker that fails says why and is not used again; questions are answered
     terminate() { this.ended = true; }
     say(data) { this.dispatchEvent(Object.assign(new Event("message"), { data })); }
   }
-  const { ask } = createNnClient({ assets: ASSETS, WorkerType: Failing, notify: (text) => texts.push(text) });
+  const { ask } = createNnClient({ assets: ASSETS, network: SCREEN_NETWORK, WorkerType: Failing, notify: (text) => texts.push(text) });
   assert.equal(started.length, 0);
   const first = ask({ a: 1 }), second = ask({ a: 2 });
   started[0].say({ loading: "WASM" });
   started[0].say({ id: 1, error: "net.onnx: HTTP 404" });
-  await assert.rejects(first, /網 O の計算が止まりました: net\.onnx: HTTP 404/u);
+  await assert.rejects(first, /網 Q の計算が止まりました: net\.onnx: HTTP 404/u);
   await assert.rejects(second, /HTTP 404/u);
   assert.deepEqual([started[0].ended, texts], [true, ["ダウンロード中 約 40 MB（WASM）", null]]);
   const third = ask({ a: 3 });

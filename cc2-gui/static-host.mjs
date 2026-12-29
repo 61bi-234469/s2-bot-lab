@@ -2,7 +2,7 @@ import { createGuiRequestHandlers } from "../src-js/gui-request-handlers.mjs";
 import { inputDecisionFingerprint as amountOnlyDecisionFingerprint } from "../src-js/input-decision-request.mjs";
 import { compileSpikeWasm, createSpikeWorkerPool, webWorkerSpikePort } from "../src-js/spike-wasm-client.mjs";
 import { importedMemoryLimits } from "../src-js/cc2-wasm-threads.mjs";
-import { BOT_ID, BOT_LABEL } from "../src-js/nn-analysis-request.mjs";
+import { BOT_ID, BOT_LABEL, SCREEN_NETWORK } from "../src-js/nn-analysis-request.mjs";
 import { ARM, SETTINGS } from "../src-js/nn-search-bridge.mjs";
 import { MULTITHREAD_UNAVAILABLE_EVENT } from "./isolation.mjs";
 import { createNnClient, downloadSize } from "./nn-analysis.mjs";
@@ -571,7 +571,7 @@ export function createStaticRgSpikePool({ WorkerType = globalThis.Worker, worker
 /** The experimental network bot of SINGLE ANALYSIS, or null in a build without its parts (scripts/build-pages.mjs). */
 export function createStaticNnAnalysis({ assets = globalThis.__CC2_NN_ASSETS__ ?? null, WorkerType = globalThis.Worker } = {}) {
   if (assets === null) return null;
-  return { arm: ARM, ask: createNnClient({ assets, WorkerType }).ask, bot: {
+  return { arm: ARM, ask: createNnClient({ assets, network: SCREEN_NETWORK, WorkerType }).ask, bot: {
     id: BOT_ID,
     label: BOT_LABEL,
     description: "自己対戦で学習した網です。2 人のリプレイから開いた局面では相手の画面も見て、それ以外の局面では相手を空の盤面と仮定して答えます。強さは未確認です",

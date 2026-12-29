@@ -10,6 +10,8 @@ import { createPlacedTetromino } from "./triangle/placement-adapter.mjs";
 
 /** The bot on every host that offers it: for SINGLE ANALYSIS only, never a bot of a match or of INPUT. */
 export const BOT_ID = "nn-screen-o", BOT_LABEL = "Nold Nlear（実験・局面分析のみ）";
+/** The letter of its network that sees the opponent's screen, in every message that names it. The id above is only a name: its letter is that of the first network. */
+export const SCREEN_NETWORK = "Q";
 /** The engine plays 500 locks at most, and the search's multiplier table ends shortly after. */
 export const MAX_PIECES = 499;
 const OBSERVATION = "s2-opponent-screen-observation/1", PIECES = "IOTLJSZ", FRAMES_PER_LOCK = 60;
@@ -62,10 +64,10 @@ function assumedOpponent(current, next) {
 
 /**
  * The request line of one position for the search `arm` names, without its id: `{ request, network, refusal }`. `network`
- * is "O" when the screen goes along and "A" when it does not; `refusal` then says why. Own incoming garbage goes as two row counts, the
+ * is SCREEN_NETWORK when the screen goes along and "A" when it does not; `refusal` then says why. Own incoming garbage goes as two row counts, the
  * opponent as the observation with its frame set to the lock clock that the search expects (pieces * 60), after the
- * real frames were compared above. With `assumeOpponent` a position without a screen gets the assumed one above, so network
- * O answers it too: `assumed` is then true. A screen that was handed over and refused is never replaced.
+ * real frames were compared above. With `assumeOpponent` a position without a screen gets the assumed one above, so that
+ * network answers it too: `assumed` is then true. A screen that was handed over and refused is never replaced.
  */
 export function request({ state, opponentScreen = null, decisionFrame = null, arm, assumeOpponent = false }) {
   const pieces = state.time.piecesPlaced;
@@ -79,7 +81,7 @@ export function request({ state, opponentScreen = null, decisionFrame = null, ar
   const assumed = assumeOpponent && (opponentScreen === null || opponentScreen === undefined) && next.length >= 5;
   const refusal = assumed ? null : screenRefusal(opponentScreen, decisionFrame, state.time.logicalFrame);
   const s = assumed ? assumedOpponent(state.pieces.current, next) : opponentScreen;
-  return { network: refusal === null ? "O" : "A", refusal, assumed, request: {
+  return { network: refusal === null ? SCREEN_NETWORK : "A", refusal, assumed, request: {
     arm, pieces, opponentB2b: refusal === null ? s.b2b : 0, sent: Array(8).fill(0),
     before: { cells: state.board.cells.replace(/_+$/u, ""), queue: [state.pieces.current, ...next].join(""), hold,
       holdAvailable: true, b2b: state.chain.b2b, combo: state.chain.combo, pendingRows: incoming.pendingRows, dueThisLockRows: incoming.dueThisLockRows },

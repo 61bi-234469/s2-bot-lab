@@ -62,6 +62,11 @@ function directory(t) {
   return dir;
 }
 
+test("the workflow downloads the network that the build names", () => {
+  const [, named] = /NN_MODEL_SHA256 = "([0-9a-f]{64})"/u.exec(readFileSync("scripts/build-pages.mjs", "utf8"));
+  assert.ok(readFileSync(".github/workflows/pages.yml", "utf8").includes(`echo "${named}  ${NETWORK}" | sha256sum --check --strict`));
+});
+
 test("a build without the network removes whatever an earlier one left of the bot", { skip: missing(SITE_WASM) }, async (t) => {
   const dir = directory(t), out = join(dir, "site");
   mkdirSync(join(out, "nn/ort"), { recursive: true });

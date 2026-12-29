@@ -15,8 +15,9 @@ export function downloadSize(bytes) {
   return `約 ${sizes.join("〜")} MB`;
 }
 
-/** `assets` is what the build put into the page (scripts/build-pages.mjs): the version of its files and the bytes of each backend. */
-export function createNnClient({ assets, WorkerType = globalThis.Worker, notify = (text) => { globalThis.dispatchEvent(new CustomEvent(NN_ANALYSIS_STATUS_EVENT, { detail: { text } })); } }) {
+/** `assets` is what the build put into the page (scripts/build-pages.mjs): the version of its files and the bytes of each backend;
+ *  `network` is the letter that the messages name the network by. */
+export function createNnClient({ assets, network, WorkerType = globalThis.Worker, notify = (text) => { globalThis.dispatchEvent(new CustomEvent(NN_ANALYSIS_STATUS_EVENT, { detail: { text } })); } }) {
   let current = null, asked = 0;
 
   function start() {
@@ -32,17 +33,17 @@ export function createNnClient({ assets, WorkerType = globalThis.Worker, notify 
       for (const { reject } of waiting.values()) reject(new Error(message));
       waiting.clear();
     };
-    const limit = setTimeout(() => { fail(`網 O の読み込みが ${LOAD_LIMIT_MS / 60_000} 分で終わらなかったので、やめました。もう一度解析すると、読み込み直します`); }, LOAD_LIMIT_MS);
+    const limit = setTimeout(() => { fail(`網 ${network} の読み込みが ${LOAD_LIMIT_MS / 60_000} 分で終わらなかったので、やめました。もう一度解析すると、読み込み直します`); }, LOAD_LIMIT_MS);
     worker.addEventListener("message", ({ data }) => {
       if (data.loading !== undefined) notify(`ダウンロード中 約 ${megabytes(assets.bytes[data.loading])} MB（${data.loading}）`);
       else if (data.ready === true) { clearTimeout(limit); notify(null); }
-      else if (data.error !== undefined) fail(`網 O の計算が止まりました: ${data.error}`);
+      else if (data.error !== undefined) fail(`網 ${network} の計算が止まりました: ${data.error}`);
       else {
         waiting.get(data.id)?.resolve(data.answer);
         waiting.delete(data.id);
       }
     });
-    worker.addEventListener("error", (event) => { fail(`網 O の worker が止まりました: ${event.message || "読み込めませんでした"}`); });
+    worker.addEventListener("error", (event) => { fail(`網 ${network} の worker が止まりました: ${event.message || "読み込めませんでした"}`); });
     return client;
   }
 

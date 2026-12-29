@@ -44,7 +44,7 @@ import { createLiveMatchMutationQueue } from "./live-match-mutation.mjs";
 import { realtimeDeadlineDelayMs, realtimeScheduledLockFrame } from "./realtime-match-pacing.mjs";
 import { stallPenaltyProjectionTopsOut } from "./stall-penalty-topout.mjs";
 import { RULESET_IDS, resolvePlacementRules } from "./ruleset-profiles.mjs";
-import { placementOf, questionState, request as networkRequest } from "./nn-analysis-request.mjs";
+import { SCREEN_NETWORK, placementOf, questionState, request as networkRequest } from "./nn-analysis-request.mjs";
 import { placementGeometry } from "./triangle/placement-geometry.mjs";
 import { lockedPieceCells, toS2GuiState, createGame, extendSeededQueue,
   QUEUE_MODE_LEGACY_LCG } from "../cc2-gui/game.mjs";
@@ -169,8 +169,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       const verified = verifiedAnalysisPlacement({ engineId, state, placement: placementOf(answer.move, state) });
       if (verified.status !== 200) return verified;
       return ok({ engine: { botType: engineId, engineId },
-        info: { name: "s2-nn-search-wasm", version: `網 O（${assumed ? "相手は空の盤面と仮定" : "相手の画面あり"}）· ${answer.visits} 訪問 · ${answer.backend}`,
-          network: "O", visits: answer.visits, evaluations: answer.evaluations, backend: answer.backend, experimental: true },
+        info: { name: "s2-nn-search-wasm", version: `網 ${SCREEN_NETWORK}（${assumed ? "相手は空の盤面と仮定" : "相手の画面あり"}）· ${answer.visits} 訪問 · ${answer.backend}`,
+          network: SCREEN_NETWORK, visits: answer.visits, evaluations: answer.evaluations, backend: answer.backend, experimental: true },
         suggestion: { moves: [verified.body.move] }, verification: verified.body });
     } catch (error) { return fail(422, { error: messageOf(error) }); }
   }
