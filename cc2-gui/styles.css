@@ -68,7 +68,6 @@ button.primary:disabled { border-color: var(--line-dim); color: var(--off); }
 button.jump { border-color: var(--cyan); background: transparent; color: var(--cyan); }
 button.jump:disabled { border-color: var(--line-dim); color: var(--off); }
 button.quiet { background: transparent; }
-button.danger { border-color: var(--red); background: transparent; color: var(--red); }
 select, input[type="number"] { width: 100%; min-width: 0; min-height: 30px; padding: 4px 7px; border: 1px solid var(--line); background: var(--field); color: var(--text); font-size: 13px; }
 select:disabled, input[type="number"]:disabled { border-color: var(--line-dim); color: var(--off); cursor: not-allowed; }
 /* A name the current execution path cannot run is greyed rather than removed,
@@ -583,9 +582,6 @@ dialog form { margin: 0; }
 .dialog-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: end; gap: 6px; padding: 10px 15px 12px; border-top: 1px solid var(--line); }
 .dialog-actions button { min-height: 34px; min-width: 96px; }
 .dialog-note { flex: 1 1 auto; color: var(--muted); }
-.confirm-dialog { width: min(460px, calc(100vw - 20px)); border-color: var(--accent); }
-.confirm-dialog strong { display: block; padding: 15px 15px 0; font-size: 14px; }
-.confirm-dialog p { margin: 0; padding: 6px 15px 14px; }
 .help-dialog { width: min(620px, calc(100vw - 20px)); }
 .help-dialog-body { max-height: 70vh; padding: 13px 15px 16px; overflow-y: auto; }
 .help-dialog-body h3 { margin: 0 0 6px; font-size: 13px; }

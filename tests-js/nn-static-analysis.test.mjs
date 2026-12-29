@@ -60,8 +60,8 @@ function pageWith(install) {
 const api = pageWith(installStaticTransport);
 
 // --- what the bot may know --------------------------------------------------------------------------------------------
-/** The cases without a usable screen, by name: the bot has to refuse them. */
-const REFUSED = ["no replay", "one-player replay", "opponent ended", "screen of a later frame", "screen with the frame of the analysed lock", "screen with a key too many", "start"];
+/** The cases with a screen that is not the position's, by name: the bot has to refuse them. Those without one get an assumed opponent. */
+const REFUSED = ["screen of a later frame", "screen with the frame of the analysed lock", "screen with a key too many"];
 
 /** Everything wrong with what a transport sends and answers in the cases: an empty list is a good one. */
 async function conformanceFaults(call) {
@@ -82,7 +82,8 @@ async function conformanceFaults(call) {
       for (const fault of formFaults(message.request, "s:0.7:500:8")) faults.push(`${name}: ${fault}`);
     }
   }
-  for (const [a, b] of SAME) {
+  // A refused screen sends nothing, which is checked above; a missing one is asked with the assumed opponent.
+  for (const [a, b] of SAME.filter((pair) => !pair.some((name) => REFUSED.includes(name)))) {
     must(question(a) === question(b), `messages differ: ${a} / ${b}`);
     // The move, the visits and every candidate at the root, with its visits and value.
     must(got.get(a).result === got.get(b).result, `decision differs: ${a} / ${b}`);
@@ -100,9 +101,9 @@ test("the worker is sent the public request alone, equal for positions that diff
   assert.equal(ARM, "s:0.7:500:8");
   assert.deepEqual([cases.size, SAME.length, DIFFERENT.length], [23, 14, 5]);
   assert.deepEqual(await conformanceFaults(api), []);
-  // Two passes of 16 answered cases, by one worker, started by the first question and loaded once.
-  assert.equal(messages.length, 32);
-  assert.equal(results.length, 32);
+  // Two passes of 20 answered cases, by one worker, started by the first question and loaded once.
+  assert.equal(messages.length, 40);
+  assert.equal(results.length, 40);
   assert.ok(results.every((result) => result.visits === 500 && result.ranking.length > 1), "each decision is a whole search with its candidates");
   assert.deepEqual(workers.map((url) => url.slice(url.lastIndexOf("/cc2-gui/"))), ["/cc2-gui/nn/nn-worker.bundle.js?v=0123456789ab"]);
   assert.deepEqual(said, ["ダウンロード中 約 43 MB（WebGPU）", null]);
@@ -133,7 +134,7 @@ test("the check above fails for a page that adds the position to the message", {
   assert.equal(done.size, leaks.size);
   const leaky = await import(`data:text/javascript;base64,${Buffer.from(text.replaceAll("import.meta.url", JSON.stringify(import.meta.url))).toString("base64")}`);
   const faults = await conformanceFaults(pageWith(leaky.installStaticTransport));
-  assert.equal(faults.filter((fault) => fault.endsWith(": message keys")).length, 16);
+  assert.equal(faults.filter((fault) => fault.endsWith(": message keys")).length, 20);
   assert.ok(faults.some((fault) => fault.startsWith("messages differ: base / own: other holes and RNG")), "the hidden part of the position is seen to go along");
 });
 
@@ -206,29 +207,34 @@ ${["openReplayPositionInAnalysis", "analysisOriginIsOnBoard", "requestAnalysisOn
     assert.match(row.note, /^網 O（相手の画面あり）· (?:500|1) 訪問 · WebGPU$/u, `turn ${turn}`);
     assert.equal(row.rows.length, 1);
   }
+  // Without a screen the network gets the assumed opponent, and nothing of the replay's other players.
   // Of three players none is the opponent, and what is recorded for a later frame than the first turn's was not on the screen.
-  const [, right] = ir.rounds[0].players, whole = ir.rounds[0].players, refusedAsBefore = messages.length;
-  const refused = async (players, turn) => { ir.rounds[0].players = players; open(turn); await assert.rejects(analyse(), /相手の画面が分かる局面だけに答えます/u); assert.equal(asked.at(-1).body.opponentScreen ?? null, null); };
-  await refused([left, right, { ...right, id: "third" }], 3);
-  await refused([left, { ...right, id: "third" }, right], 3);
-  await refused([left], 3);
+  const [, right] = ir.rounds[0].players, whole = ir.rounds[0].players, askedBefore = messages.length;
+  const assumes = async () => {
+    const row = await analyse(), { before, pieces, opponent } = messages.at(-1).request;
+    assert.match(row.note, /^網 O（相手は空の盤面と仮定）· \d+ 訪問 · WebGPU$/u);
+    assert.equal("opponentScreen" in asked.at(-1).body, false);
+    assert.deepEqual(opponent, { id: "s2-opponent-screen-observation/1", frame: pieces * 60, board: [], current: { piece: before.queue[0], cells: [] },
+      hold: null, next: [...before.queue.slice(1, 6)], pendingRows: 0, b2b: 0, combo: 0 });
+  };
+  const alone = async (players, turn) => { ir.rounds[0].players = players; open(turn); await assumes(); };
+  await alone([left, right, { ...right, id: "third" }], 3);
+  await alone([left, { ...right, id: "third" }, right], 3);
+  await alone([left], 3);
   const { boards: _, queues: __, ...rest } = right.visual;
-  await refused([left, { ...right, initial: { ...right.initial, frame: 10 }, visual: rest }], 1);
-  assert.equal(messages.length, refusedAsBefore);
-  // The frame alone is what refuses that one.
+  await alone([left, { ...right, initial: { ...right.initial, frame: 10 }, visual: rest }], 1);
+  assert.equal(messages.length, askedBefore + 4);
+  // The frame alone is what keeps the screen of that one out.
   ir.rounds[0].players = [left, { ...right, visual: rest }];
   open(1);
   await analyse();
   ir.rounds[0].players = whole;
   open(3);
   await analyse();
-  assert.equal(messages.length, refusedAsBefore + 2);
-  // A position the viewer has moved on from has no screen, and is refused with the reason.
-  const before = messages.length;
+  assert.equal(messages.length, askedBefore + 6);
+  // A position the viewer has moved on from has no screen either.
   vm.runInContext("game.pieces += 1;", context);
-  await assert.rejects(analyse(), /相手の画面が分かる局面だけに答えます/u);
-  assert.equal(messages.length, before);
-  assert.equal("opponentScreen" in asked.at(-1).body, false);
+  await assumes();
 });
 
 // --- one more entry in one list, and nowhere else ---------------------------------------------------------------------------

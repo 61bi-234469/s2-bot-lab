@@ -574,7 +574,7 @@ export function createStaticNnAnalysis({ assets = globalThis.__CC2_NN_ASSETS__ ?
   return { arm: ARM, ask: createNnClient({ assets, WorkerType }).ask, bot: {
     id: BOT_ID,
     label: BOT_LABEL,
-    description: "自己対戦で学習した網です。2 人のリプレイから開いた局面だけに、相手の画面も見て答えます。強さは未確認です",
+    description: "自己対戦で学習した網です。2 人のリプレイから開いた局面では相手の画面も見て、それ以外の局面では相手を空の盤面と仮定して答えます。強さは未確認です",
     // One line under the list, cut where it ends: the size of the download comes first.
     summary: `初回に${downloadSize(assets.bytes)} をダウンロード · ${SETTINGS.visits} 訪問 · 強さは未確認`,
   } };

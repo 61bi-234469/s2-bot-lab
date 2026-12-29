@@ -2521,7 +2521,7 @@ function humanInputEnabled() {
   if (matchCountingDown()) return false;
   if (inputHumanActive() && !matchAutoplay) return false;
   return (inputHumanActive() || human !== null) && mode === "match" && matchRunning &&
-    !elements["bot-settings-dialog"].open && !elements["help-dialog"].open && !elements["unsaved-dialog"]?.open;
+    !elements["bot-settings-dialog"].open && !elements["help-dialog"].open;
 }
 
 /* Targets that keep their own keys: editing fields always, and a focused button
@@ -2539,7 +2539,7 @@ function handleHumanKeyDown(event) {
   // The keys belong to the game only where a person plays one: on another tab,
   // in a match between bots and under a dialog they stay with the page.
   if (mode !== "match" || selectedHumanSide() === null ||
-      ["bot-settings-dialog", "help-dialog", "unsaved-dialog"].some((id) => elements[id]?.open)) return;
+      ["bot-settings-dialog", "help-dialog"].some((id) => elements[id]?.open)) return;
   // Key-binding capture and numeric/text settings keep their native input
   // behavior. Everywhere else, reserve configured keys for the game only.
   if (isKeyboardEditingTarget(event.target)) return;
@@ -3578,9 +3578,9 @@ function handleMatchError(error) {
   renderMatchSaveButton();
 }
 
-/* The button's reset: it holds a running match and asks about rounds nobody
-   saved. A round that has just ended is one of them, so its record is waited
-   for before anything is counted. */
+/* The button's reset: it holds a running match and drops it with its rounds,
+   without asking. A round that has just ended is still being put together, so
+   that is waited for, and a match that was replaced meanwhile is left alone. */
 async function requestMatchReset() {
   const generation = matchGeneration;
   pauseMatchAutoplay();
@@ -3590,10 +3590,8 @@ async function requestMatchReset() {
     await matchRoundFinalization;
     if (generation !== matchGeneration) return;
   }
-  confirmUnsavedRounds(() => {
-    sound.play("back");
-    resetMatch();
-  });
+  sound.play("back");
+  resetMatch();
 }
 
 /* Clears the arena and explicitly releases any retained bot runtime. In 1P,
@@ -3805,10 +3803,8 @@ function matchSeriesActive() {
 function toggleMatchRun() {
   if (matchStarting || matchRoundFinalization !== null || seriesGamePreparing()) return;
   if (!matchSeriesActive()) {
-    confirmUnsavedRounds(() => {
-      sound.play("confirm");
-      startMatch();
-    });
+    sound.play("confirm");
+    startMatch();
     return;
   }
   if (matchAutoplay) {
@@ -3953,35 +3949,13 @@ function closeMatchSettingsOnEscape(event) {
 }
 
 /* The completed rounds a save would still write. A match whose rules rule the
-   file out has nothing to lose, so nothing is asked about it. */
+   file out has none. */
 function unsavedMatchRounds() {
   if (matchSeries === null || ttrmSaveBlockedReason() !== "") return 0;
   const rounds = selectedExportFormat() === "ttrm"
     ? matchSeries.rounds.filter((round) => round.executedTtrm?.text)
     : matchSeries.rounds;
   return Math.max(0, rounds.length - (matchSeries.savedRounds ?? 0));
-}
-
-/* Runs `proceed` at once when nothing would be lost, and otherwise after the
-   person chose to save the rounds first or to let them go. */
-function confirmUnsavedRounds(proceed) {
-  const unsaved = unsavedMatchRounds();
-  if (unsaved === 0) {
-    proceed();
-    return;
-  }
-  const dialog = elements["unsaved-dialog"];
-  if (dialog.open) return;
-  elements["unsaved-dialog-title"].textContent = `${unsaved}ラウンドの記録がまだ保存されていません`;
-  dialog.returnValue = "";
-  dialog.addEventListener("close", async () => {
-    if (dialog.returnValue === "save") {
-      // A failed save has said so on its own line, and the rounds are still there.
-      if (await saveMatchExport() !== true) return;
-    } else if (dialog.returnValue !== "discard") return;
-    proceed();
-  }, { once: true });
-  dialog.showModal();
 }
 
 function renderMatchPath() {
