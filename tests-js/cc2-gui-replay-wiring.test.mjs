@@ -16,19 +16,19 @@ const pagesBuild = read("../scripts/build-pages.mjs");
 const ids = new Set([...markup.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
 
 test("replay summary distinguishes generated inputs, legacy records, and aggregate import checks", () => {
-  const context = vm.createContext({ fileName: "", ir: { meta: { gamemode: "league" } }, killerGarbageOf: () => undefined });
+  const context = vm.createContext({ ir: { meta: { gamemode: "league" }, rounds: [{}, {}] } });
   vm.runInContext(replayView.match(/function summaryText\([\s\S]*?^}/m)[0], context);
   const player = { id: "left", username: "left", locks: [], terminal: { reason: "top-out" },
     optionWarnings: [], verification: { scope: "pieces-lines-sent" } };
   const round = { players: [player], result: { winnerId: null } };
-  assert.match(context.summaryText(round, player), /REPLAY · league/);
+  assert.match(context.summaryText(round, player), /^TETR\.IO の記録 · league · 2ラウンド/);
   context.ir.meta.origin = "s2-bot-lab-generated";
   const generated = context.summaryText(round, player);
-  assert.match(generated, /BOT LAB GENERATED · INPUT REPLAY/);
-  assert.match(generated, /IMPORT CHECK: PIECES \/ LINES \/ SENT ONLY/);
-  assert.doesNotMatch(generated, /league|NO INPUT LOG/);
+  assert.match(generated, /このサイトの対戦記録（実際の入力）/);
+  assert.match(generated, /照合したのは手数・ライン・送った火力だけ/);
+  assert.doesNotMatch(generated, /league|入力の記録なし/);
   context.ir.meta.origin = "s2-bot-match/1";
-  assert.match(context.summaryText(round, player), /SYNTHETIC CLOCK · NO INPUT LOG/);
+  assert.match(context.summaryText(round, player), /固定探索.*時刻は計算値・入力の記録なし/);
 });
 
 test("a replay file dropped anywhere opens in the REPLAY tab; other files are refused", () => {
@@ -191,10 +191,122 @@ test("a proposal failure stops autoplay before the series can score a draw", () 
 });
 
 test("the replay turn readout identifies whose turn it counts", () => {
-  assert.match(
-    replayView,
-    /replay-turn"\]\.textContent = `\$\{self\.username\} · TURN \$\{Math\.min\(selfIndex, self\.locks\.length\)\}/,
-  );
+  assert.match(replayView, /elements\["replay-turn"\], `\$\{Math\.min\(analysisTurn\(\), self\.locks\.length\)\}手目`/,
+    "the readout names the placement ANALYZE opens");
+  assert.match(replayView, /elements\["replay-turn-total"\], `LEFT · 全\$\{self\.locks\.length\}手`/);
+});
+
+test("the marker bands seek on the slider's frame axis and stop at its ends", () => {
+  const context = vm.createContext({ endFrame: () => 6000,
+    elements: { "replay-bands": { getBoundingClientRect: () => ({ left: 100, width: 500 }) } } });
+  vm.runInContext(replayView.match(/function bandFrameAt\([\s\S]*?^}/m)[0], context);
+  assert.deepEqual([100, 225, 600].map(context.bandFrameAt), [0, 1500, 6000]);
+  assert.deepEqual([20, 900].map(context.bandFrameAt), [0, 6000], "a drag past either end stays in range");
+  const bands = markup.slice(markup.indexOf('id="replay-bands"'), markup.indexOf('id="replay-playhead"'));
+  for (const side of ["left", "right"]) assert.ok(bands.includes(`id="replay-${side}-markers"`), side);
+});
+
+test("a round without players keeps the chosen sides", () => {
+  const players = [{ id: "a" }, { id: "b" }];
+  const context = vm.createContext({ ir: { meta: { users: players }, rounds: [{ players }, { players: [] }] },
+    roundIndex: 0, selfId: "b", pausePlayback() {}, renderRoundView() {}, render() {} });
+  for (const name of ["currentRound", "defaultSelfId", "selectRound"]) {
+    vm.runInContext(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], context);
+  }
+  context.selectRound(1);
+  assert.deepEqual([context.roundIndex, context.selfId], [1, "b"]);
+  assert.equal(context.defaultSelfId(), "a", "a file that opens on such a round still has a left side");
+  context.selectRound(0);
+  assert.equal(context.selfId, "b");
+});
+
+test("a swap redraws both detail grids and CLEAR takes the results away", () => {
+  const cell = () => ({ textContent: "WIN", title: "", dataset: {} });
+  const elements = Object.fromEntries(["left", "right"].flatMap((side) =>
+    ["name", "result", "cause", "metrics-name"].map((part) => [`replay-${side}-${part}`, cell()])));
+  const context = vm.createContext({ elements, ir: null, roundIndex: 0, selfId: "a",
+    lastRenderedIndex: { left: 45, right: 45 }, renderRounds() {}, renderMarkers() {} });
+  for (const name of ["currentRound", "selfPlayer", "opponentPlayer", "renderSideHeading", "renderRoundView"]) {
+    vm.runInContext(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], context);
+  }
+  context.renderRoundView();
+  assert.deepEqual({ ...context.lastRenderedIndex }, { left: null, right: null });
+  for (const side of ["left", "right"]) {
+    assert.equal(elements[`replay-${side}-name`].textContent, "—");
+    assert.equal(elements[`replay-${side}-result`].textContent, "");
+    assert.equal(elements[`replay-${side}-cause`].textContent, "");
+  }
+  for (const name of ["clearReplay", "fail"]) {
+    assert.match(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], /ir = null;[\s\S]*renderRoundView\(\)/, name);
+    assert.match(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], /renderFileState\(\)/,
+      `${name} empties the boards with the names`);
+  }
+  assert.match(replayView.match(/function renderFileState\([\s\S]*?^}/m)[0], /if \(open\) return;[\s\S]*clearSides\(\);/);
+});
+
+test("ANALYZE is offered only for a turn it can open, and says why not on the button", () => {
+  const calls = [];
+  const context = vm.createContext({ turnChecks: new WeakMap(),
+    replayAnalysisPosition(player, turn) {
+      calls.push(turn);
+      if (turn === 3) throw new Error("broken record");
+      return turn === 2 ? { status: "unsupported", reason: "same-frame-lock" } : { status: "ready" };
+    } });
+  vm.runInContext(replayView.match(/const ANALYSIS_REFUSALS = [\s\S]*?^}\);/m)[0], context);
+  vm.runInContext(replayView.match(/function analysisCheck\([\s\S]*?^}/m)[0], context);
+  const player = {};
+  assert.equal(context.analysisCheck(player, 1).status, "ready");
+  assert.match(context.analysisCheck(player, 2).reason, /同時/);
+  assert.equal(context.analysisCheck(player, 3).status, "unsupported", "an unreadable record is a refusal, not an exception");
+  context.analysisCheck(player, 1);
+  assert.deepEqual(calls, [1, 2, 3], "playback asks on every tick, so each turn is worked out once");
+  const controls = replayView.match(/function renderControls\([\s\S]*?^}/m)[0];
+  assert.match(controls, /elements\["replay-analyze"\]\.disabled = analyzeHandler === null \|\| check\?\.status !== "ready";/);
+  assert.match(controls, /elements\["replay-analyze-detail"\]/);
+});
+
+test("ROUND uses one select for every series length", () => {
+  assert.match(markup, /<select id="replay-round">/);
+  assert.doesNotMatch(markup, /id="replay-round(?:s|-prev|-next|-picker)"/);
+  const list = { options: [], replaceChildren(...options) { this.options = options; } };
+  const context = vm.createContext({ elements: { "replay-round": list }, Option: class {},
+    roundResultText: (entry) => entry.result, ir: { rounds: [] }, roundIndex: 0 });
+  vm.runInContext(replayView.match(/function renderRounds\([\s\S]*?^}/m)[0], context);
+  for (const count of [1, 100, 2]) {
+    context.ir.rounds = Array(count).fill({ status: "ok", result: "RIGHT WIN" });
+    context.roundIndex = count - 1;
+    context.renderRounds();
+    assert.equal(list.options.length, count);
+    assert.equal(list.value, String(count - 1));
+    assert.equal(list.options.at(-1).textContent, `${count} / ${count} RIGHT WIN`);
+  }
+});
+
+test("a replay names its players over the boards only; rounds give the winner's side", () => {
+  const panel = markup.slice(markup.indexOf('id="mode-panel-replay"'), markup.indexOf('id="bot-settings-dialog"'));
+  assert.doesNotMatch(panel, /<select id="replay-self"/);
+  const order = ["replay-round", "replay-swap", "replay-left-name", "replay-left-field", "replay-right-name",
+    "replay-right-field", "replay-seek", "replay-play", "replay-left-metrics", "replay-right-metrics"]
+    .map((id) => panel.indexOf(`id="${id}"`));
+  assert.ok(order.every((at, index) => at > (order[index - 1] ?? 0)), "swap beside the rounds, transport under the boards");
+
+  const context = vm.createContext({ selfId: "a", killerGarbageOf: () => ({ amount: 4, column: 6 }) });
+  for (const name of ["roundResultText", "sideResultText"]) {
+    vm.runInContext(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], context);
+  }
+  const players = [{ id: "a", terminal: { reason: "winner" } }, { id: "b", terminal: { reason: "top-out" } }];
+  const round = { status: "ok", players, result: { winnerId: "a" } };
+  assert.equal(context.roundResultText(round), "LEFT WIN");
+  context.selfId = "b";
+  assert.equal(context.roundResultText(round), "RIGHT WIN", "the side follows a swap");
+  assert.equal(context.roundResultText({ ...round, result: { winnerId: null } }), "");
+  assert.equal(context.roundResultText({ status: "failed" }), "再生不可");
+  assert.equal(context.roundResultText({ ...round, players: [...players, { id: "c" }], result: { winnerId: "c" } }), "",
+    "a winner on neither side is not given one");
+  assert.equal(context.sideResultText(round, players[0]), "WIN");
+  assert.equal(context.sideResultText(round, players[1]), "TOP OUT · 決め手 4段のガベージ（穴は7列目）");
+  assert.match(context.sideResultText(round, { id: "b", terminal: { reason: "topout" } }), /^TOP OUT · /,
+    "a .ttrm round reads the same as a match");
 });
 
 test("local legacy routes use the shared Raw/chouhy public resolver admission", () => {
@@ -235,7 +347,7 @@ test("a new series game cannot be blocked or cleared by the preceding bot step",
 });
 
 test("the 1P Reset key always restarts play without changing the GUI buttons", () => {
-  assert.match(app, /elements\["match-reset"\]\.addEventListener\("click", resetMatch\)/);
+  assert.match(app, /elements\["match-reset"\]\.addEventListener\("click", requestMatchReset\)/);
   const keydown = app.slice(
     app.indexOf("function handleHumanKeyDown"),
     app.indexOf("function handleHumanKeyUp"),
@@ -289,8 +401,7 @@ test("human input rendering uses one guarded microtask", () => {
 });
 
 test("the deck exports through one button whose format follows the execution path", () => {
-  // The save button closes the START / STEP / RESET row, the controls that
-  // produce what it saves.
+  // The save and replay actions share the secondary controls under the boards.
   const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-export-message"'));
   assert.equal([...controls.matchAll(/class="match-save-button"/g)].length, 1, "the deck must offer exactly one save button");
   assert.ok(controls.indexOf('id="match-reset"') < controls.indexOf('id="match-save-replay"'));
@@ -304,22 +415,22 @@ test("the deck exports through one button whose format follows the execution pat
   assert.match(format, /return inputModeSelected\(\) \? "ttrm" : "json";/);
   assert.match(format, /selectedExportFormat\(\) === "ttrm" \? saveMatchTtrm\(\) : saveMatchReplay\(\)/);
 
-  // A failed save has to report on the line that announced it: handleMatchError
-  // writes the round status, which would leave "EXPORTING …" standing.
+  // A failed save has to report on the line that announced it, or the saving
+  // notice would be left standing.
   assert.equal([...app.matchAll(/setMatchExportMessage\("failed"/g)].length, 3,
     "both save paths and the REPLAY handoff must report their own failure");
 });
 
 test("REPLAY opens the finished rounds of the current match in the replay tab", async () => {
-  // SAVE and REPLAY share the second line under the run buttons.
+  // SAVE and REPLAY share the right end of the transport.
   const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-export-message"'));
-  const actions = controls.slice(controls.indexOf('class="match-export-actions"'));
+  const actions = controls.slice(controls.indexOf('class="match-export-actions'));
   assert.ok(actions.indexOf('id="match-save-replay"') < actions.indexOf('id="match-open-replay"'));
   assert.match(app, /elements\["match-open-replay"\]\.addEventListener\("click", \(\) => \{\s*if \(elements\["match-open-replay"\]\.getAttribute\("aria-disabled"\) === "true"\) return;\s*openMatchReplay\(\);/);
 
   const open = app.slice(app.indexOf("async function openMatchReplay"), app.indexOf("function renderEmptyMatchFields"));
   // INPUT rounds take the same .ttrm import a saved file does; the legacy path
-  // hands over the synthetic ReplayIR that SAVE .json writes.
+  // hands over the synthetic ReplayIR that saving .json writes.
   assert.match(open, /if \(selectedExportFormat\(\) === "ttrm"\)[\s\S]*openReplayFile\(new File\(/);
   assert.match(open, /openReplayDocument\(replay, name\)/);
   assert.match(open, /if \(matchRoundFinalization !== null\) await matchRoundFinalization/);
@@ -341,6 +452,7 @@ test("REPLAY opens the finished rounds of the current match in the replay tab", 
     closest(selector) { return selector.split(", ").includes(this.selector) ? this : null; }
   }
   const keys = vm.createContext({ Element, active: true, played: 0, stepped: 0,
+    document: { querySelector: () => keys.dialog ?? null },
     togglePlayback() { keys.played += 1; }, stepTurn() { keys.stepped += 1; } });
   vm.runInContext(replayView.match(/function handleKeyDown\([\s\S]*?^}/m)[0], keys);
   const press = (code, target) => {
@@ -353,6 +465,18 @@ test("REPLAY opens the finished rounds of the current match in the replay tab", 
   assert.deepEqual([keys.played, keys.stepped], [0, 0]);
   assert.equal(press("Space", new Element("div")), true);
   assert.equal(keys.played, 1);
+  keys.dialog = {};
+  assert.equal(press("Space", new Element("button")), false, "an open dialog keeps its keys");
+  assert.equal(keys.played, 1);
+  keys.dialog = null;
+  // These keep focus after a mouse use; playback keys still work.
+  for (const id of ["#replay-seek", "#replay-speed", "#replay-round"]) {
+    assert.equal(press("Space", new Element(id)), true, id);
+    assert.equal(press("ArrowRight", new Element(id)), true, id);
+    assert.equal(press("ArrowUp", new Element(id)), false, id);
+  }
+  assert.deepEqual([keys.played, keys.stepped], [4, 3]);
+  assert.equal(press("Space", new Element("input")), false, "other fields keep their keys");
 
   // A picked file that finishes reading after the handoff must not replace it.
   const importFile = replayView.slice(replayView.indexOf("async function importFile"), replayView.indexOf("function fail("));
@@ -370,11 +494,15 @@ test("each match setting group names the execution path it belongs to", () => {
   const humanSettings = markup.slice(markup.indexOf('id="human-settings-fields"'), markup.indexOf('id="bot-settings-validation"'));
   assert.match(readFileSync(new URL("../cc2-gui/styles.css", import.meta.url), "utf8"),
     /\.bot-settings-fields\[hidden\] \{ display: none; \}/, "the 1P panel must stay hidden in a bot's dialog");
-  assert.match(humanSettings, /HANDLING \/ 操作/);
-  assert.match(humanSettings, /MATCH RULES \/ 対局ルール/);
+  // The dialog's three tabs each control one panel, and only the first is open.
+  for (const [tab, panel, label] of [["handling", "human-handling-fields", "操作"], ["keys", "human-key-fields", "キー"],
+    ["rules", "human-match-rules", "対局ルール"]]) {
+    assert.match(humanSettings, new RegExp(`id="human-tab-${tab}"[^>]*role="tab"[^>]*aria-controls="${panel}"[^>]*>${label}<`));
+    assert.match(humanSettings, new RegExp(`id="${panel}"[^>]*role="tabpanel"[^>]*${tab === "handling" ? '"' : " hidden"}>`));
+  }
   assert.ok(humanSettings.indexOf('id="match-turn-settings"') < humanSettings.indexOf('id="match-handicap-settings"'));
   assert.ok(humanSettings.indexOf('id="match-handicap-garbage"') <
-    humanSettings.indexOf('id="match-stall-lock"'), "INITIAL GARBAGE comes before STALL PENALTY");
+    humanSettings.indexOf('id="match-stall-lock"'), "the initial garbage comes before the stall rule");
   assert.doesNotMatch(settings, /match-turn-settings|match-handicap-settings|match-handicap-scope-note/);
   assert.ok(settings.indexOf('id="match-ttrm-compatible"') < settings.indexOf('id="match-legacy-settings"'));
   const legacy = settings.slice(settings.indexOf('id="match-legacy-settings"'), settings.indexOf('id="match-legacy-note"'));
@@ -399,10 +527,19 @@ test("the settings row opens and closes as one, and its bar keeps the values", (
   assert.equal([...inside.matchAll(/<details/g)].length, 0, "the groups inside must not open one by one");
   assert.ok(ids.has("match-settings-state"));
 
-  const notes = app.slice(app.indexOf("function renderExecutionScopeNotes"), app.indexOf("function onOff"));
+  const notes = app.slice(app.indexOf("function renderExecutionScopeNotes"), app.indexOf("function syncMaxTurnsControl"));
   assert.match(notes, /elements\["match-settings-state"\]\.textContent = matchSettingsStateText\(inputMode\)/);
-  assert.match(notes, /if \(inputMode\) return \[\.\.\.parts, `TIME \$\{onOff\(elements\["match-time-progression"\]\)\}`\]/);
-  assert.doesNotMatch(notes, /`TURN|`HANDI|`STALL/);
+  const sheet = inside.slice(0, inside.indexOf("</details>"));
+  for (const id of ["match-settings-state", "match-path-ttrm", "match-path-json"]) {
+    assert.ok(sheet.includes(`id="${id}"`), id);
+  }
+  assert.ok(inside.slice(inside.indexOf("</details>")).includes('id="match-run"'));
+  assert.equal(markup.match(/id="match-run"/g).length, 1);
+  // The changing status belongs after the fields so it cannot push them down.
+  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-export-message"'));
+  assert.ok(markup.indexOf('class="match-controls"') > markup.indexOf('id="match-right-field"'));
+  assert.ok(controls.includes('id="match-strip"'));
+  assert.doesNotMatch(notes, /`ターン勝負|`初期ガベージ|`ストール判定/);
   assert.match(app, /elements\["human-match-rules"\]\.addEventListener\("change", syncHumanMatchRuleSummary\)/);
   // A closed row must not take its state with it, so every control refreshes it.
   assert.match(app, /elements\["match-settings"\]\.addEventListener\("input", \(\) => renderExecutionScopeNotes\(\)\)/);
@@ -418,6 +555,6 @@ test("the series score replaces the VS mark and shows draws only once one happen
   assert.match(render, /elements\["match-score-vs"\]\.hidden = started;/);
   assert.match(render, /elements\["match-score-draws"\]\.hidden = !started \|\| matchSeries\.draws === 0;/);
   assert.match(render, /matchSeries\.leftWins\} - \$\{matchSeries\.rightWins/);
-  const startFailure = app.slice(app.indexOf("START FAILED"), app.indexOf("START FAILED") + 400);
+  const startFailure = app.slice(app.indexOf("開始できませんでした"), app.indexOf("開始できませんでした") + 400);
   assert.match(startFailure, /matchSeries = null;\s*renderMatchSummary\(\);/, "a failed start clears the result line");
 });

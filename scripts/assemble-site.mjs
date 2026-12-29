@@ -55,15 +55,15 @@ function within(outer, inner) {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
-/** Checks an output directory against its input directories before it is replaced: the output may not be a link, and
- * it and an input may not contain one another, by their paths as given or by their real paths. Returns the resolved
- * output path. */
+/** Checks an output directory against its inputs (directories or files, which need not exist) before anything in it is
+ * replaced: the output may not be a link, and it and an input may not contain one another, by their paths as given or by
+ * their real paths. Returns the resolved output path. */
 export function checkOutputDirectory(out, inputs) {
   const outDir = resolve(out);
   const realOut = join(realPath(dirname(outDir)), basename(outDir));
   if (lstatSync(realOut, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${out} is a link`);
   for (const input of inputs) {
-    const inputDir = resolve(input), realInput = realpathSync(inputDir);
+    const inputDir = resolve(input), realInput = realPath(inputDir);
     if (within(inputDir, outDir) || within(outDir, inputDir) || within(realInput, realOut) || within(realOut, realInput)) {
       throw new Error(`${out} and ${input} may not contain one another`);
     }

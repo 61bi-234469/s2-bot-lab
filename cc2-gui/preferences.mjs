@@ -39,6 +39,8 @@ export const CONTROL_PREFERENCE_IDS = Object.freeze([
   "sound-volume",
 ]);
 export const TOGGLE_PREFERENCE_IDS = Object.freeze([
+  "match-metrics-panel",
+  "replay-metrics-panel",
   "match-fair-comparison",
   "match-pre-lock-preview",
   "match-ttrm-compatible",

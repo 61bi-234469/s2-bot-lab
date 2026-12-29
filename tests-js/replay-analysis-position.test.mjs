@@ -125,3 +125,27 @@ test("a queue the seed does not reproduce keeps the recorded pieces and says the
   assert.equal(game.queueSource, "recorded-then-generated");
   assert.deepEqual(game.queue.slice(0, 14), SEQUENCE.slice(3, 17));
 });
+
+/* A fixed-search match record stores the canonical garbage state itself. */
+test("a legacy record's canonical garbage opens, and a malformed one is refused", () => {
+  const recorded = (packet = {}) => ({
+    packets: [{ packetId: 2, sourceGameId: 2, amount: 4, holeSize: 1, arrivalFrame: 90, confirmed: true, order: 0, ...packet }],
+    generatorState: { rngState: 123456789, lastTankFrame: 0, lastHoleColumn: -1, sentForOpener: 5,
+      holeChanged: false, receivedCountSinceReset: 0 },
+    capState: { consumedThisTick: 0 }, fidelity: "exact",
+  });
+  const open = (snapshotState) => {
+    const player = replayPlayer();
+    player.visual.garbage = [{ frame: 90, snapshot: snapshotState }];
+    return replayAnalysisPosition(player, 3);
+  };
+  const { status, position } = open(recorded());
+  assert.equal(status, "ready");
+  assert.deepEqual(position.garbage.packets, recorded().packets);
+  assert.equal(position.garbage.generatorState.sentForOpener, 5);
+  assert.doesNotThrow(() => guiStateToCanonical(toS2GuiState(createGameFromReplayPosition(position))));
+  for (const broken of [recorded({ amount: 0 }), recorded({ confirmed: "yes" }), { ...recorded(), generatorState: null }]) {
+    const refused = open(broken);
+    assert.deepEqual([refused.status, refused.reason], ["unsupported", "invalid-garbage"]);
+  }
+});

@@ -350,7 +350,8 @@ test("selectors offer the upstream bots, then the project bots oldest to newest"
   assert.deepEqual(new Set(orderedBots), new Set(Object.keys(INPUT_BOT_PROFILES)));
   assert.deepEqual(optionsFor("analysis-bot"), orderedBots);
   assert.doesNotMatch(html, /analysis-engine-profile|analysis-engine-control/);
-  assert.deepEqual(optionsFor("left-bot"), [...orderedBots, "human"]);
+  assert.deepEqual(optionsFor("left-bot"), ["human", ...orderedBots]);
+  assert.match(html, /<select id="left-bot">[\s\S]*?<option value="cc2-raw" selected>/);
   assert.deepEqual(optionsFor("right-bot"), orderedBots);
 });
 
@@ -451,7 +452,7 @@ test("bot-vs-bot exposes You (1P) only in the left-player selector", async () =>
   const optionsFor = (id) => html.match(new RegExp(`<select id="${id}">([\\s\\S]*?)</select>`))?.[1] ?? "";
   assert.match(optionsFor("left-bot"), /<option value="human">You \(1P\)<\/option>/);
   assert.doesNotMatch(optionsFor("right-bot"), /value="human"/);
-  assert.match(html, /LEFT BOTで <strong>You \(1P\)<\/strong> を選ぶと自分でプレイ/);
+  assert.match(html, /<strong>LEFT<\/strong> で <strong>You \(1P\)<\/strong> を選ぶと自分でプレイ/);
 });
 
 test("bot-vs-bot defaults to a random seed and unlimited turns", async () => {

@@ -86,7 +86,7 @@ function harness({ seriesOver = false } = {}) {
   extract(context, 'ROUND_RESULT_HOLD_MS', 'ROUND_RESULT_TICK_MS', 'ROUND_RESULT_PREPARE_MS', 'renderStartCountdown',
     'ftProgressMode', 'renderFtProgress', 'renderRoundResult',
     'holdRoundResult', 'scheduleRoundResultTick', 'endRoundResultHold', 'cancelRoundResultHold',
-    'roundResultLabel', 'matchCountingDown', 'handleHumanKeyDown', 'pauseMatchAutoplay', 'finishSeriesGame');
+    'sideName', 'roundResultLabel', 'matchCountingDown', 'handleHumanKeyDown', 'pauseMatchAutoplay', 'finishSeriesGame');
   return context;
 }
 

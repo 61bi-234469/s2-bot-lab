@@ -44,6 +44,7 @@ import { createLiveMatchMutationQueue } from "./live-match-mutation.mjs";
 import { realtimeDeadlineDelayMs, realtimeScheduledLockFrame } from "./realtime-match-pacing.mjs";
 import { stallPenaltyProjectionTopsOut } from "./stall-penalty-topout.mjs";
 import { RULESET_IDS, resolvePlacementRules } from "./ruleset-profiles.mjs";
+import { placementOf, questionState, request as networkRequest } from "./nn-analysis-request.mjs";
 import { placementGeometry } from "./triangle/placement-geometry.mjs";
 import { lockedPieceCells, toS2GuiState, createGame, extendSeededQueue,
   QUEUE_MODE_LEGACY_LCG } from "../cc2-gui/game.mjs";
@@ -58,7 +59,7 @@ const CC2_LABELS = Object.freeze(Object.fromEntries(["cc2-raw", "cc2-chouhy", "c
  * callers get a stable capability response instead of an import-time failure.
  */
 export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = () => performance.now(), wait = defaultWait,
-  rgSpikePool = null } = {}) {
+  rgSpikePool = null, nnAnalysis = null } = {}) {
   const cc2Runtime = cc2 ?? (proposeCc2 === null ? null : {
     propose: proposeCc2,
     closeSessions: async () => {},
@@ -67,6 +68,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
   let sessionGeneration = 0;
   let publicRequestSequence = 0;
   // `rgSpikePool()` starts the spike worker pool of RG (EXPERIMENTAL) for one INPUT side (the Pages host's Web Workers).
+  // `nnAnalysis` is the experimental network bot where the host has it: `{ bot, arm, ask(request) }`.
   const inputMatches = createGuiInputMatchHandlers({ runtime: cc2Runtime, now, championRgSpikeFactory: rgSpikePool });
 
   return Object.freeze({
@@ -78,6 +80,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         bots: [
           ...Object.entries(CC2_LABELS).map(([id, label]) => cc2Runtime === null ? unavailable(id, label) : ({ id, label, available: true, ...staticCc2Capability(id) })),
           HUMAN_BOT,
+          // The experimental network bot of a build that carries its parts: for SINGLE ANALYSIS alone, in no match list.
+          ...(nnAnalysis === null ? [] : [{ ...nnAnalysis.bot, analysisOnly: true, experimental: true, available: true, reason: null, parameters: [] }]),
         ],
       });
       if (method === "GET" && path === "/api/placement-geometry") return ok({
@@ -88,6 +92,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         return ok(analyzeSimpleS2FinalPlacements(guiStateToCanonical(body.state), { topN: body.n ?? 5 }));
       }
       if (method === "POST" && path === "/api/suggest") {
+        if (nnAnalysis !== null && body.engine === nnAnalysis.bot.id) return suggestNetworkMove(body);
         if (cc2Runtime === null) return fail(503, { error: "CC2 WASM is unavailable" });
         const engine = requireCc2Type(body.engine ?? "cc2-raw");
         if (!isPublicInputQualifiedType(engine)) return fail(422, { error: "public-input-qualified resolver required" });
@@ -152,6 +157,23 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     // Ends what the INPUT matches keep between rounds (the RG spike pools); the Pages host calls it on pagehide.
     dispose: () => inputMatches.dispose?.(),
   });
+
+  /** The network bot's move, in the shape the local server's analysis extension answers in. `nnAnalysis.ask` is handed the
+   * request alone: what of the position and of the opponent's screen the bot may know (nn-analysis-request.mjs). */
+  async function suggestNetworkMove(body) {
+    try {
+      const engineId = nnAnalysis.bot.id, state = questionState(body.state);
+      const { request, refusal } = networkRequest({ state, opponentScreen: body.opponentScreen ?? null, decisionFrame: body.decisionFrame ?? null, arm: nnAnalysis.arm });
+      if (refusal !== null) return fail(422, { error: "この bot は相手の画面が分かる局面だけに答えます。2 人のリプレイの「局面を解析」で開いた、動かしていない局面で使ってください" });
+      const answer = await nnAnalysis.ask(request);
+      const verified = verifiedAnalysisPlacement({ engineId, state, placement: placementOf(answer.move, state) });
+      if (verified.status !== 200) return verified;
+      return ok({ engine: { botType: engineId, engineId },
+        info: { name: "s2-nn-search-wasm", version: `網 O（相手の画面あり）· ${answer.visits} 訪問 · ${answer.backend}`,
+          network: "O", visits: answer.visits, evaluations: answer.evaluations, backend: answer.backend, experimental: true },
+        suggestion: { moves: [verified.body.move] }, verification: verified.body });
+    } catch (error) { return fail(422, { error: messageOf(error) }); }
+  }
 
   async function startMatch(body) {
     try {
@@ -772,7 +794,16 @@ export function applyQualifiedCc2Suggestion({ type, engine, state, moves }) {
   const resolved = resolveQualifiedStaticCc2Submission(createS2AmountOnlyDecisionRequest({
     sessionKey: "analysis", state, moves, type, engine,
   }));
-  const transition = applyTransition(state, { kind: "placement", placement: resolved.placement }, state.rulesetId);
+  return verifiedAnalysisPlacement({ engineId: type, state, placement: resolved.placement });
+}
+
+/**
+ * What the analysis deck needs of one decided placement: the Simulator's
+ * transition, the move in the GUI's shape, and the referee's evaluation of it.
+ * A host-only analysis extension answers `/api/suggest` with this as well.
+ */
+export function verifiedAnalysisPlacement({ engineId, state, placement }) {
+  const transition = applyTransition(state, { kind: "placement", placement }, state.rulesetId);
   if (transition.legality?.legal !== true) {
     return fail(422, { status: "unsupported", reasons: [transition.legality?.reason ?? "illegal"], transition: null });
   }
@@ -780,13 +811,13 @@ export function applyQualifiedCc2Suggestion({ type, engine, state, moves }) {
   // transition or its score back into the amount-only resolver.
   const features = extractEvaluationFeatures(transition);
   return ok({ status: "degraded", transition,
-    move: canonicalPlacementToGuiMove(resolved.placement, transition.lockResult.spin),
+    move: canonicalPlacementToGuiMove(placement, transition.lockResult.spin),
     comparison: {
       status: "degraded", reasons: ["movement-model-unavailable"],
-      engineId: type, positionFingerprint: fullStateKey(state), rulesetId: state.rulesetId,
+      engineId, positionFingerprint: fullStateKey(state), rulesetId: state.rulesetId,
       evaluator: evaluatorModelIdentity(), scoreSemantics: EVALUATION_SCORE_SEMANTICS,
       features, score: scoreEvaluationFeatures(features),
-      witness: { placement: resolved.placement },
+      witness: { placement },
     } });
 }
 

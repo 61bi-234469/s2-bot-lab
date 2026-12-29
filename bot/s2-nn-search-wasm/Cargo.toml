@@ -1,0 +1,25 @@
+# The search half of the experimental network bot of the static GUI's SINGLE ANALYSIS. The network's half runs in
+# onnxruntime-web; src-js/nn-search-bridge.mjs joins the two.
+[package]
+name = "s2-nn-search-wasm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "The search of s2-nn-selfplay as an import-free WASM module that asks its caller for the network's answers"
+publish = false
+
+# Its own workspace, as bot/cc2-spike-wasm: the `spike-wasm` feature of cold-clear-2-s2 is enabled only in this build.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cold-clear-2-s2 = { path = "../cold-clear-2-s2", features = ["spike-wasm"] }
+serde_json = "1.0.64"
+
+[patch.crates-io]
+instant = { path = "../instant-wasm-safe" }
+
+[profile.release]
+codegen-units = 1

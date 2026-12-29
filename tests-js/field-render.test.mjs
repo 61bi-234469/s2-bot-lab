@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createInputExecutionRound } from "../src-js/input-execution-round.mjs";
+import { renderCandidateList } from "../cc2-gui/analysis-candidates.mjs";
 
 import {
   DETAIL_METRICS,
@@ -15,6 +16,32 @@ import {
 } from "../cc2-gui/field-render.mjs";
 
 const originalDocument = globalThis.document;
+
+test("the match and replay detail grid keeps the familiar metric labels", () => {
+  assert.deepEqual(DETAIL_METRICS.map(([label]) => label), [
+    "APM", "PPS", "VS", "APP", "DS/Second", "DS/Piece", "VS/APM", "Garbage Eff.",
+    "Cheese Index", "Weighted APP", "APP+DS/Piece", "Area", "Est. TR", "Opener", "Plonk", "Stride", "Inf DS",
+  ]);
+});
+
+test("all thumbnails share the floor and expand together for a high placement or stack", () => {
+  const board = emptyBoard();
+  board[0][0] = "G";
+  const row = (y) => ({ move: { location: { type: "I", orientation: "north", x: 4, y } }, verification: null });
+  const container = new FakeElement("div");
+  container.classList = { toggle: (_name, active) => { container.high = active; } };
+  for (const [height, stack, count] of [[1, null, 100], [10, null, 200], [1, "G", 200], [1, null, 100]]) {
+    board[10][0] = stack;
+    renderCandidateList(container, [row(0), row(height)], { board, currentPiece: "I" });
+    assert.equal(container.high, count === 200);
+    for (const item of container.children) {
+      const cells = item.children[0].children;
+      assert.equal(cells.length, count);
+      assert.equal(cells[count - 10].getAttribute("data-piece"), "G");
+      assert.equal(cells.filter((cell) => cell.className.includes(" active")).length, 4);
+    }
+  }
+});
 
 test("input ghost matches actual hard-drop cells after HOLD and on a stack, respects visibility and active precedence", () => {
   const round = createInputExecutionRound({ seed: 42 });

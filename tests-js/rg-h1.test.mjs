@@ -14,7 +14,8 @@ import { RG_H1_RULE, RG_RULE, createRgRule, rgH1SpikeRows } from "../src-js/rg-s
 import { createInputRg, rgH1OpponentInput, rgKey, rgStateFromRequest } from "../src-js/rg-input.mjs";
 import { createInputExecutionRound } from "../src-js/input-execution-round.mjs";
 
-// H1: RG's threat from the opponent's public B2B count (the only opponent input a bot may read besides row counts).
+// H1: RG's threat from the opponent's B2B count, the one part of the opponent's screen observation
+// that H1 reads.
 
 function inputRequest(piece = 0) {
   const decision = { ...createS2AmountOnlyDecisionState(guiStateToCanonical(toS2GuiState(createGame(4242)))),
@@ -119,19 +120,19 @@ test("H1 INPUT: the key carries H1's rows only when on; a skip is immediate; off
 });
 
 // The opponent's B2B fixed and the bot's own inputs fixed, every other part of the opponent's
-// public state changed (board, pieces, HOLD, combo, pending and due rows, time): the H1 input, the spike requests,
-// the candidates with their ranks and the final move are the same.
+// screen observation changed (board, current piece, HOLD, NEXT, combo, pending rows, frame): the H1 input, the spike
+// requests, the candidates with their ranks and the final move are the same.
 test("H1 paired invariance: only the opponent's B2B count reaches RG", async () => {
   const opponent = (seed, edit) => {
     const round = createInputExecutionRound({ seed });
-    const state = structuredClone(round.publicState("right"));
-    edit(state.decision);
-    state.decision.chain.b2b = 14;
-    return state;
+    const observation = round.opponentScreenObservation("left");
+    edit(observation);
+    observation.b2b = 14;
+    return observation;
   };
   const a = opponent(11, () => {});
-  const b = opponent(99, (d) => { d.board.cells = `${"G".repeat(9)}_${d.board.cells.slice(10)}`; d.pieces.hold = "I"; d.chain.combo = 6;
-    d.incoming = { pendingRows: 13, dueThisLockRows: 5 }; d.lockTime = { ...d.lockTime, logicalFrame: 4_321, piecesPlaced: 77 }; });
+  const b = opponent(99, (o) => { o.board = ["GGGGGGGGG_"]; o.hold = "I"; o.combo = 6; o.pendingRows = 13; o.frame = 4_321;
+    o.current.cells = o.current.cells.map(([x, y]) => [x + 1, y - 3]); o.next.reverse(); });
   assert.notEqual(JSON.stringify(a), JSON.stringify(b));
   assert.equal(JSON.stringify(rgH1OpponentInput(a)), JSON.stringify(rgH1OpponentInput(b)));
   assert.deepEqual(Object.keys(rgH1OpponentInput(a)), ["opponentB2b"]);

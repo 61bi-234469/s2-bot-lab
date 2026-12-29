@@ -54,6 +54,8 @@ jobs:
           cargo build --release --target wasm32-unknown-unknown --manifest-path bot/cold-clear-2-chouhy/Cargo.toml --lib
           # Spike-stress WASM for RG (EXPERIMENTAL), once the stable source has it.
           if [ -f bot/cc2-spike-wasm/Cargo.toml ]; then cargo build --release --target wasm32-unknown-unknown --manifest-path bot/cc2-spike-wasm/Cargo.toml --lib; fi
+          # Search WASM of the experimental network bot, once the stable source has it.
+          if [ -f bot/s2-nn-search-wasm/Cargo.toml ]; then cargo build --release --target wasm32-unknown-unknown --manifest-path bot/s2-nn-search-wasm/Cargo.toml --lib; fi
           # Threaded WASM for MULTITHREAD, once the stable source has the build script.
           if [ -f scripts/build-wasm-threads.mjs ]; then node scripts/build-wasm-threads.mjs; fi
           node scripts/build-pages.mjs
@@ -65,9 +67,21 @@ jobs:
           cargo build --release --target wasm32-unknown-unknown --manifest-path bot/cold-clear-2-upstream/Cargo.toml --lib
           cargo build --release --target wasm32-unknown-unknown --manifest-path bot/cold-clear-2-chouhy/Cargo.toml --lib
           cargo build --release --target wasm32-unknown-unknown --manifest-path bot/cc2-spike-wasm/Cargo.toml --lib
+          # Search WASM of the experimental network bot (in the site only together with its network).
+          cargo build --release --target wasm32-unknown-unknown --manifest-path bot/s2-nn-search-wasm/Cargo.toml --lib
           # Threaded WASM for MULTITHREAD (used only when the page is cross-origin isolated).
           node scripts/build-wasm-threads.mjs
+          # The network of the experimental analysis bot (MIT, like this repository), a release asset. Another file than the
+          # one this build names ends the build, and so does a site without the bot.
+          mkdir -p target/nn-browser/public
+          curl --fail --location --silent --show-error --retry 3 --output target/nn-browser/public/net.onnx https://github.com/61bi-234469/s2-bot-lab/releases/download/nold-nlear-network-1/net.onnx
+          echo "2302d6522404d73197844320f5bbeecd9d0941b14821218d6c2157a5642a0838  target/nn-browser/public/net.onnx" | sha256sum --check --strict
+          # The notices of the components built into onnxruntime-web's WebAssembly files, which the site carries beside them.
+          curl --fail --location --silent --show-error --retry 3 --output target/nn-browser/public/ThirdPartyNotices.txt https://raw.githubusercontent.com/microsoft/onnxruntime/v1.31.1/ThirdPartyNotices.txt
+          echo "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3  target/nn-browser/public/ThirdPartyNotices.txt" | sha256sum --check --strict
           node scripts/build-pages.mjs
+          test -f _site/nn/net.onnx
+          test -f _site/nn/ort/ThirdPartyNotices.txt
       # Stable build at the root, development build under /preview/ (noindex), and the `_headers` that make the pages
       # cross-origin isolated on Cloudflare (GitHub Pages ignores the file). The stable pages are isolated only once the
       # stable source has the assembly script, whose static runtime offers the threaded WASM to MULTITHREAD ON only.

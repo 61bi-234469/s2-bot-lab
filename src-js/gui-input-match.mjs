@@ -317,8 +317,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   const rgH1 = (id) => typeof championRgH1 === 'function' && championRgH1(id) === true;
   // H1's input for a side (undefined without H1): the opponent's public B2B count now.
   const opponentThreat = (session, id) => (session.rg[id]?.h1 !== true ? undefined
-    // The opponent's public B2B count is all the projection reads, so only that is built.
-    : rgH1OpponentInput({ decision: { chain: { b2b: session.round.publicB2b(IDS.find(other => other !== id)) } } }));
+    : rgH1OpponentInput(session.round.opponentScreenObservation(id)));
   // `championProfileOverrides(id)` (checks only): extra weightOverrides keys of that side's F14-core profile, in the
   // profile's sorted key order. The speculation and the re-rank take the same profile object.
   const withProfileOverrides = (id, profile) => {

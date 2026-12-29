@@ -231,6 +231,29 @@ test("browser ReplayIR validation accepts gray cells only on fields", () => {
   assert.throws(() => validateReplayIRDocument(document), /next is invalid/);
 });
 
+test("browser ReplayIR validation reads the frames of the recorded changes", () => {
+  const { after, recording } = setup();
+  const round = finishMatchRecording(recording, {
+    match: after,
+    outcome: { complete: false, reason: "in-progress", winnerBotId: null },
+  });
+  const changed = (change) => {
+    const document = structuredClone(buildMatchReplay([round]));
+    change(document.rounds[0].players[1]);
+    return () => validateReplayIRDocument(document);
+  };
+  for (const key of ["boards", "queues", "garbage"]) {
+    for (const frame of [undefined, null, "0", -1, 0.5]) {
+      assert.throws(changed((player) => { player.visual[key][0].frame = frame; }), new RegExp(`visual\\.${key}\\[0\\]\\.frame`, "u"));
+    }
+    assert.throws(changed((player) => { player.visual[key] = [{ ...player.visual[key][0], frame: 5 }, player.visual[key][0]]; }), /not monotone/u);
+    assert.throws(changed((player) => { player.visual[key] = {}; }), /must be an array/u);
+    // An older record without the list still opens.
+    assert.doesNotThrow(changed((player) => { delete player.visual[key]; }));
+  }
+  assert.doesNotThrow(changed((player) => { delete player.visual; }));
+});
+
 test("a handicap round records its own terrain next to the board it describes", () => {
   const state = guiStateToCanonical(toS2GuiState(createGame(4242)));
   const { state: stackedState, record } = applyHandicapToLegacyStart(state, { seed: 4242 });

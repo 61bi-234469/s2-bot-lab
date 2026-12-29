@@ -79,11 +79,11 @@ export function rgKey(request, response, rootChildValues, h1Rows = undefined) {
 }
 
 /**
- * H1's whole input from the opponent: its public B2B count, read from the opponent's public INPUT state
- * (`publicState(id)` of src-js/input-execution-round.mjs). Nothing else of the opponent passes.
+ * H1's whole input from the opponent: its B2B count, read from the opponent's screen observation
+ * (`opponentScreenObservation(id)` of src-js/input-execution-round.mjs). H1 passes nothing else of it on.
  */
-export function rgH1OpponentInput(opponentPublicState) {
-  return { opponentB2b: opponentPublicState.decision.chain.b2b };
+export function rgH1OpponentInput(observation) {
+  return { opponentB2b: observation.b2b };
 }
 
 /** The wait modes of `createInputRg`. */
