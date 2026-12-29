@@ -350,7 +350,8 @@ test("selectors offer the upstream bots, then the project bots oldest to newest"
   assert.deepEqual(new Set(orderedBots), new Set(Object.keys(INPUT_BOT_PROFILES)));
   assert.deepEqual(optionsFor("analysis-bot"), orderedBots);
   assert.doesNotMatch(html, /analysis-engine-profile|analysis-engine-control/);
-  assert.deepEqual(optionsFor("left-bot"), [...orderedBots, "human"]);
+  assert.deepEqual(optionsFor("left-bot"), ["human", ...orderedBots]);
+  assert.match(html, /<select id="left-bot">[\s\S]*?<option value="cc2-raw" selected>/);
   assert.deepEqual(optionsFor("right-bot"), orderedBots);
 });
 

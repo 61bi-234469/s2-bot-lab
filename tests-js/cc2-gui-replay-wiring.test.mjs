@@ -401,8 +401,7 @@ test("human input rendering uses one guarded microtask", () => {
 });
 
 test("the deck exports through one button whose format follows the execution path", () => {
-  // The save button closes the START / STEP / RESET row, the controls that
-  // produce what it saves.
+  // The save and replay actions share the secondary controls under the boards.
   const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-export-message"'));
   assert.equal([...controls.matchAll(/class="match-save-button"/g)].length, 1, "the deck must offer exactly one save button");
   assert.ok(controls.indexOf('id="match-reset"') < controls.indexOf('id="match-save-replay"'));
@@ -528,9 +527,18 @@ test("the settings row opens and closes as one, and its bar keeps the values", (
   assert.equal([...inside.matchAll(/<details/g)].length, 0, "the groups inside must not open one by one");
   assert.ok(ids.has("match-settings-state"));
 
-  const notes = app.slice(app.indexOf("function renderExecutionScopeNotes"), app.indexOf("function onOff"));
+  const notes = app.slice(app.indexOf("function renderExecutionScopeNotes"), app.indexOf("function syncMaxTurnsControl"));
   assert.match(notes, /elements\["match-settings-state"\]\.textContent = matchSettingsStateText\(inputMode\)/);
-  assert.match(notes, /if \(inputMode\) \{[\s\S]*return \[\.\.\.parts, `時間で加速 \$\{onOff\(elements\["match-time-progression"\]\)\}`\]/);
+  const sheet = inside.slice(0, inside.indexOf("</details>"));
+  for (const id of ["match-settings-state", "match-path-ttrm", "match-path-json"]) {
+    assert.ok(sheet.includes(`id="${id}"`), id);
+  }
+  assert.ok(inside.slice(inside.indexOf("</details>")).includes('id="match-run"'));
+  assert.equal(markup.match(/id="match-run"/g).length, 1);
+  // The changing status belongs after the fields so it cannot push them down.
+  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-export-message"'));
+  assert.ok(markup.indexOf('class="match-controls"') > markup.indexOf('id="match-right-field"'));
+  assert.ok(controls.includes('id="match-strip"'));
   assert.doesNotMatch(notes, /`ターン勝負|`初期ガベージ|`ストール判定/);
   assert.match(app, /elements\["human-match-rules"\]\.addEventListener\("change", syncHumanMatchRuleSummary\)/);
   // A closed row must not take its state with it, so every control refreshes it.

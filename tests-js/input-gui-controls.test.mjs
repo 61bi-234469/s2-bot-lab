@@ -623,7 +623,6 @@ function handicapDeck({ checked = true, human = true, inputMode = true, series =
     selectedHumanSide: () => (human ? 'left' : null),
     inputModeSelected: () => inputMode,
     inputModeActive: () => (series === null ? inputMode : series.config.ttrmCompatible === true),
-    onOff: (checkbox) => (checkbox.checked ? 'ON' : 'OFF'),
   });
   // Index slicing rather than a regular expression: the production function is
   // taken verbatim from its declaration to its closing brace.
@@ -724,7 +723,9 @@ test('the settings bar reports time progression and switching it off keeps the .
 
   const off = handicapDeck({ checked: false, human: true, inputMode: true, timeProgression: false });
   off.renderExecutionScopeNotes();
-  assert.match(off.elements['match-settings-state'].textContent, /時間で加速 OFF/);
+  assert.equal(off.elements['match-settings-state'].textContent, '実時間 · FT1 · SEED ランダム');
+  off.elements['match-unlimited-turns'].checked = false;
+  assert.match(off.matchSettingsStateText(true), /手数上限 500/);
   assert.match(off.elements['match-time-progression-note'].textContent, /落下速度も火力も開始時の値のまま/);
   assert.match(off.elements['match-time-progression-note'].textContent, /保存は通常どおり/);
   assert.doesNotMatch(off.elements['match-execution-note'].textContent, /保存対象外/);

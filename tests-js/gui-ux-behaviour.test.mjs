@@ -29,11 +29,12 @@ test("the compact bot line shows active limits, opt-ins and fair overrides", () 
     botParameters: { left: { [bot]: values } },
   }, "renderBotSettingsSummary", "fairComparisonEnabled", "ppsIsOverridden", "effectivePps");
   app.renderBotSettingsSummary("left");
-  assert.equal(summary.textContent, "1.00 PPS · 2,048 SEL · Q14 · AUTO ON");
+  assert.equal(summary.textContent, "1.00 PPS · 2,048 SEL · Q14");
   assert.match(summary.title, /SELECTION LIMIT 2048 selections/);
   Object.assign(values, { ppsEnabled: false, thinkTimeEnabled: true, multithreadEnabled: true });
   app.renderBotSettingsSummary("left");
-  assert.match(summary.textContent, /^PPS OFF · 2,048 SEL · 250 ms .*MULTITHREAD/);
+  assert.match(summary.textContent, /^2,048 SEL · 250 ms .*MULTITHREAD/);
+  assert.match(summary.title, /PPS OFF/);
   values.selectionEnabled = false;
   app.renderBotSettingsSummary("left");
   assert.doesNotMatch(summary.textContent, /SEL/);
@@ -41,6 +42,36 @@ test("the compact bot line shows active limits, opt-ins and fair overrides", () 
   app.renderBotSettingsSummary("left");
   assert.equal(summary.textContent, "1.00 PPS（公平比較） · 512 SEL · Q14 · AUTO OFF");
   assert.doesNotMatch(summary.title, /PPS OFF|MULTITHREAD|250 ms/);
+});
+
+test("the idle deck hides its strip and secondary actions without hiding errors or paused steps", () => {
+  const elements = Object.fromEntries(["match-strip", "match-strip-state", "match-strip-title",
+    "match-strip-unsaved", "match-step", "match-restart-game", "match-status"].map(id => [id, { dataset: {} }]));
+  const app = run({
+    elements, matchStarting: false, matchRunning: false, matchAutoplay: false, matchStopped: false,
+    matchSeries: null, human: null, matchStepGeneration: null, matchGeneration: 1, inputMatchState: null,
+    unsavedMatchRounds: () => 0, matchCountingDown: () => false, selectedHumanSide: () => null,
+    matchGameRestartable: () => false, offerRecentMatch() {},
+  }, "renderMatchStrip", "matchStripView", "matchSeriesWinner", "inputModeActive", "setNodeText");
+  app.renderMatchStrip();
+  assert.equal(elements["match-strip"].hidden, true);
+  assert.equal(elements["match-step"].hidden, true);
+  assert.equal(elements["match-restart-game"].hidden, true);
+  app.matchStopped = true;
+  app.renderMatchStrip();
+  assert.equal(elements["match-strip"].hidden, false);
+  assert.equal(elements["match-strip"].dataset.state, "stopped");
+  Object.assign(app, { matchStopped: false, matchRunning: true, matchAutoplay: true,
+    matchSeries: { completed: 0, leftWins: 0, rightWins: 0, config: { firstTo: 1, ttrmCompatible: true } } });
+  app.renderMatchStrip();
+  assert.equal(elements["match-step"].hidden, true);
+  app.matchAutoplay = false;
+  app.renderMatchStrip();
+  assert.equal(elements["match-step"].hidden, false);
+  assert.equal(elements["match-step"].disabled, false);
+  app.inputMatchState = { inFlight: true };
+  app.renderMatchStrip();
+  assert.equal(elements["match-step"].disabled, true);
 });
 
 test("game keys stay with the page unless a person is playing on the match tab", () => {

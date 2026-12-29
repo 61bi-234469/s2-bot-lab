@@ -658,6 +658,7 @@ async function loadBotCapabilities() {
       }
       option.disabled = bot.available === false;
       option.textContent = bot.available === false && bot.inputAvailable !== true ? `${bot.label} · unavailable` : bot.label;
+      if (selectId !== "analysis-bot" && bot.available !== false) option.label = shortBotLabel(bot.label);
       option.title = bot.reason ?? "";
     }
   }
@@ -665,7 +666,9 @@ async function loadBotCapabilities() {
   for (const selectId of ["analysis-bot", "left-bot", "right-bot"]) {
     const select = elements[selectId];
     if (select.selectedOptions[0]?.disabled) {
-      select.value = [...select.options].find((option) => !option.disabled)?.value ?? "";
+      // 1P leads the menu for discoverability, but a missing bot still falls back to a bot.
+      const available = [...select.options].filter((option) => !option.disabled);
+      select.value = (available.find((option) => option.value !== "human") ?? available[0])?.value ?? "";
     }
   }
   const unavailable = [...byId.values()].filter((bot) => bot.available === false && bot.inputAvailable !== true);
@@ -1288,18 +1291,21 @@ function renderBotSettingsSummary(side) {
   if (lastMatchView === null) renderIdleMatchName(side);
   const summary = elements[`${side}-bot-settings-summary`];
   const capability = botCapabilities.get(botType) ?? BOT_PARAMETER_DEFINITIONS[botType];
+  elements[`${side}-bot`].title = capability?.label ?? botType;
   const configuredValues = botParameters[side][botType];
   const values = fairComparisonEnabled()
     ? fairComparisonBotParameters(botType, configuredValues)
     : configuredValues;
   if (botType === "human") {
     const handlingSummary = describeHumanControls(humanControls);
-    const ruleSummary = side === "left"
-      ? `ターン勝負 ${humanTurnMatchSummary()} · 初期ガベージ ${humanHandicapSummary()} · ストール判定 ${humanStallSummary()}`
-      : "";
-    summary.textContent = [handlingSummary, ruleSummary]
-      .filter(Boolean).join(" · ");
-    summary.title = summary.textContent;
+    const rules = [
+      ["ターン勝負", humanTurnMatchSummary()],
+      ["初期ガベージ", humanHandicapSummary()],
+      ["ストール判定", humanStallSummary()],
+    ];
+    const describe = (items) => [handlingSummary, ...items.map(([name, value]) => `${name} ${value}`)].join(" · ");
+    summary.textContent = describe(rules.filter(([, value]) => value !== "OFF" && value !== "—"));
+    summary.title = describe(rules);
     return;
   }
   const visible = capability.parameters.filter((parameter) => {
@@ -1329,14 +1335,14 @@ function renderBotSettingsSummary(side) {
     const detail = `${label} ${shown}${source}`;
     full.push(detail);
     switch (key) {
-      case "ppsEnabled": if (!value) compact.push("PPS OFF"); break;
+      case "ppsEnabled": break;
       case "pps": compact.push(`${value.toFixed(2)} PPS${source}`); break;
       case "selectionEnabled":
       case "thinkTimeEnabled": break;
       case "selectionLimit": compact.push(`${value.toLocaleString("en-US")} SEL`); break;
-      case "thinkMs": compact.push(`${value} ms`); break;
+      case "thinkMs": compact.push(`${value.toLocaleString("en-US")} ms`); break;
       case "queueDepth": compact.push(`Q${value}`); break;
-      case "ppsBandAutoEnabled": compact.push(`AUTO ${state}`); break;
+      case "ppsBandAutoEnabled": if (!value) compact.push("AUTO OFF"); break;
       default: compact.push(parameter.omitDefault && type === "boolean" ? label : detail);
     }
   }
@@ -3559,7 +3565,7 @@ async function resetMatch({ restartCurrentGame = false, rerollRandomSeed = false
   renderMatchSummary();
   renderMatchSaveButton();
   setMatchExportMessage(null, "");
-  elements["match-status"].textContent = restartCurrentGame ? "やり直しています" : "bot を選んで「対戦を開始」を押してください";
+  elements["match-status"].textContent = restartCurrentGame ? "やり直しています" : "";
   elements["match-step"].disabled = true;
   elements["match-reset"].disabled = !restartCurrentGame;
   setMatchSettingsDisabled(restartCurrentGame);
@@ -3659,7 +3665,7 @@ function matchPlayerNames() {
 function clearMatchArena() {
   for (const side of BOT_SIDES) {
     renderIdleMatchName(side);
-    elements[`match-${side}-stats`].textContent = "0 ATK · 0 LINES";
+    elements[`match-${side}-stats`].textContent = "0 ATK · 0 CNL · 0 SENT · 0 RECV";
     // Drop the last round's diagnostics tooltip and its cache key together, so the
     // next round's first diagnostics repaint the title even if they match the old ones.
     renderInputExecutionTooltip(side, null);
@@ -3756,19 +3762,17 @@ function renderMatchRunButton() {
     running: "一時停止", paused: "▶ 再開" }[state];
   button.setAttribute("aria-pressed", String(state === "running"));
   button.disabled = matchStarting || matchRoundFinalization !== null || seriesGamePreparing();
-  // Only a person's own round is worth playing over from its first piece. The
-  // button keeps its place otherwise, so the main one stays in the middle.
-  elements["match-restart-game"].dataset.unused = String(selectedHumanSide() === null);
   renderTurnIndicator();
   renderMatchStrip();
 }
 
-/* One strip above the boards says what the match is doing, which round it is on
+/* The strip under the boards says what the match is doing, which round it is on
    and, once it is over, who won. It stays until the next match starts, also in
    a match between bots, whose boards show no result band. */
 function renderMatchStrip() {
   const { state, label, title, detail = null } = matchStripView();
   elements["match-strip"].dataset.state = state;
+  elements["match-strip"].hidden = state === "idle" && !matchStarting;
   setNodeText(elements["match-strip-state"], label);
   setNodeText(elements["match-strip-title"], title);
   if (detail !== null) setNodeText(elements["match-status"], detail);
@@ -3776,8 +3780,10 @@ function renderMatchStrip() {
   elements["match-strip-unsaved"].hidden = unsaved === 0;
   setNodeText(elements["match-strip-unsaved"], unsaved === 0 ? "" : `未保存 ${unsaved}ラウンド`);
   // A step moves a paused match by hand; a 1P match on the legacy path has none.
-  elements["match-step"].disabled = !(matchRunning && !matchAutoplay && !matchStarting && !matchCountingDown() &&
-    matchStepGeneration !== matchGeneration && inputMatchState?.inFlight !== true && (inputModeActive() || human === null));
+  const canStep = state === "paused" && matchRunning && (inputModeActive() || human === null);
+  elements["match-step"].hidden = !canStep;
+  elements["match-step"].disabled = !canStep || matchStepGeneration === matchGeneration || inputMatchState?.inFlight === true;
+  elements["match-restart-game"].hidden = selectedHumanSide() === null || !matchRunning;
   elements["match-restart-game"].disabled = !matchGameRestartable();
   offerRecentMatch();
 }
@@ -3884,12 +3890,12 @@ function renderMatchPath() {
   elements["match-path-json"].setAttribute("aria-pressed", String(!inputMode));
 }
 
-/* The keys in use, under the boards. With nobody playing it says how to. */
+/* Only a human player needs the key bindings under the boards. */
 function renderMatchKeyLine() {
   const key = (action) => formatKeyCode(humanControls.keys[action]);
   elements["match-restart-key"].textContent = key("Reset");
   elements["match-key-line"].textContent = selectedHumanSide() === null
-    ? "LEFT で You (1P) を選ぶと、自分で操作できます"
+    ? ""
     : [`${key("MoveLeft")} ${key("MoveRight")} 移動`, `${key("SoftDrop")} ソフトドロップ`, `${key("HardDrop")} ハードドロップ`,
       `${key("RotateLeft")} 左回転`, `${key("RotateRight")} 右回転`, `${key("Rotate180")} 180度`,
       `${key("Hold")} ホールド`, `${key("Reset")} やり直す`].join("　");
@@ -4008,12 +4014,11 @@ function renderMatchSaveButton() {
     "この対局の記録を .json ファイルで保存します");
 }
 
-/* `null` blocks the button without a reason: nothing is saveable yet, which the
-   enabled state already says once a round ends. A reason keeps the button
-   hoverable through aria-disabled, because a disabled button shows no title in
-   every browser; the click handler honours it. */
+/* No record yet hides the action. A rule or a pending write keeps its
+   explanation visible via aria-disabled and the click handler honours it. */
 function setMatchExportButton(button, blockedReason, enabledTitle) {
   const explained = blockedReason !== "" && blockedReason !== null;
+  button.hidden = blockedReason === null;
   button.disabled = blockedReason === null;
   button.setAttribute("aria-disabled", String(explained));
   button.title = blockedReason === "" ? enabledTitle : blockedReason ?? "";
@@ -4399,25 +4404,22 @@ function renderTurnMatchNote(inputMode) {
       : "OFF のときは、互いが自分のペースで同時に進みます。";
 }
 
-/* The execution path is on the two buttons beside this line, so it leads with it
-   only when that path cannot write its file. The 1P rules live in the human
-   dialog and are summarised under the player instead. */
+/* The closed sheet shows the path and active rules, with export restrictions first. */
 function matchSettingsStateText(inputMode) {
   const parts = [
+    inputMode ? "実時間" : "固定探索",
     `FT${elements["match-count"].value}`,
     `SEED ${elements["match-random-seed"].checked ? "ランダム" : elements["match-seed"].value}`,
-    `手数上限 ${elements["match-unlimited-turns"].checked ? "なし" : elements["match-max-turns"].value}`,
   ];
+  if (!elements["match-unlimited-turns"].checked) parts.push(`手数上限 ${elements["match-max-turns"].value}`);
   if (inputMode) {
     if (ttrmSaveBlockedReason() !== "") parts.unshift(".ttrm 保存不可");
-    return [...parts, `時間で加速 ${onOff(elements["match-time-progression"])}`].join(" · ");
+    if (elements["match-time-progression"].checked) parts.push("時間で加速 ON");
+  } else {
+    if (elements["match-fair-comparison"].checked) parts.push("公平比較 ON");
+    if (elements["match-pre-lock-preview"].checked) parts.push("置く前の表示 ON");
   }
-  return [...parts, `公平比較 ${onOff(elements["match-fair-comparison"])}`,
-    `置く前の表示 ${onOff(elements["match-pre-lock-preview"])}`].join(" · ");
-}
-
-function onOff(checkbox) {
-  return checkbox.checked ? "ON" : "OFF";
+  return parts.join(" · ");
 }
 
 function syncMaxTurnsControl() {

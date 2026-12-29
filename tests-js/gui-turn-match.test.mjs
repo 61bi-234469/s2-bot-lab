@@ -218,7 +218,6 @@ function deck({ checked = true, order = "simultaneous", human = true, inputMode 
     fairComparisonEnabled: () => false,
     inputModeSelected: () => inputMode,
     inputModeActive: () => inputMode,
-    onOff: (control) => (control.checked ? "ON" : "OFF"),
     readBoundedNumber: (id) => Number(elements[id].value),
     ttrmSaveBlockedReason: () => "",
   });
@@ -252,17 +251,18 @@ test("the left human picker summary carries its 1P rules", () => {
   app.elements["match-handicap-garbage"].checked = true;
   app.renderBotSettingsSummary("left");
   assert.equal(app.elements["left-bot-settings-summary"].textContent,
-    "DAS 10F · ターン勝負 1P先行 · 初期ガベージ ON · ストール判定 —");
+    "DAS 10F · ターン勝負 1P先行 · 初期ガベージ ON");
 
   app.elements["match-turn-match"].checked = false;
   app.renderBotSettingsSummary("left");
   assert.equal(app.elements["left-bot-settings-summary"].textContent,
-    "DAS 10F · ターン勝負 OFF · 初期ガベージ ON · ストール判定 2 PPS LINE");
+    "DAS 10F · 初期ガベージ ON · ストール判定 2 PPS LINE");
 
   app.elements["match-handicap-garbage"].checked = false;
   app.elements["match-stall-lock"].checked = false;
   app.renderBotSettingsSummary("left");
-  assert.equal(app.elements["left-bot-settings-summary"].textContent,
+  assert.equal(app.elements["left-bot-settings-summary"].textContent, "DAS 10F");
+  assert.equal(app.elements["left-bot-settings-summary"].title,
     "DAS 10F · ターン勝負 OFF · 初期ガベージ OFF · ストール判定 OFF");
 });
 
@@ -275,7 +275,9 @@ test("the settings bar leaves 1P rules to the human picker summary", () => {
   const playing = deck({ order: "bot-first" });
   playing.renderTurnMatchNote(false);
   assert.doesNotMatch(playing.matchSettingsStateText(false), /ターン勝負|初期ガベージ|ストール/);
-  assert.match(playing.matchSettingsStateText(false), /公平比較 OFF · 置く前の表示 OFF/);
+  assert.equal(playing.matchSettingsStateText(false), "固定探索 · FT1 · SEED ランダム");
+  playing.elements["match-pre-lock-preview"].checked = true;
+  assert.match(playing.matchSettingsStateText(false), /置く前の表示 ON/);
   assert.match(playing.elements["match-turn-note"].textContent, /重力落下もありません/);
   assert.match(playing.elements["match-turn-note"].textContent, /\.json/, "the legacy route keeps its export");
 

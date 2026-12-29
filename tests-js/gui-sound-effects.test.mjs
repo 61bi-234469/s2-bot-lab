@@ -269,11 +269,12 @@ test('a browser without audio leaves the player silent', () => {
 test('SOUND is a masthead preset list, off first and selected, saved with the other preferences', () => {
   const list = markup.match(/<select id="sound-preset"[^>]*>([\s\S]*?)<\/select>/);
   assert.ok(list, 'sound-preset list');
+  assert.match(list[1], /<optgroup label="開発候補">/);
   const options = [...list[1].matchAll(/<option value="([^"]*)"( selected)?>([^<]*)<\/option>/g)]
     .map(([, value, selected, text]) => ({ value, selected: selected !== undefined, text }));
   assert.deepEqual(options, [
     { value: '', selected: true, text: 'なし' },
-    ...GUI_SOUND_PRESETS.map(({ id, label }) => ({ value: id, selected: false, text: label })),
+    ...GUI_SOUND_PRESETS.map(({ id, label }) => ({ value: id, selected: false, text: label.replace("（開発候補）", "") })),
   ]);
   assert.match(markup, /<input id="sound-volume" type="range" min="0" max="100" step="5" value="60"/);
   assert.ok(CONTROL_PREFERENCE_IDS.includes('sound-preset'));

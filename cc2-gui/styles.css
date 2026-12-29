@@ -1,7 +1,6 @@
 /* Early-2000s terminal emulator skin: flat, monospace, 1px rules. No
    gradients, shadows, blur or rounded corners anywhere, so the whole sheet is
-   colour plus borders. The three modes share one column order: setup, a one-row
-   status strip, the boards, one transport, a key line and the details. */
+   colour plus borders. Match setup and start share the top of the deck. */
 :root {
   color-scheme: dark;
   --bg: #0b0b0b;          /* console black */
@@ -37,7 +36,7 @@ small { font-size: 11px; font-weight: 400; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .shell { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; width: min(1176px, 100%); margin: 0 auto; padding: 12px 28px 16px; }
-.masthead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+.masthead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 18px; }
 h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: .06em; }
 /* The prompt marker is the whole masthead ornament. */
 h1::before { content: "> "; color: var(--green); font-weight: 400; }
@@ -45,16 +44,16 @@ h2, .deck-label { margin: 0; color: var(--accent); font-size: 12px; font-weight:
 .header-actions, .sound-controls, .sound-preset { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .sound-preset { gap: 6px; color: var(--muted); }
 .sound-preset select { width: 96px; }
-.sound-controls input[type="range"] { width: 64px; }
+.sound-controls input[type="range"] { width: 64px; accent-color: var(--muted); }
 
 /* Mode tabs. The three modes share the page, so only the selected panel is in
    the document flow. */
-.mode-tabs { flex: 1 1 520px; }
+.mode-tabs { flex: 1 1 100%; }
 .mode-tablist { display: flex; }
-.mode-tab { flex: 1 1 0; display: flex; align-items: baseline; justify-content: center; gap: 8px; min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-bottom: 2px solid var(--line); background: transparent; color: var(--text); font-size: 12px; letter-spacing: .04em; white-space: nowrap; }
+.mode-tab { flex: 1 1 0; display: flex; align-items: baseline; justify-content: center; gap: 8px; min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-bottom: 2px solid var(--line); background: transparent; color: #bdc5bd; font-size: 15px; letter-spacing: .04em; white-space: nowrap; }
 .mode-tab + .mode-tab { border-left: 0; }
-.mode-tab small { color: var(--muted); letter-spacing: 0; }
-.mode-tab[aria-selected="true"] { border-bottom-color: var(--accent); background: #1a1a1a; color: var(--accent); }
+.mode-tab small { color: var(--muted); letter-spacing: 0; font-size: 12px; }
+.mode-tab[aria-selected="true"] { border-bottom-color: var(--text); background: #202420; color: #fff; }
 .mode-panel, .match-deck { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .mode-panel:focus-visible { outline: 1px solid var(--line); outline-offset: 4px; }
 
@@ -86,12 +85,25 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .setup-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 30px; }
 .setup-row > label { flex: none; color: var(--muted); white-space: nowrap; }
 .setup-row > select { flex: 1 1 0; }
-.match-setup { display: grid; grid-template-columns: minmax(0, 320px) 208px minmax(0, 320px); justify-content: center; align-items: center; gap: 6px 16px; }
-.match-setup .bot-picker { gap: 6px; }
-.match-setup .bot-picker > small { font-size: 12px; color: var(--text); white-space: normal; overflow-wrap: anywhere; }
-#match-settings-state { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
-#match-strip { flex-wrap: wrap; }
-#match-strip > .strip-detail { flex-basis: 220px; white-space: normal; overflow-wrap: anywhere; }
+#mode-panel-match .match-deck { border: 1px solid var(--line); background: #0e100f; }
+.match-setup { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; border: 0; border-bottom: 1px solid var(--line); padding: 12px 14px 8px; background: #121512; }
+.match-setup .bot-picker { gap: 4px; }
+.match-setup .bot-picker > small { font-size: 12px; color: #b9c2b9; white-space: normal; overflow-wrap: anywhere; text-align: center; }
+.match-setup select { font-weight: 700; }
+.match-setup select:disabled { opacity: 1; color: var(--muted); }
+.match-setup .setup-row > label { color: var(--text); font-weight: 700; }
+.match-path { display: flex; grid-column: 1 / -1; align-items: center; gap: 8px 16px; border-top: 1px solid var(--line); padding-top: 8px; }
+.match-settings-disclosure { flex: 1; min-width: 0; }
+#match-settings-state { color: #b1bbb1; font-size: 12px; overflow-wrap: anywhere; }
+/* Keep status and secondary actions downstream of the boards. A long
+   result or a warning can wrap without moving either field. */
+#match-strip { flex: 1 1 360px; flex-wrap: wrap; min-height: 0; gap: 2px 10px; border: 0; padding: 0; background: transparent; }
+#match-strip .strip-state { min-width: 0; }
+#match-strip > strong { white-space: normal; overflow-wrap: anywhere; }
+#mode-panel-match .match-fields { --field-inset: 24px; }
+#match-metrics-panel { border-width: 1px 0 0; }
+#match-key-line:empty { display: none; }
+#match-strip > .strip-detail { flex-basis: 120px; white-space: normal; overflow-wrap: anywhere; }
 .setup-value { flex: none; min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; }
 .setup-item > small { overflow: hidden; min-height: 1.45em; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
 
@@ -112,14 +124,11 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .strip-state { flex: none; min-width: 7.5em; color: var(--muted); font-weight: 700; }
 #match-strip[data-state="running"] .strip-state { color: var(--green); }
 #match-strip[data-state="paused"] .strip-state, #match-strip[data-state="starting"] .strip-state { color: var(--accent); }
-#match-strip[data-state="finished"] { border-color: var(--green); }
 #match-strip[data-state="finished"] .strip-state, #match-strip[data-state="finished"] > strong { color: var(--green); }
-#match-strip[data-state="stopped"] { border-color: var(--red); }
 #match-strip[data-state="stopped"] .strip-state { color: var(--red); }
 .strip-unsaved { flex: none; color: var(--accent); }
 
-/* Transport: the same three zones in every mode, with the main action in the
-   middle under the boards and the way to another mode at the right end. */
+/* Secondary match controls, and the analysis and replay transports. */
 .transport { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 .transport-zone { display: flex; flex: 1 1 185px; flex-wrap: wrap; gap: 6px; justify-content: flex-start; }
 .transport-zone-end { justify-content: flex-end; }
@@ -131,17 +140,22 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .transport button.primary:disabled small { color: var(--off); }
 .transport button[aria-pressed="true"]:not(.primary) { border-color: var(--green); color: var(--green); }
 /* The wrapper only groups the match controls: its rows sit in the deck itself. */
-.match-controls { display: contents; }
+.match-controls { padding: 0 12px; }
+.match-controls:has(#match-reset:disabled):has(#match-strip[hidden]),
+.match-controls :is(.transport-main, .match-export-actions):not(:has(button:not([hidden]))) { display: none; }
+.match-controls .transport-zone { flex: 0 0 auto; }
+.match-controls .transport-zone:first-of-type { order: -1; }
+.match-controls .transport-main { order: 0; flex: 0 0 auto; }
 .match-controls .transport button { display: flex; align-items: center; justify-content: center; gap: 7px; height: 38px; }
 .key-line { margin: 0; min-height: 1.45em; color: var(--muted); text-align: center; }
 /* One button drives start, pause and resume, so its colour has to carry the
    state the two separate buttons used to show by being present at all. */
+.match-run-button { width: 176px; min-height: 40px; font-size: 15px; letter-spacing: .04em; }
 .match-run-button[data-state="running"] { border-color: var(--green); color: var(--green); }
 .match-run-button[data-state="running"]:hover:not(:disabled) { background: var(--green); }
 /* The advance button is as wide as its longest line, so AUTO and 1手戻す do not
    shift as the held row changes. */
 #advance-button { width: 230px; }
-#match-restart-game[data-unused="true"] { visibility: hidden; }
 
 /* SINGLE ANALYSIS: the board, and the list beside it at the board's height. */
 .analysis-stage { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, 1.08fr); gap: 10px 20px; align-items: start; }
@@ -262,7 +276,7 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .score-grid small { min-height: 1.45em; overflow-wrap: anywhere; }
 
 /* Match and replay boards share every rule below. */
-.match-fields { position: relative; width: min(100%, clamp(968px, 100vh + 100px, 1040px)); margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); column-gap: 14px; align-items: center; }
+.match-fields { position: relative; width: min(calc(100% - var(--field-inset, 0px)), clamp(968px, 100vh + 100px, 1040px)); margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); column-gap: 14px; align-items: center; }
 /* The 1P start countdown is one flat readout in the middle of the arena, built
    like the deck's other status boxes. Both fields, the NEXT queues and the
    gauges stay readable around it, which is the point of holding the round. */
@@ -342,7 +356,7 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .match-body {
   --available-h: calc(100vh - 440px);
   --board-width: calc(100cqw - 2 * var(--rail-width) - var(--gauge-width) - 3 * var(--match-gap));
-  --match-field-h: clamp(240px, min(var(--available-h), 2 * var(--board-width)), 510px);
+  --match-field-h: clamp(var(--min-field-h, 240px), min(var(--available-h), 2 * var(--board-width)), 510px);
   --match-cell: calc(var(--match-field-h) / 20);
   --mini-cell: calc(var(--match-cell) * .72);
   --rail-width: 90px;
@@ -426,23 +440,65 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .match-metrics dt { overflow: hidden; margin: 0; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .match-metrics dd { overflow: hidden; margin: 0; font-size: 15px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 
+/* Keep all 17 metrics visible in three rows per player on a desktop.
+   Budget for the status/actions even before start. INPUT has three extra
+   rows above the field, so its twenty rows use 20/23 of the free height. */
+@media (min-width: 1176px) {
+  #match-metrics-panel { padding-block: 4px; }
+  #match-metrics-panel .metrics-pair { padding-top: 2px; }
+  #match-metrics-panel .metrics-pair p { margin-bottom: 2px; font-size: 12px; }
+  #match-metrics-panel .match-metrics { grid-template-columns: repeat(6, minmax(0, 1fr)); line-height: 1.2; }
+  #match-metrics-panel .match-metrics > div { padding: 2px 4px; }
+  #match-metrics-panel .match-metrics dt { font-size: 11px; }
+  #mode-panel-match {
+    --match-chrome: 404px;
+    --arena-height: calc(100svh - var(--match-chrome) - var(--keys-height, 0px));
+  }
+  #mode-panel-match:has(#match-key-line:not(:empty)) { --keys-height: 46px; }
+  #mode-panel-match:has(#match-metrics-panel[open]) { --match-chrome: 530px; }
+  /* Reserve one action row so the table stays in place as well. */
+  #mode-panel-match .match-controls:has(#match-reset:disabled):has(#match-strip[hidden]) {
+    display: block;
+    visibility: hidden;
+  }
+  #mode-panel-match .match-body { --available-h: var(--arena-height); }
+  #mode-panel-match .match-body:has(.input-spawn-field) { --available-h: calc(var(--arena-height) * 20 / 23); }
+  #mode-panel-match .mini-next .mini-box { min-height: calc(var(--match-cell) * 2.7); }
+}
+
+/* A scaled desktop can have only 720 CSS pixels of usable height. Tighten
+   the surrounding rows before shrinking the cells or hiding any metrics. */
+@media (min-width: 1176px) and (max-height: 855px) {
+  .shell:has(#mode-panel-match:not([hidden]) #match-metrics-panel[open]) { padding-block: 4px; gap: 4px; }
+  #mode-panel-match:has(#match-metrics-panel[open]) { --match-chrome: 438px; --min-field-h: 228px; }
+  .match-deck:has(#match-metrics-panel[open]) { gap: 4px; }
+  .match-deck:has(#match-metrics-panel[open]) .match-setup { padding-block: 5px; row-gap: 4px; }
+  .match-deck:has(#match-metrics-panel[open]) .match-path { padding-top: 4px; }
+  .match-deck:has(#match-metrics-panel[open]) .match-player header { flex-wrap: nowrap; padding-bottom: 3px; }
+  .match-deck:has(#match-metrics-panel[open]) .player-stats { flex: 0 0 auto; font-size: 11px; }
+  .match-deck:has(#match-metrics-panel[open]) .transport button { height: 32px; }
+  #match-metrics-panel .metrics-pair p { display: none; }
+}
+
 /* MATCH SETTINGS opens as a sheet over the boards, so opening it moves nothing. */
-.match-path { grid-area: 1 / 2; }
-.path-switch { display: flex; }
+.path-switch { display: flex; flex: 1 1 100%; }
 .path-switch button { flex: auto; padding-inline: 5px; white-space: nowrap; background: var(--field); color: var(--muted); }
 .path-switch button + button { border-left: 0; }
-.path-switch button[aria-pressed="true"] { background: #1c1a12; color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.path-switch button[aria-pressed="true"] { background: #242924; color: var(--text); box-shadow: inset 0 -2px var(--text); }
 .path-switch button:disabled { color: var(--off); }
 .path-switch button[aria-pressed="true"]:disabled { color: var(--off); box-shadow: inset 0 0 0 1px var(--line); }
-.match-settings-disclosure > summary { display: flex; align-items: center; justify-content: center; min-height: 26px; padding: 2px 10px; border: 1px solid var(--line); background: #161816; font-weight: 700; cursor: pointer; list-style: none; }
+.match-settings-disclosure > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 16px; min-height: 36px; font-weight: 700; cursor: pointer; list-style: none; }
+.match-settings-disclosure > summary:hover .settings-name { text-decoration: underline; }
 .match-settings-disclosure > summary::-webkit-details-marker { display: none; }
 .settings-name::before { content: "▸ "; }
 .match-settings-disclosure[open] .settings-name::before { content: "▾ "; }
-.match-settings { position: absolute; top: calc(100% + 4px); left: -1px; right: -1px; z-index: 5; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 22px; max-height: 70vh; padding: 12px 14px 14px; overflow-y: auto; border: 1px solid var(--accent); background: var(--panel); }
+.match-settings { position: absolute; top: calc(100% + 4px); left: -1px; right: -1px; z-index: 5; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 22px; max-height: 70vh; padding: 12px 14px 14px; overflow-y: auto; border: 1px solid var(--line); background: var(--panel); }
+.match-settings input[type="checkbox"] { accent-color: var(--text); }
 .match-setting-group > .group-name { margin: 0 0 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
 .match-setting-group-body { display: flex; flex-wrap: wrap; gap: 9px 12px; align-items: flex-end; }
 .match-setting-group-body label, .match-setting { display: grid; gap: 4px; min-width: 0; }
 .match-setting-group-body > label, .match-setting-group-body > .match-setting, .match-setting-dependent > label { flex: 1 1 130px; }
+.match-setting-group-body > .match-setting { flex-basis: 180px; }
 .toggle-setting > span { display: flex; align-items: center; gap: 7px; min-height: 30px; color: var(--text); }
 .match-setting-group-body label { color: var(--muted); }
 .match-setting-dependent { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 6px 12px; padding-top: 8px; border-top: 1px solid var(--line-dim); }
@@ -590,10 +646,7 @@ dialog form { margin: 0; }
 .cell.filled[data-piece="G"] { background: #767c76; }
 .cell.filled[data-piece="P"] { background: #343934; box-shadow: inset 0 0 0 1px #8b928b; }
 
-/* The tab subtitles go first, so the header keeps to one row. */
 @media (max-width: 1100px) {
-  .mode-tab small { display: none; }
-  .mode-tabs { flex-basis: 380px; }
   .match-body { --rail-width: 80px; }
   .match-field-wrap .field-rate-stats { font-size: 13px; }
   .candidate-item { gap: 0 8px; grid-template-columns: 62px minmax(0, 1.5fr) minmax(0, 1fr); }
@@ -602,18 +655,13 @@ dialog form { margin: 0; }
 /* Between a phone and the full width the list goes under the board. */
 @media (max-width: 900px) {
   .shell { padding: 10px 14px 14px; }
-  .mode-tabs { flex-basis: 300px; }
   .sound-preset select { width: 80px; }
   .sound-controls input[type="range"] { width: 48px; }
-  /* The label keeps its name for a screen reader; the row has no space for it. */
-  .sound-preset { font-size: 0; }
-  #match-settings-state { flex-basis: 100%; text-align: left; }
   #analysis-strip { flex-wrap: wrap; }
   #analysis-origin-detail:not(:empty) { order: 5; flex-basis: 100%; }
   .replay-file-info small { white-space: normal; }
-  .match-setup { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .match-path { grid-area: auto / 1 / -1; display: flex; justify-content: center; gap: 8px; }
-  .match-settings-disclosure > summary { min-height: 30px; }
+  .match-setup { gap: 8px 14px; }
+  #mode-panel-match .player-stats { min-height: 2lh; }
   .match-score, .replay-turn-mark { width: 72px; }
   .match-body { --rail-width: 74px; }
   .match-field-wrap .field-rate-stats { font-size: 12px; }
@@ -634,19 +682,26 @@ dialog form { margin: 0; }
   :root { --cell: min(10vw - 17px, 28px); }
   .shell { padding: 8px 8px 14px; }
   .masthead { gap: 8px 10px; justify-content: space-between; }
-  .mode-tabs { order: 3; flex: 1 1 100%; }
-  .mode-tab { padding: 12px 2px; letter-spacing: 0; }
+  .mode-tab { padding: 10px 2px; letter-spacing: 0; font-size: 14px; }
+  .mode-tab small { display: none; }
+  #mode-panel-match .match-fields { --field-inset: 12px; }
   h1 { font-size: 15px; letter-spacing: 0; }
   .sound-preset select { width: 78px; }
   .header-actions { gap: 6px; }
   .sound-controls input[type="range"] { width: 44px; }
-  .setup-item, .setup-item-narrow, .match-path { flex: 1 1 100%; }
+  .setup-item, .setup-item-narrow { flex: 1 1 100%; }
   .setup-panel { gap: 6px 12px; padding: 8px 10px; }
-  .match-setup { grid-template-columns: minmax(0, 1fr); }
+  .match-setup .setup-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 5px; }
+  .match-setup .setup-row > label { grid-column: 1 / -1; font-size: 11px; }
   .match-setup .bot-picker { gap: 2px; }
-  .match-path { flex-wrap: wrap; gap: 4px; }
+  .match-path { gap: 6px; padding-top: 6px; }
+  .match-run-button { width: 154px; }
+  .match-settings-disclosure > summary { column-gap: 10px; }
   #match-settings-state { font-size: 11px; }
-  #match-strip > .strip-detail { order: 0; flex-basis: 190px; font-size: 12px; }
+  #match-strip { order: -2; flex-basis: 100%; font-size: 12px; }
+  #match-strip > .strip-detail { order: 0; flex-basis: 130px; }
+  #mode-panel-match .rail-next { min-height: 7vw; }
+  #mode-panel-match .match-score { min-height: 26px; }
   .strip-state { font-size: 12px; }
   .status-strip > strong:empty { display: none; }
   .status-strip { flex-wrap: wrap; }
@@ -663,7 +718,6 @@ dialog form { margin: 0; }
   .transport-zone-end { margin-left: auto; }
   .dialog-note { flex: 1 1 100%; }
   .transport-main > button { flex: 0 1 auto; }
-  #match-restart-game[data-unused="true"] { display: none; }
   .match-settings { grid-template-columns: minmax(0, 1fr); }
   #replay-swap { margin-left: auto; }
   .replay-file-info { flex: 1 1 100%; order: -1; }
@@ -721,6 +775,20 @@ dialog form { margin: 0; }
   .analysis-transport #advance-button { flex: 1 1 auto; width: auto; min-width: 0; }
 }
 
+@media (max-width: 540px) {
+  .sound-preset { font-size: 0; }
+  .match-path { flex-direction: column; align-items: stretch; }
+  .match-run-button { width: 100%; min-height: 44px; }
+  .match-setup { gap: 6px 8px; padding-inline: 7px; }
+  .match-setup .setup-row { gap: 2px; }
+  .match-setup .setup-row > label { grid-area: 1 / 1; }
+  .match-setup .bot-settings-button { grid-area: 1 / 2; padding: 3px; min-width: 34px; background: transparent; border: 0; }
+  .match-setup .setup-row select { grid-area: 2 / 1 / 3 / -1; padding-inline: 2px; font-size: 12px; }
+  .match-setup .bot-picker > small { font-size: 11px; }
+  .match-settings-disclosure > summary { min-height: 32px; }
+  .match-controls { padding-inline: 6px; }
+}
+
 @media (max-width: 375px) {
   .transport button { padding-inline: 2px; }
   .transport-main { flex-wrap: wrap; }
@@ -731,5 +799,4 @@ dialog form { margin: 0; }
   .sound-controls { gap: 4px; }
   .sound-controls input[type="range"] { width: 36px; }
   .rail-hold { grid-template-columns: 30px 36px minmax(0, 1fr); }
-  .mode-tab { font-size: 11px; }
 }
