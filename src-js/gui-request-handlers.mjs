@@ -772,7 +772,16 @@ export function applyQualifiedCc2Suggestion({ type, engine, state, moves }) {
   const resolved = resolveQualifiedStaticCc2Submission(createS2AmountOnlyDecisionRequest({
     sessionKey: "analysis", state, moves, type, engine,
   }));
-  const transition = applyTransition(state, { kind: "placement", placement: resolved.placement }, state.rulesetId);
+  return verifiedAnalysisPlacement({ engineId: type, state, placement: resolved.placement });
+}
+
+/**
+ * What the analysis deck needs of one decided placement: the Simulator's
+ * transition, the move in the GUI's shape, and the referee's evaluation of it.
+ * A host-only analysis extension answers `/api/suggest` with this as well.
+ */
+export function verifiedAnalysisPlacement({ engineId, state, placement }) {
+  const transition = applyTransition(state, { kind: "placement", placement }, state.rulesetId);
   if (transition.legality?.legal !== true) {
     return fail(422, { status: "unsupported", reasons: [transition.legality?.reason ?? "illegal"], transition: null });
   }
@@ -780,13 +789,13 @@ export function applyQualifiedCc2Suggestion({ type, engine, state, moves }) {
   // transition or its score back into the amount-only resolver.
   const features = extractEvaluationFeatures(transition);
   return ok({ status: "degraded", transition,
-    move: canonicalPlacementToGuiMove(resolved.placement, transition.lockResult.spin),
+    move: canonicalPlacementToGuiMove(placement, transition.lockResult.spin),
     comparison: {
       status: "degraded", reasons: ["movement-model-unavailable"],
-      engineId: type, positionFingerprint: fullStateKey(state), rulesetId: state.rulesetId,
+      engineId, positionFingerprint: fullStateKey(state), rulesetId: state.rulesetId,
       evaluator: evaluatorModelIdentity(), scoreSemantics: EVALUATION_SCORE_SEMANTICS,
       features, score: scoreEvaluationFeatures(features),
-      witness: { placement: resolved.placement },
+      witness: { placement },
     } });
 }
 

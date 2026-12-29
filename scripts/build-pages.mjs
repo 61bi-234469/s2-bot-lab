@@ -20,6 +20,7 @@ const shared = new Map([
   ["/shared/replay-timeline.mjs", resolve(repo, "src-js/replay/replay-timeline.mjs")],
   ["/shared/replay-analysis-position.mjs", resolve(repo, "src-js/replay/replay-analysis-position.mjs")],
   ["/shared/replay-ir-validation.mjs", resolve(repo, "src-js/replay/replay-ir-validation.mjs")],
+  ["/shared/replay-opponent-screen.mjs", resolve(repo, "src-js/replay/replay-opponent-screen.mjs")],
 ]);
 
 await mkdir(site, { recursive: true });

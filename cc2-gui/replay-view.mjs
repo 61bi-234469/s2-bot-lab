@@ -29,6 +29,7 @@ import {
 } from "./field-render.mjs";
 import { calculatePlayerMetrics } from "./player-metrics.mjs";
 import { replayAnalysisPosition, replayAnalysisTurn } from "/shared/replay-analysis-position.mjs";
+import { replayOpponentScreen } from "/shared/replay-opponent-screen.mjs";
 import { FIELD_HEIGHT, FIELD_WIDTH, pieceName } from "/shared/pieces.mjs";
 import { validateReplayIRDocument } from "/shared/replay-ir-validation.mjs";
 import { garbageViewAt, killerGarbageOf } from "/shared/replay-garbage.mjs";
@@ -574,9 +575,21 @@ function analyzeCurrentTurn() {
   analyzed = { document: ir, round: roundIndex, playerId: player.id, turn };
   analyzeHandler({
     position: result.position,
+    opponent: opponentScreenOf(player, turn),
+    document: ir,
     source: { fileName, playerName: playerName(player), round: roundIndex + 1, generated: ir.meta.origin === "s2-bot-lab-generated",
       optionWarnings: player.optionWarnings?.length ?? 0 },
   });
+}
+
+/* The other player's screen when `turn` was decided, for an analysis
+   bot that reads it. A replay it cannot be read from is analysed without one. */
+function opponentScreenOf(player, turn) {
+  try {
+    return replayOpponentScreen(player, opponentPlayer(), turn);
+  } catch {
+    return null;
+  }
 }
 
 /** The turns before and after the analysed one: `{ turn, ready, reason }` or

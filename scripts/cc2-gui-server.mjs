@@ -2,13 +2,14 @@ import { closeSync, createReadStream, existsSync, fstatSync, openSync, readFileS
 import { createServer } from "node:http";
 import { randomUUID, createHash } from "node:crypto";
 import { extname, normalize, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 
 import { createCc2Session, requestCc2Suggestion } from "../src-js/cc2-bridge.mjs";
 import { createCc2WasmWorkerSession } from "../src-js/cc2-wasm-worker-session.mjs";
 import { createGuiInputMatchHandlers } from '../src-js/gui-input-match.mjs';
-import { applyQualifiedCc2Suggestion } from "../src-js/gui-request-handlers.mjs";
+import { applyQualifiedCc2Suggestion, verifiedAnalysisPlacement } from "../src-js/gui-request-handlers.mjs";
 import { analysisCandidateCount, championAnalysisCandidates, decideWithRootChildValues } from "../src-js/champion-analysis-candidates.mjs";
 import { assertChampionParameters, createChampionProfile, createChampionRequest, f14CoreEngineId, f14CoreVersionName, isF14CoreType, resolveChampionDecision } from "../src-js/champion-parameters.mjs";
 import { BOT_PARAMETER_DEFINITIONS, defaultBotParameters } from "../src-js/bot-parameters.mjs";
@@ -332,7 +333,11 @@ const SHARED_MODULES = new Map([
   ["/shared/replay-timeline.mjs", "../src-js/replay/replay-timeline.mjs"],
   ["/shared/replay-analysis-position.mjs", "../src-js/replay/replay-analysis-position.mjs"],
   ["/shared/replay-ir-validation.mjs", "../src-js/replay/replay-ir-validation.mjs"],
+  ["/shared/replay-opponent-screen.mjs", "../src-js/replay/replay-opponent-screen.mjs"],
+  // replay-opponent-screen.mjs imports the lab's one projection from the directory above its own.
+  ["/opponent-screen-observation.mjs", "../src-js/opponent-screen-observation.mjs"],
 ]);
+const analysisExtension = await loadAnalysisExtension(options.analysisExtension);
 const runId = randomUUID();
 let nextRequestId = 1;
 let matchSession = null;
@@ -409,6 +414,16 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === "POST" && request.url === "/api/suggest") {
       const body = await readJson(request);
+      if (analysisExtension?.ids.has(body.engine)) {
+        // The page hands the screen and its frame over only for a replay position it has not moved on from.
+        const state = guiStateToCanonical(body.state);
+        const { placement, info } = await analysisExtension.suggest({ engine: body.engine, state,
+          opponentScreen: body.opponentScreen ?? null, decisionFrame: body.decisionFrame ?? null });
+        const verified = verifiedAnalysisPlacement({ engineId: body.engine, state, placement });
+        if (verified.status !== 200) return sendJson(response, verified.status, verified.body);
+        return sendJson(response, 200, { engine: { botType: body.engine, engineId: body.engine }, info,
+          suggestion: { moves: [verified.body.move] }, verification: verified.body });
+      }
       const engine = requireCc2Engine(body.engine ?? "cc2-raw");
       if (engine.f14Compat) {
         const parameters = nativeChampionParameters(normalizeBotParameters(engine.botType, body.parameters));
@@ -751,6 +766,7 @@ const server = createServer(async (request, response) => {
               execution: createChampionProfile(defaultBotParameters(engine.botType), engine.botType) } : {}),
           })),
           { id: "human", available: true, ...botParameterCapability("human") },
+          ...(analysisExtension?.bots() ?? []),
         ],
       });
     }
@@ -1269,6 +1285,33 @@ async function closeCc2MatchSessions(session) {
   if(failures.length)throw new AggregateError(failures,'GUI engine cleanup failed');
 }
 
+/* A host-only analysis bot (`--analysis-extension=MODULE`): the module is
+   imported by its path, so it is no part of the published GUI. Its bots answer
+   `/api/suggest` and nothing else: they are in no match list (assertBotType)
+   and in no INPUT profile, and an id that one of those knows is refused. */
+async function loadAnalysisExtension(file) {
+  if (file === null) return null;
+  const extension = await import(pathToFileURL(file).href);
+  if (!Array.isArray(extension.bots) || typeof extension.suggest !== "function" || typeof extension.close !== "function") {
+    throw new Error("analysis extension needs bots, suggest and close");
+  }
+  for (const bot of extension.bots) {
+    if (typeof bot.id !== "string" || typeof bot.label !== "string" || typeof bot.summary !== "string") throw new Error("analysis extension bot needs id, label and summary");
+    if (bot.id in cc2Engines || bot.id in BOT_PARAMETER_DEFINITIONS || isInputBotType(bot.id) || ["human", "s2-simple", "bot-list"].includes(bot.id)) {
+      throw new Error(`analysis extension bot ${bot.id} has the id of a GUI bot`);
+    }
+  }
+  return {
+    ids: new Set(extension.bots.map((bot) => bot.id)),
+    bots: () => extension.bots.map(({ id, label, description = "", summary }) => {
+      const reason = extension.unavailableReason?.() ?? null;
+      return { id, label, description, summary, analysisOnly: true, experimental: true, available: reason === null, reason, parameters: [] };
+    }),
+    suggest: extension.suggest,
+    close: extension.close,
+  };
+}
+
 function assertBotType(value) {
   if (!["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion", "s2-simple", "human"].includes(value)) throw new Error(`unsupported match bot ${value}`);
   if (value in cc2Engines) requireCc2Engine(value);
@@ -1549,6 +1592,7 @@ function parseArguments(args) {
   const f14WasmArgument = args.find((arg) => arg.startsWith("--f14-wasm="));
   const spikeWasmArgument = args.find((arg) => arg.startsWith("--spike-wasm="));
   const portArgument = args.find((arg) => arg.startsWith("--port="));
+  const analysisExtensionArgument = args.find((arg) => arg.startsWith("--analysis-extension="));
   const executableSuffix = process.platform === "win32" ? ".exe" : "";
   const rawFallback = fileURLToPath(new URL(
     `../bot/cold-clear-2-upstream/target/release/cold-clear-2-upstream${executableSuffix}`,
@@ -1595,7 +1639,8 @@ function parseArguments(args) {
     "../bot/cc2-spike-wasm/target/wasm32-unknown-unknown/release/cc2_spike_wasm.wasm", import.meta.url)));
   const port = Number(portArgument?.slice("--port=".length) ?? 4173);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("port must be an integer from 1 to 65535");
-  return { rawBinary, chouhyBinary, s2Binary, f14ChampionBinary, f14Wasm, f14InputWasm, spikeWasm, port };
+  const analysisExtension = analysisExtensionArgument === undefined ? null : resolve(analysisExtensionArgument.slice("--analysis-extension=".length));
+  return { rawBinary, chouhyBinary, s2Binary, f14ChampionBinary, f14Wasm, f14InputWasm, spikeWasm, port, analysisExtension };
 }
 
 async function readJson(request) {

@@ -237,6 +237,13 @@ let analysisOrigin = null;
 const REPLAY_ANALYSIS_BOT = "cc2-s2-champion";
 let replayAnalysisBot = null;
 let normalAnalysisBot = null;
+/* A host may report bots for SINGLE ANALYSIS alone (`analysisOnly`): they are
+   experiments of that host, listed in no match and with no parameters. One is
+   in use only while the viewer has chosen it by hand: it is never stored,
+   never remembered for a replay or for the way back from one, and never what
+   the page selects by itself. `ordinaryAnalysisBot` is the last other choice. */
+let ordinaryAnalysisBot = elements["analysis-bot"].value;
+const analysisOnlyBot = (id) => botCapabilities.get(id)?.analysisOnly === true;
 let matchRunning = false;
 let matchAutoplay = false;
 /* Only true while a start request is in flight, which is the one moment the
@@ -331,7 +338,11 @@ for (const id of [...CONTROL_PREFERENCE_IDS, ...TOGGLE_PREFERENCE_IDS]) {
   elements[id].addEventListener(elements[id] instanceof HTMLDetailsElement ? "toggle" : "change", savePreferences);
 }
 elements["analysis-bot"].addEventListener("change", () => {
-  if (analysisOrigin !== null) replayAnalysisBot = elements["analysis-bot"].value;
+  const chosen = elements["analysis-bot"].value;
+  if (!analysisOnlyBot(chosen)) {
+    ordinaryAnalysisBot = chosen;
+    if (analysisOrigin !== null) replayAnalysisBot = chosen;
+  }
   stopAutoplay();
   renderAnalysisEngineIdentity();
   positionChanged();
@@ -545,7 +556,8 @@ function savePreferences() {
     localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify({
       mode,
       controls: Object.fromEntries(CONTROL_PREFERENCE_IDS.map((id) =>
-        [id, id === "analysis-bot" && normalAnalysisBot !== null ? normalAnalysisBot : elements[id].value])),
+        [id, id !== "analysis-bot" ? elements[id].value
+          : normalAnalysisBot ?? (analysisOnlyBot(elements[id].value) ? ordinaryAnalysisBot : elements[id].value)])),
       toggles: Object.fromEntries(TOGGLE_PREFERENCE_IDS.map((id) => [id, elements[id].open ?? elements[id].checked])),
       botParameters,
       humanControls,
@@ -634,6 +646,8 @@ async function loadBotCapabilities() {
     }];
   }));
   botCapabilities = byId;
+  if (!analysisOnlyBot(elements["analysis-bot"].value)) ordinaryAnalysisBot = elements["analysis-bot"].value;
+  renderAnalysisOnlyOptions(capabilities.bots.filter((bot) => bot.analysisOnly === true));
   for (const selectId of ["analysis-bot", "left-bot", "right-bot"]) {
     const select = elements[selectId];
     for (const option of select.options) {
@@ -667,11 +681,12 @@ async function loadBotCapabilities() {
     const select = elements[selectId];
     if (select.selectedOptions[0]?.disabled) {
       // 1P leads the menu for discoverability, but a missing bot still falls back to a bot.
-      const available = [...select.options].filter((option) => !option.disabled);
+      const available = [...select.options].filter((option) => !option.disabled && !analysisOnlyBot(option.value));
       select.value = (available.find((option) => option.value !== "human") ?? available[0])?.value ?? "";
     }
   }
-  const unavailable = [...byId.values()].filter((bot) => bot.available === false && bot.inputAvailable !== true);
+  if (!analysisOnlyBot(elements["analysis-bot"].value)) ordinaryAnalysisBot = elements["analysis-bot"].value;
+  const unavailable = [...byId.values()].filter((bot) => bot.available === false && bot.inputAvailable !== true && bot.analysisOnly !== true);
   if (unavailable.length > 0) {
     elements["match-bot-note"].hidden = false;
     elements["match-bot-note"].textContent = `いま使えない bot: ${unavailable.map((bot) => `${bot.label}（${bot.reason}）`).join("、")}`;
@@ -1395,6 +1410,7 @@ function scheduleAnalysis() {
 async function analyze(generation) {
   analysisStale = false;
   const engine = elements["analysis-bot"].value;
+  const chosen = elements["analysis-bot"].selectedOptions[0];
   const count = candidateCount();
   // Every request receives a clone of this one position. Never read the
   // mutable live game again after the first request has started.
@@ -1404,6 +1420,8 @@ async function analyze(generation) {
   const currentPiece = game.queue[0] ?? null;
   setStatus("thinking", "計算中");
   try {
+    // Only where the page had to leave an analysis-only bot and no bot of this host can run.
+    if (chosen?.disabled === true) throw new Error(chosen.dataset.reason || "この実行環境では利用できません");
     const startedAt = performance.now();
     const [reference, proposal] = await Promise.all([
       requestSimpleAnalysis(s2Snapshot, count),
@@ -1452,9 +1470,10 @@ async function analyze(generation) {
 // What a proposer publishes is its own decision: the deterministic upstream
 // ports answer with the single move they play, so the heading reports how many
 // came back and this line how they are ordered and what they cost.
-function candidateStatus(rows, count, { rootChildValues, search }) {
+function candidateStatus(rows, count, { rootChildValues, search, note = null }) {
   const refused = rows.filter((row) => row.verification === null).length;
   const parts = [];
+  if (note !== null) parts.push(note);
   if (rootChildValues !== null) parts.push("CC2 の評価順");
   else if (rows.some((row) => Number.isInteger(row.ai?.cc2Rank))) parts.push("CC2 の順位順");
   if (rows.length < count) parts.push(`この bot が返したのは ${rows.length}手`);
@@ -1601,12 +1620,19 @@ function reset() {
 /* REPLAY's ANALYZE hands over the position its left player faced before the
    turn on screen. The board changes exactly as a RESET would change it, and the
    first one also puts the replay bot in place of the normal scenario's. */
-function openReplayPositionInAnalysis({ position, source }) {
+function openReplayPositionInAnalysis({ position, source, opponent = null, document: replay = null }) {
   if (analysisOrigin === null) {
-    normalAnalysisBot = elements["analysis-bot"].value;
+    normalAnalysisBot = analysisOnlyBot(elements["analysis-bot"].value) ? ordinaryAnalysisBot : elements["analysis-bot"].value;
     selectAnalysisBot(replayAnalysisBot ?? REPLAY_ANALYSIS_BOT);
+    leaveAnalysisOnlyBot();
+  } else if (analysisOrigin.document !== replay && analysisOnlyBot(elements["analysis-bot"].value)) {
+    // Another replay than the one an analysis-only bot was picked for: the pick does not carry over to it.
+    selectAnalysisBot(replayAnalysisBot ?? REPLAY_ANALYSIS_BOT);
+    leaveAnalysisOnlyBot();
   }
-  analysisOrigin = { position, source };
+  // `opponent`: the other player's screen when this turn was decided, for a bot that reads it.
+  // `document`: the replay the position is of, by identity.
+  analysisOrigin = { position, source, opponent, document: replay };
   reset();
   selectMode("analysis");
 }
@@ -1615,6 +1641,7 @@ function closeAnalysisOrigin() {
   analysisOrigin = null;
   if (normalAnalysisBot !== null) selectAnalysisBot(normalAnalysisBot);
   normalAnalysisBot = null;
+  leaveAnalysisOnlyBot();
   reset();
   // The button that was just pressed is hidden now.
   elements["advance-button"].focus({ preventScroll: true });
@@ -1625,7 +1652,39 @@ function selectAnalysisBot(botType) {
   const option = [...elements["analysis-bot"].options].find((entry) => entry.value === botType);
   if (option === undefined || option.disabled) return;
   elements["analysis-bot"].value = botType;
+  if (!analysisOnlyBot(botType)) ordinaryAnalysisBot = botType;
   renderAnalysisEngineIdentity();
+}
+
+/* Where the page selects the analysis bot by itself and the bot it wanted
+   cannot run, an analysis-only bot must not be what stays selected: the first
+   ordinary bot this host can run takes its place, or with none the first
+   ordinary one, which `analyze` then declines to ask. */
+function leaveAnalysisOnlyBot() {
+  if (!analysisOnlyBot(elements["analysis-bot"].value)) return;
+  const ordinary = [...elements["analysis-bot"].options].filter((option) => !analysisOnlyBot(option.value));
+  const next = ordinary.find((option) => !option.disabled) ?? ordinary[0];
+  elements["analysis-bot"].value = next?.value ?? "";
+  if (next !== undefined) ordinaryAnalysisBot = next.value;
+  renderAnalysisEngineIdentity();
+}
+
+/* The host's analysis-only bots, in a group of their own at the end of the
+   SINGLE ANALYSIS list. The match lists never get them. */
+function renderAnalysisOnlyOptions(bots) {
+  const select = elements["analysis-bot"];
+  select.querySelector("optgroup[data-analysis-only]")?.remove();
+  if (bots.length === 0) return;
+  const group = document.createElement("optgroup");
+  group.label = "実験（この host だけ）";
+  group.dataset.analysisOnly = "true";
+  for (const bot of bots) {
+    const option = document.createElement("option");
+    option.value = bot.id;
+    option.textContent = bot.label;
+    group.append(option);
+  }
+  select.append(group);
 }
 
 function analyzeNeighbour(direction) {
@@ -1732,6 +1791,12 @@ function positionChanged() {
 
 function renderAnalysisEngineIdentity() {
   const botType = elements["analysis-bot"].value;
+  if (analysisOnlyBot(botType)) {
+    elements["think-ms"].disabled = true;
+    elements["think-ms"].title = botCapabilities.get(botType).summary;
+    renderAnalysisSettingsSummary();
+    return;
+  }
   const fixed = botCapabilities.get(botType)?.fixedDecision === true;
   elements["think-ms"].disabled = fixed;
   elements["think-ms"].title = fixed
@@ -1742,6 +1807,11 @@ function renderAnalysisEngineIdentity() {
 
 function renderAnalysisSettingsSummary() {
   const botType = elements["analysis-bot"].value;
+  if (analysisOnlyBot(botType)) {
+    elements["analysis-bot-summary"].textContent = botCapabilities.get(botType).summary;
+    elements["analysis-settings-note"].textContent = "この bot では使いません";
+    return;
+  }
   const fixed = botCapabilities.get(botType)?.fixedDecision === true;
   elements["analysis-bot-summary"].textContent = fixed
     ? `既定設定で判断 · ${defaultBotParameters(botType).selectionLimit.toLocaleString("en-US")} selections`
@@ -1775,6 +1845,7 @@ function candidateName(index) {
    publish moves only: each is verified here, and the move the bot plays is
    verified the way THINK always verified it, then marked as its choice. */
 async function requestAnalysisRows(engine, cc2State, s2State, count) {
+  if (analysisOnlyBot(engine)) return requestAnalysisOnlyRow(engine, s2State);
   const fixed = botCapabilities.get(engine)?.fixedDecision === true;
   const response = await requestSuggestion(engine, cc2State, s2State, fixed ? { candidates: count } : {});
   const body = await response.json();
@@ -1796,6 +1867,25 @@ async function requestAnalysisRows(engine, cc2State, s2State, count) {
   if (at >= 0) rows[at] = { ...rows[at], ...chosen };
   else rows.unshift(chosen);
   return { rows, rootChildValues: null, search: body.suggestion.move_info ?? null };
+}
+
+/* An analysis-only bot answers with the one move it plays, already verified by
+   its host. It is sent the position, and on a replay position that has not
+   been moved on from, the opponent's screen of that turn with its frame; the
+   requests of every other bot stay as they are. */
+async function requestAnalysisOnlyRow(engine, s2State) {
+  const seen = analysisOriginIsOnBoard() ? analysisOrigin.opponent : null;
+  const response = await fetch("/api/suggest", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ engine, state: s2State,
+      ...(seen?.screen ? { opponentScreen: seen.screen, decisionFrame: seen.decisionFrame } : {}) }),
+  });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error ?? refusalOf(body) ?? `HTTP ${response.status}`);
+  if (body.verification?.transition?.legality?.legal !== true) throw new Error("この bot の手を検証できませんでした");
+  return { rows: [{ move: body.suggestion.moves[0], verification: body.verification, ai: { selected: true } }],
+    rootChildValues: null, search: null, note: typeof body.info?.version === "string" ? body.info.version : null };
 }
 
 /* An S2 selector (cc2-s2-*) is handed the engine's whole list and answers with

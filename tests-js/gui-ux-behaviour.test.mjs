@@ -264,10 +264,11 @@ test("a wrong value on a hidden 1P tab opens that tab instead of blocking the sa
 
 test("a replay position brings the current champion and leaves the normal bot choice alone", () => {
   const app = run({ analysisOrigin: null, normalAnalysisBot: null, replayAnalysisBot: null, REPLAY_ANALYSIS_BOT: "cc2-s2-champion",
+    ordinaryAnalysisBot: "cc2-raw", analysisOnlyBot: () => false,
     elements: { "analysis-bot": { value: "cc2-raw", options: [{ value: "cc2-raw" }, { value: "cc2-s2-champion" }, { value: "off", disabled: true }] },
       "advance-button": { focus() {} } },
     reset() {}, selectMode() {}, renderAnalysisEngineIdentity() {} },
-  "openReplayPositionInAnalysis", "closeAnalysisOrigin", "selectAnalysisBot");
+  "openReplayPositionInAnalysis", "closeAnalysisOrigin", "selectAnalysisBot", "leaveAnalysisOnlyBot");
   const bot = () => app.elements["analysis-bot"].value;
   app.openReplayPositionInAnalysis({ position: {}, source: {} });
   assert.deepEqual([bot(), app.normalAnalysisBot], ["cc2-s2-champion", "cc2-raw"]);
