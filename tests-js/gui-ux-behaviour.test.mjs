@@ -85,7 +85,7 @@ test("game keys stay with the page unless a person is playing on the match tab",
       actionForCode: (_controls, key) => ({ Space: "HardDrop", Escape: "Reset" })[key] ?? null,
       selectedHumanSide: () => "left", matchCountingDown: () => false, humanInputEnabled: () => true,
       requestHumanMatchRestart: () => { calls.restarts += 1; }, startHumanAction: (action) => calls.started.push(action),
-      elements: { "bot-settings-dialog": { open: false }, "help-dialog": { open: false }, "unsaved-dialog": { open: false } },
+      elements: { "bot-settings-dialog": { open: false }, "help-dialog": { open: false } },
       ...state }, "isKeyboardEditingTarget", "handleHumanKeyDown");
     app.handleHumanKeyDown({ code, target, preventDefault() { calls.prevented += 1; } });
     return calls;
@@ -120,39 +120,22 @@ test("Escape closes the settings sheet wherever the focus is, before it can rest
   assert.match(source, /window\.addEventListener\("keydown", closeMatchSettingsOnEscape, \{ capture: true \}\);/);
 });
 
-test("rounds nobody saved are asked about before they are dropped", async () => {
-  const listeners = [];
-  const dialog = { returnValue: "", shown: 0, showModal() { this.shown += 1; },
-    addEventListener(_type, listener) { listeners.push(listener); } };
+test("the strip counts the completed rounds a save would still write", () => {
   const app = run({ matchSeries: { rounds: [{ executedTtrm: { text: "{}" } }, { executedTtrm: { text: "{}" } }, {}], savedRounds: 0 },
-    ttrmSaveBlockedReason: () => "", selectedExportFormat: () => "ttrm",
-    elements: { "unsaved-dialog": dialog, "unsaved-dialog-title": {} },
-    saveMatchExport: async () => {
-      if (app.saves) app.matchSeries.savedRounds = 2;
-      return app.saves;
-    }, saves: true },
-  "unsavedMatchRounds", "confirmUnsavedRounds");
-  let proceeded = 0;
-  const answer = async (returnValue) => {
-    app.confirmUnsavedRounds(() => { proceeded += 1; });
-    dialog.returnValue = returnValue;
-    await listeners.pop()();
-    return proceeded;
-  };
+    ttrmSaveBlockedReason: () => "", selectedExportFormat: () => "ttrm" }, "unsavedMatchRounds");
   assert.equal(app.unsavedMatchRounds(), 2, "a round without a file is not one to save");
-  assert.equal(await answer(""), 0, "backing out keeps everything");
-  assert.match(app.elements["unsaved-dialog-title"].textContent, /^2ラウンド/);
-  assert.equal(await answer("discard"), 1);
-  app.saves = false;
-  assert.equal(await answer("save"), 1, "a save that failed does not go on");
-  app.saves = true;
-  assert.equal(await answer("save"), 2);
-  const shown = dialog.shown;
-  app.confirmUnsavedRounds(() => { proceeded += 1; });
-  assert.deepEqual([dialog.shown, proceeded], [shown, 3], "nothing unsaved, nothing asked");
+  app.matchSeries.savedRounds = 2;
+  assert.equal(app.unsavedMatchRounds(), 0);
   app.matchSeries.savedRounds = 0;
   app.ttrmSaveBlockedReason = () => "blocked";
   assert.equal(app.unsavedMatchRounds(), 0, "rules that rule the file out leave nothing to save");
+});
+
+test("a finished match gives way to a new one without a question", () => {
+  const calls = [];
+  run({ matchStarting: false, matchRoundFinalization: null, seriesGamePreparing: () => false, matchSeriesActive: () => false,
+    sound: { play: (name) => calls.push(name) }, startMatch: () => calls.push("start") }, "toggleMatchRun").toggleMatchRun();
+  assert.deepEqual(calls, ["confirm", "start"]);
 });
 
 test("a save that fails keeps the match and its rounds, and says so to whoever asked", async () => {
@@ -177,24 +160,24 @@ test("a save that fails keeps the match and its rounds, and says so to whoever a
   }
 });
 
-test("RESET counts the round whose record is still being put together", async () => {
+test("RESET drops the match without asking, once the round's record is in", async () => {
   const order = [];
   let settle;
   const app = run({ matchGeneration: 4, matchRoundFinalization: new Promise((resolve) => { settle = resolve; }),
     elements: { "match-status": {} }, sound: { play() {} }, pauseMatchAutoplay: () => order.push("pause"), renderMatchStatus() {},
-    confirmUnsavedRounds: (proceed) => { order.push("ask"); proceed(); }, resetMatch: () => order.push("reset") }, "requestMatchReset");
+    resetMatch: () => order.push("reset") }, "requestMatchReset");
   const pressed = app.requestMatchReset();
   await Promise.resolve();
-  assert.deepEqual(order, ["pause"], "nothing is asked or dropped before the record is in");
+  assert.deepEqual(order, ["pause"], "nothing is dropped before the record is in");
   settle();
   await pressed;
-  assert.deepEqual(order, ["pause", "ask", "reset"]);
+  assert.deepEqual(order, ["pause", "reset"]);
 
   app.matchRoundFinalization = Promise.resolve();
   const replaced = app.requestMatchReset();
   app.matchGeneration += 1;
   await replaced;
-  assert.deepEqual(order.slice(3), ["pause"], "a match that was replaced meanwhile is left alone");
+  assert.deepEqual(order.slice(2), ["pause"], "a match that was replaced meanwhile is left alone");
 });
 
 test("the restart button works only while a game is on the boards", () => {
