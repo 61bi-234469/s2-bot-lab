@@ -4,13 +4,35 @@ import assert from "node:assert/strict";
 import { createGame, toS2GuiState } from "../cc2-gui/game.mjs";
 import {
   canonicalPlacementToGuiMove,
+  isNoMoveAnswer,
   simpleAnalysisToVerification,
 } from "../cc2-gui/analysis-proposal.mjs";
 import {
   cc2MoveToCanonicalPlacement,
   guiStateToCanonical,
 } from "../src-js/cc2-s2-adapter.mjs";
+import { NO_SUGGESTED_MOVE_MESSAGE } from "../src-js/proposal-outcome.mjs";
+import { applyPublicCompatDecision, createPublicCompatRequest } from "../src-js/public-compat-request.mjs";
 import { analyzeSimpleS2FinalPlacements } from "../src-js/simple-s2-bot.mjs";
+
+test("a bot without a move is told apart from a failed analysis, in the words the hosts use", () => {
+  const state = guiStateToCanonical(toS2GuiState(createGame()));
+  const request = createPublicCompatRequest(state, { requestId: "analysis-1" });
+  const errorOf = (reason) => {
+    try {
+      applyPublicCompatDecision(state, request, { type: "f14_decision", schemaVersion: 1, requestId: request.requestId,
+        positionId: request.positionId, generation: request.generation, profileId: request.execution.profileId,
+        boundaryAudit: { externalStrategicReselectCalls: 0, legacyF14SelectionCalls: 0, legacyF14RescueCalls: 0 }, status: "error", reason,
+        selectedMove: null });
+    } catch (error) { return error.message; }
+    return null;
+  };
+  assert.equal(errorOf("deadline"), "public compat error: deadline");
+  assert.equal(isNoMoveAnswer(errorOf("empty-candidates")), true);
+  assert.equal(isNoMoveAnswer(NO_SUGGESTED_MOVE_MESSAGE), true);
+  assert.equal(isNoMoveAnswer(errorOf("deadline")), false);
+  assert.equal(isNoMoveAnswer("HTTP 500"), false);
+});
 
 test("canonical placements round-trip through the GUI-only TBP projection", () => {
   const rotations = ["spawn", "right", "reverse", "left"];
