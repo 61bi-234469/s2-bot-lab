@@ -25,6 +25,7 @@ import {
 } from "../src-js/proposal-outcome.mjs";
 import { attachS2SubmissionFingerprint } from "../src-js/s2-f12-amount-only-post-tank-solvency-rescue-selector.mjs";
 import { guiStateToCanonical } from "../src-js/cc2-s2-adapter.mjs";
+import { questionState } from "../src-js/nn-analysis-request.mjs";
 import { invokeAnalysis } from "../src-js/analysis-api.mjs";
 import {
   compareSamePositionCandidates,
@@ -415,8 +416,9 @@ const server = createServer(async (request, response) => {
     if (request.method === "POST" && request.url === "/api/suggest") {
       const body = await readJson(request);
       if (analysisExtension?.ids.has(body.engine)) {
-        // The page hands the screen and its frame over only for a replay position it has not moved on from.
-        const state = guiStateToCanonical(body.state);
+        // The page hands the screen and its frame over only for a replay position it has not moved on from. The position is
+        // checked here, cell by cell: the extension gets the canonical state, in which the cells are one string already.
+        const state = questionState(body.state);
         const { placement, info } = await analysisExtension.suggest({ engine: body.engine, state,
           opponentScreen: body.opponentScreen ?? null, decisionFrame: body.decisionFrame ?? null });
         const verified = verifiedAnalysisPlacement({ engineId: body.engine, state, placement });

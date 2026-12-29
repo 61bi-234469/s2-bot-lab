@@ -74,6 +74,7 @@ function validatePlayer(player, roundIndex, playerIndex) {
   frame(player.terminal.frame, `${label}.terminal.frame`);
   if (player.terminal.frame < previousFrame) fail(`${label}.terminal precedes its last lock`);
   validatePoint(player.terminal, `${label}.terminal`);
+  validateChangePoints(player.visual, `${label}.visual`);
   player.garbageEvents.forEach((event, index) => {
     object(event, `${label}.garbageEvents[${index}]`);
     frame(event.frame, `${label}.garbageEvents[${index}].frame`);
@@ -83,6 +84,24 @@ function validatePlayer(player, roundIndex, playerIndex) {
     if (!Number.isSafeInteger(event.iid) && typeof event.iid !== "string") fail(`${label}.garbage event iid is invalid`);
     if (!Number.isSafeInteger(event.amount) || event.amount < 0) fail(`${label}.garbage event amount is invalid`);
   });
+}
+
+/** The recorded changes, which are looked up by their frames. An older record has none, or not all four lists. */
+function validateChangePoints(visual, label) {
+  if (visual === undefined || visual === null) return;
+  object(visual, label);
+  for (const key of ["active", "boards", "queues", "garbage"]) {
+    const points = visual[key];
+    if (points === undefined) continue;
+    if (!Array.isArray(points)) fail(`${label}.${key} must be an array`);
+    let previousFrame = -1;
+    points.forEach((point, index) => {
+      object(point, `${label}.${key}[${index}]`);
+      frame(point.frame, `${label}.${key}[${index}].frame`);
+      if (point.frame < previousFrame) fail(`${label}.${key} are not monotone`);
+      previousFrame = point.frame;
+    });
+  }
 }
 
 function validatePoint(point, label) {

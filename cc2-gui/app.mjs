@@ -34,6 +34,7 @@ import {
 } from "/shared/bot-parameters.mjs";
 import { canonicalPlacementToGuiMove } from "./analysis-proposal.mjs";
 import { MULTITHREAD_UNAVAILABLE_EVENT, multithreadIsolationState } from "./isolation.mjs";
+import { NN_ANALYSIS_STATUS_EVENT } from "./nn-analysis.mjs";
 import {
   CANDIDATE_COUNT_LIMIT,
   championCandidateRowsForDeck,
@@ -647,7 +648,7 @@ async function loadBotCapabilities() {
   }));
   botCapabilities = byId;
   if (!analysisOnlyBot(elements["analysis-bot"].value)) ordinaryAnalysisBot = elements["analysis-bot"].value;
-  renderAnalysisOnlyOptions(capabilities.bots.filter((bot) => bot.analysisOnly === true));
+  renderAnalysisOnlyOptions(capabilities.bots.filter((bot) => bot.analysisOnly === true), capabilities.runtime?.mode === "static-wasm" ? "実験" : "実験（この host だけ）");
   for (const selectId of ["analysis-bot", "left-bot", "right-bot"]) {
     const select = elements[selectId];
     for (const option of select.options) {
@@ -696,6 +697,10 @@ async function loadBotCapabilities() {
   // A saved MULTITHREAD bot on a page that is not isolated is turned OFF.
   for (const side of BOT_SIDES) applyMultithreadIsolation(side);
   window.addEventListener(MULTITHREAD_UNAVAILABLE_EVENT, turnOffUnavailableMultithread);
+  // What an analysis-only bot downloads before its first answer is said where that answer will be described.
+  window.addEventListener(NN_ANALYSIS_STATUS_EVENT, ({ detail }) => {
+    if (analyzing && analysisOnlyBot(elements["analysis-bot"].value)) setCandidateStatus(detail.text ?? "—");
+  });
 }
 
 function openBotSettings(side) {
@@ -1671,12 +1676,12 @@ function leaveAnalysisOnlyBot() {
 
 /* The host's analysis-only bots, in a group of their own at the end of the
    SINGLE ANALYSIS list. The match lists never get them. */
-function renderAnalysisOnlyOptions(bots) {
+function renderAnalysisOnlyOptions(bots, label) {
   const select = elements["analysis-bot"];
   select.querySelector("optgroup[data-analysis-only]")?.remove();
   if (bots.length === 0) return;
   const group = document.createElement("optgroup");
-  group.label = "実験（この host だけ）";
+  group.label = label;
   group.dataset.analysisOnly = "true";
   for (const bot of bots) {
     const option = document.createElement("option");

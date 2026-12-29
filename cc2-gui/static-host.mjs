@@ -2,7 +2,10 @@ import { createGuiRequestHandlers } from "../src-js/gui-request-handlers.mjs";
 import { inputDecisionFingerprint as amountOnlyDecisionFingerprint } from "../src-js/input-decision-request.mjs";
 import { compileSpikeWasm, createSpikeWorkerPool, webWorkerSpikePort } from "../src-js/spike-wasm-client.mjs";
 import { importedMemoryLimits } from "../src-js/cc2-wasm-threads.mjs";
+import { BOT_ID, BOT_LABEL } from "../src-js/nn-analysis-request.mjs";
+import { ARM, SETTINGS } from "../src-js/nn-search-bridge.mjs";
 import { MULTITHREAD_UNAVAILABLE_EVENT } from "./isolation.mjs";
+import { createNnClient, downloadSize } from "./nn-analysis.mjs";
 
 let installed = false;
 
@@ -15,7 +18,8 @@ export function installStaticTransport() {
   const nativeFetch = window.fetch.bind(window);
   const wasmAvailable = typeof Worker === "function" && typeof WebAssembly === "object";
   const cc2 = wasmAvailable ? createStaticCc2Runtime() : null;
-  const handlers = createGuiRequestHandlers({ cc2, rgSpikePool: wasmAvailable ? createStaticRgSpikePool() : null });
+  const handlers = createGuiRequestHandlers({ cc2, rgSpikePool: wasmAvailable ? createStaticRgSpikePool() : null,
+    nnAnalysis: wasmAvailable ? createStaticNnAnalysis() : null });
   window.addEventListener("pagehide", () => { void cc2?.closeSessions(); void handlers.dispose?.(); }, { once: true });
   window.fetch = async (input, init) => {
     // The GUI's own calls (a path string, GET or POST, a string body, plain headers) skip the Request and Response
@@ -562,4 +566,16 @@ export function createStaticRgSpikePool({ WorkerType = globalThis.Worker, worker
     const workerUrl = versioned("./spike-worker.bundle.js");
     return createSpikeWorkerPool({ wasm: await module, workers, startWorker: () => webWorkerSpikePort(workerUrl, WorkerType) });
   };
+}
+
+/** The experimental network bot of SINGLE ANALYSIS, or null in a build without its parts (scripts/build-pages.mjs). */
+export function createStaticNnAnalysis({ assets = globalThis.__CC2_NN_ASSETS__ ?? null, WorkerType = globalThis.Worker } = {}) {
+  if (assets === null) return null;
+  return { arm: ARM, ask: createNnClient({ assets, WorkerType }).ask, bot: {
+    id: BOT_ID,
+    label: BOT_LABEL,
+    description: "自己対戦で学習した網です。2 人のリプレイから開いた局面だけに、相手の画面も見て答えます。強さは未確認です",
+    // One line under the list, cut where it ends: the size of the download comes first.
+    summary: `初回に${downloadSize(assets.bytes)} をダウンロード · ${SETTINGS.visits} 訪問 · 強さは未確認`,
+  } };
 }

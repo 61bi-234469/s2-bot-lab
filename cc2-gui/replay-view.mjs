@@ -583,10 +583,13 @@ function analyzeCurrentTurn() {
 }
 
 /* The other player's screen when `turn` was decided, for an analysis
-   bot that reads it. A replay it cannot be read from is analysed without one. */
+   bot that reads it. A replay it cannot be read from is analysed without one,
+   and so is a room of more than two: no one of the others is the opponent. */
 function opponentScreenOf(player, turn) {
+  const { players } = currentRound();
+  const opponent = players.length === 2 && players[0].id !== players[1].id ? opponentPlayer() : undefined;
   try {
-    return replayOpponentScreen(player, opponentPlayer(), turn);
+    return replayOpponentScreen(player, opponent, turn);
   } catch {
     return null;
   }

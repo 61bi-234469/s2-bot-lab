@@ -1,14 +1,40 @@
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+// Builds the static GUI for Pages.
+//   node scripts/build-pages.mjs [--out=_site] [--nn-model=target/nn-browser/model/net.onnx] [--nn-runtime=node_modules/onnxruntime-web]
+// The experimental network bot of SINGLE ANALYSIS is part of the site only when --nn-model is the network and --nn-runtime the
+// version of onnxruntime-web named below.
+// --out is written into, not replaced: other than _site it has to be new, empty, or marked by an earlier build as its output
+// (OUTPUT_MARKER). It may not overlap what the build reads, and there may be no link in it.
+import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { BACKENDS } from "../cc2-gui/nn-worker.mjs";
 import { preparePagesIndex } from "../src-js/pages-index.mjs";
+import { checkOutputDirectory } from "./assemble-site.mjs";
 import { THREADED_WASM_ARTIFACT, checkThreadedWasm } from "./build-wasm-threads.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const site = resolve(repo, "_site");
+const option = (name, fallback) => resolve(process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3) ?? resolve(repo, fallback));
+const site = option("out", "_site");
+/** This script's own place in the repository, ignored by git. It needs no marker, so the files served from it are the site's alone. */
+const OWN_PLACE = site === resolve(repo, "_site");
+/** What says that any other directory is an output of this script: this file with this text. */
+const OUTPUT_MARKER = ".s2-pages-build", OUTPUT_MARKER_TEXT = "This directory is an output of scripts/build-pages.mjs, which replaces files in it.\n";
+/** The network of the experimental analysis bot, which is not in the repository: another file is never put into a site. */
+const NN_MODEL = option("nn-model", "target/nn-browser/model/net.onnx");
+const NN_MODEL_SHA256 = "5757789b137c3adaea480d51de2d59607e1141982d9eec545ade09a2dd31d6c4";
+/** What computes it. Where package.json does not name it, it is a local part as well:
+ *    npm install --no-save onnxruntime-web@1.31.1 */
+const NN_RUNTIME = option("nn-runtime", "node_modules/onnxruntime-web");
+const NN_RUNTIME_VERSION = "1.31.1";
+const NN_RUNTIME_MANIFEST = resolve(NN_RUNTIME, "package.json");
+const runtimeFile = (file) => resolve(NN_RUNTIME, "dist", file);
+/** Its search, built from this repository. */
+const NN_SEARCH = resolve(repo, "bot/s2-nn-search-wasm/target/wasm32-unknown-unknown/release/s2_nn_search_wasm.wasm");
+/** The host takes no file above this size. */
+const HOST_FILE_LIMIT = 25 * 1024 * 1024;
 const forbidden = /^(?:node:|fs$|path$|crypto$|child_process$|util$|url$)/;
 const shared = new Map([
   ["/shared/input-bot-contract.mjs", resolve(repo, "src-js/input-bot-contract.mjs")],
@@ -23,8 +49,12 @@ const shared = new Map([
   ["/shared/replay-opponent-screen.mjs", resolve(repo, "src-js/replay/replay-opponent-screen.mjs")],
 ]);
 
+await checkOutput();
 await mkdir(site, { recursive: true });
-// The service worker earlier builds copied for MULTITHREAD; the output directory is reused, so drop a leftover copy.
+if (!OWN_PLACE) await writeFile(resolve(site, OUTPUT_MARKER), OUTPUT_MARKER_TEXT);
+// The output directory is reused. The network bot's parts of an earlier build go before anything that can fail, so that no
+// failed build leaves them behind (buildNnParts puts them back), and with them the service worker earlier builds copied for MULTITHREAD.
+await rm(resolve(site, "nn"), { recursive: true, force: true });
 await rm(resolve(site, "coi-sw.js"), { force: true });
 const workerPath = resolve(site, "cc2-worker.bundle.js");
 await build({
@@ -76,6 +106,8 @@ const workerVersion = createHash("sha256").update(await readFile(workerPath)).up
 const spikeWasmBytes = await readFile(resolve(repo, "bot/cc2-spike-wasm/target/wasm32-unknown-unknown/release/cc2_spike_wasm.wasm"));
 const spikeWasmSha256 = createHash("sha256").update(spikeWasmBytes).digest("hex");
 const spikeVersion = createHash("sha256").update(await readFile(spikeWorkerPath)).update(spikeWasmBytes).digest("hex").slice(0, 12);
+const licenses = await readFile(resolve(repo, "THIRD_PARTY_LICENSES.md"), "utf8");
+const { assets: nnAssets, wasm: nnWasm } = await buildNnParts();
 const appPath = resolve(site, "app.bundle.js");
 const result = await build({
   entryPoints: [resolve(repo, "cc2-gui/static-entry.mjs")],
@@ -86,7 +118,8 @@ const result = await build({
   metafile: true,
   minify: true,
   define: { "globalThis.__CC2_WORKER_VERSION__": JSON.stringify(workerVersion),
-    "globalThis.__CC2_SPIKE_VERSION__": JSON.stringify(spikeVersion), "globalThis.__CC2_SPIKE_WASM_SHA256__": JSON.stringify(spikeWasmSha256) },
+    "globalThis.__CC2_SPIKE_VERSION__": JSON.stringify(spikeVersion), "globalThis.__CC2_SPIKE_WASM_SHA256__": JSON.stringify(spikeWasmSha256),
+    "globalThis.__CC2_NN_ASSETS__": JSON.stringify(nnAssets) },
   plugins: [{
     name: "pages-browser-boundary",
     setup(buildApi) {
@@ -112,7 +145,6 @@ for (const input of Object.keys(result.metafile.inputs)) {
   const rest = input.slice(index + marker.length).split("/");
   nodeModulePackages.add(rest[0].startsWith("@") ? `${rest[0]}/${rest[1]}` : rest[0]);
 }
-const licenses = await readFile(resolve(repo, "THIRD_PARTY_LICENSES.md"), "utf8");
 for (const packageName of nodeModulePackages) {
   if (!licenses.includes(packageName)) throw new Error(`missing third-party notice for bundled package ${packageName}`);
 }
@@ -145,6 +177,84 @@ if (existsSync(THREADED_WASM_ARTIFACT)) {
   await writeFile(resolve(site, "cold_clear_2_s2_threads.wasm"), bytes);
   wasm.push({ name: "cold_clear_2_s2_threads", bytes: bytes.length, sha256: threaded.sha256, imports: threaded.imports.length });
 }
-await writeFile(resolve(site, "THIRD_PARTY_LICENSES.txt"), `${licenses}\n\nBundled package inputs (generated):\n${[...nodeModulePackages].sort().map((name) => `- ${name}`).join("\n")}\n`);
+wasm.push(...nnWasm);
+await writeFile(resolve(site, "THIRD_PARTY_LICENSES.txt"), `${licenses}\n\nBundled package inputs (generated):\n${[...nodeModulePackages].sort().map((name) => `- ${name}`).join("\n")}\n${nnAssets === null ? "" : "\nCopied package files (generated):\n- onnxruntime-web (nn/ort/)\n"}`);
 await writeFile(resolve(site, "wasm-manifest.json"), `${JSON.stringify(wasm, null, 2)}\n`);
-console.log(JSON.stringify({ site, nodeModulePackages: [...nodeModulePackages].sort(), wasm }));
+console.log(JSON.stringify({ site, nodeModulePackages: [...nodeModulePackages].sort(), wasm, nn: nnAssets }));
+
+/** Ends the build, before it has written or deleted anything, when --out is no place for a site. */
+async function checkOutput() {
+  const sources = ["THIRD_PARTY_LICENSES.md", "bot", "cc2-gui", "fixtures", "node_modules", "rulesets", "scripts", "src-js"].map((path) => resolve(repo, path));
+  // The network's files one by one as well: a link below the package can lead into the output, where they would be deleted.
+  const files = Object.values(BACKENDS).flatMap(({ entry, mjs, wasm: binary }) => [entry, mjs, binary].map(runtimeFile));
+  checkOutputDirectory(site, [...sources, NN_MODEL, NN_SEARCH, NN_RUNTIME, NN_RUNTIME_MANIFEST, ...files]);
+  if (!existsSync(site)) return;
+  if (!(await stat(site)).isDirectory()) throw new Error(`${site} is not a directory`);
+  if (!OWN_PLACE && (await readdir(site)).length > 0) {
+    const marker = resolve(site, OUTPUT_MARKER);
+    if (!lstatSync(marker, { throwIfNoEntry: false })?.isFile() || await readFile(marker, "utf8") !== OUTPUT_MARKER_TEXT) {
+      throw new Error(`${site} is not empty and is not marked as an earlier page build (${OUTPUT_MARKER}): name a new or empty directory`);
+    }
+  }
+  // Written through, a link would change a file outside the site.
+  // A file with a second name (a hard link) as well: its other name can lie outside the site.
+  const link = (await readdir(site, { recursive: true, withFileTypes: true }))
+    .find((entry) => entry.isSymbolicLink() || (entry.isFile() && lstatSync(join(entry.parentPath, entry.name)).nlink > 1));
+  if (link !== undefined) throw new Error(`${join(link.parentPath, link.name)} is a link: the build writes no site through one`);
+}
+
+/**
+ * The parts of the experimental network bot, all of them in nn/, which is empty here: its worker, the search WASM, the network,
+ * and the files of onnxruntime-web as the package has them (its threads load their own file again, so a bundle would break
+ * them). Without the network of NN_MODEL_SHA256 and onnxruntime-web of NN_RUNTIME_VERSION there are none, and the site and its
+ * bots are those of a build that never had them. With both, any other part that is missing or wrong ends the build.
+ */
+async function buildNnParts() {
+  const out = resolve(site, "nn");
+  const network = existsSync(NN_MODEL) ? await readFile(NN_MODEL) : null, digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const { name, version, license } = existsSync(NN_RUNTIME_MANIFEST) ? JSON.parse(await readFile(NN_RUNTIME_MANIFEST, "utf8")) : {};
+  const without = [];
+  if (network === null) without.push(`${NN_MODEL} is missing`);
+  else if (digest(network) !== NN_MODEL_SHA256) without.push(`${NN_MODEL} is not the network this build names`);
+  if (name !== "onnxruntime-web" || version !== NN_RUNTIME_VERSION) {
+    without.push(`${NN_RUNTIME} is ${version === undefined ? "missing" : `${name} ${version}`} (npm install --no-save onnxruntime-web@${NN_RUNTIME_VERSION})`);
+  }
+  if (without.length > 0) {
+    console.warn(`no experimental network bot in this site: ${without.join("; ")}`);
+    return { assets: null, wasm: [] };
+  }
+  const files = new Map([["net.onnx", network]]), wasm = [];
+  await build({ entryPoints: [resolve(repo, "cc2-gui/nn-worker.mjs")], bundle: true, platform: "browser", format: "esm", outfile: resolve(out, "nn-worker.bundle.js"), minify: true,
+    plugins: [{ name: "nn-worker-browser-boundary", setup(buildApi) { buildApi.onResolve({ filter: /.*/ }, (args) => {
+      if (forbidden.test(args.path)) throw new Error(`network worker bundle cannot resolve Node dependency ${args.path} from ${args.importer}`);
+      return undefined;
+    }); } }] });
+  const worker = await readFile(resolve(out, "nn-worker.bundle.js"));
+  const search = await readFile(NN_SEARCH);
+  if (WebAssembly.Module.imports(await WebAssembly.compile(search)).length !== 0) throw new Error("s2_nn_search_wasm.wasm has imports");
+  files.set("search.wasm", search);
+  wasm.push({ name: "nn/search", bytes: search.length, sha256: digest(search), imports: 0 });
+
+  // These files do not pass through the bundler, whose inputs the notices are otherwise checked against.
+  const notice = licenses.replaceAll("\r\n", "\n").split("\n## ").find((section) => section.startsWith(`\`${name}\` ${version}\n`));
+  if (license !== "MIT" || !["Copyright (c) Microsoft Corporation", "Permission is hereby granted", "THE SOFTWARE IS PROVIDED"].every((part) => notice?.includes(part))) {
+    throw new Error(`missing third-party notice with the license text for copied package ${name} ${version}`);
+  }
+  const bytes = {};
+  for (const [backend, { entry, mjs, wasm: binary }] of Object.entries(BACKENDS)) {
+    for (const file of [entry, mjs, binary]) files.set(`ort/${file}`, await readFile(runtimeFile(file)));
+    bytes[backend] = worker.length + ["net.onnx", "search.wasm", `ort/${entry}`, `ort/${mjs}`, `ort/${binary}`].reduce((sum, file) => sum + files.get(file).length, 0);
+    const module = await WebAssembly.compile(files.get(`ort/${binary}`));
+    wasm.push({ name: `nn/ort/${binary.replace(/\.wasm$/u, "")}`, bytes: files.get(`ort/${binary}`).length, sha256: digest(files.get(`ort/${binary}`)), imports: WebAssembly.Module.imports(module).length });
+  }
+  for (const [file, content] of [["nn-worker.bundle.js", worker], ...files]) {
+    if (content.length > HOST_FILE_LIMIT) throw new Error(`nn/${file} has ${content.length} bytes, more than the host takes`);
+  }
+  const all = createHash("sha256").update(worker);
+  for (const [file, content] of files) {
+    all.update(file).update(content);
+    await mkdir(dirname(resolve(out, file)), { recursive: true });
+    await writeFile(resolve(out, file), content);
+  }
+  return { assets: { version: all.digest("hex").slice(0, 12), bytes }, wasm };
+}
