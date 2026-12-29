@@ -3,6 +3,7 @@ import { createInputReplaySession } from './replay/ttrm-simulator.mjs';
 import { inputExecutionOptions, INPUT_EXECUTION_PROFILE } from './replay/engine-config.mjs';
 import { resolveQualifiedInputSubmission } from './s2-input-public-resolver.mjs';
 import { PIECE } from './replay/pieces.mjs';
+import { projectOpponentScreenObservation } from './opponent-screen-observation.mjs';
 
 const ROUNDS = new WeakMap();
 
@@ -88,6 +89,12 @@ export function createInputExecutionRound({ seed, ids = ['left', 'right'], handl
       const index = ids.indexOf(id);
       if (index < 0 || status !== 'active') throw new Error('active input round player required');
       return sessions[index].publicB2b();
+    },
+    // What `id` may read of its opponent: the opponent as the screen shows it at this frame.
+    opponentScreenObservation(id) {
+      const index = ids.indexOf(id);
+      if (index < 0 || status !== 'active') throw new Error('active input round player required');
+      return projectOpponentScreenObservation(sessions[1 - index].refereeView(), frame);
     },
     plan(id, { moves, type = 'cc2-s2-f14', engineId = type }, budget) {
       const { decision, movement } = round.publicState(id);

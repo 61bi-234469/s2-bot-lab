@@ -32,6 +32,10 @@ const entryPoints = [
   // the page's spike worker (cc2-gui/spike-worker.mjs) is bundled by build-pages.mjs.
   "scripts/rg-wasm/node-spike-worker.mjs",
   "cc2-gui/spike-worker.mjs",
+  // The experimental network bot of SINGLE ANALYSIS: its worker is bundled by build-pages.mjs and started by URL.
+  "cc2-gui/nn-worker.mjs",
+  // The positions on which the tests check what that bot may know.
+  "scripts/nn-analysis-cases.mjs",
   // Timing-free F14 response comparison shared by the champion WASM tests.
   "scripts/f14-response-comparator.mjs",
   "scripts/cs1.mjs",
@@ -55,6 +59,8 @@ const sharedBrowserModules = [
   "src-js/replay/replay-timeline.mjs",
   "src-js/replay/replay-analysis-position.mjs",
   "src-js/replay/replay-ir-validation.mjs",
+  "src-js/replay/replay-opponent-screen.mjs",
+  "src-js/opponent-screen-observation.mjs",
 ];
 const fixedAssets = [
   ".gitattributes",
@@ -69,6 +75,14 @@ const fixedAssets = [
   "THIRD_PARTY_LICENSES.md",
   "fixtures/benchmark/search-v1.json",
   "fixtures/tuning/cc2-s2-initial-weight-grid.json",
+  // The network bot's search: what bot/s2-nn-search-wasm includes of the self-play crate, by name and nothing more of it.
+  "bot/s2-nn-selfplay/src/convert.rs",
+  "bot/s2-nn-selfplay/src/env.rs",
+  "bot/s2-nn-selfplay/src/kicks.rs",
+  "bot/s2-nn-selfplay/src/moves.rs",
+  "bot/s2-nn-selfplay/src/search.rs",
+  "bot/s2-nn-selfplay/src/trace.rs",
+  "bot/s2-nn-selfplay/src/view.rs",
   // Compiled into the F14 core (`include_str!` in f14_compat/transport.rs).
   "fixtures/tuning/cc2-s2-r3-core-allspin-v1-candidate.json",
   "fixtures/tuning/cc2-s2-s1a-mini-spin-single-06.json",
@@ -104,6 +118,8 @@ const allowedTrees = [
   "bot/cold-clear-2-chouhy/",
   // The spike-stress WASM of RG (EXPERIMENTAL), built by the Pages workflow.
   "bot/cc2-spike-wasm/",
+  // The search WASM of the experimental network bot.
+  "bot/s2-nn-search-wasm/",
   "bot/instant-wasm-safe/",
   // parking_lot_core with a WASI thread parker, patched in by scripts/build-wasm-threads.mjs.
   "bot/parking-lot-core-wasi/",
