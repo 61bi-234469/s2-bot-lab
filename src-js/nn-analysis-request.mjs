@@ -54,13 +54,20 @@ export function screenRefusal(screen, decisionFrame, positionFrame) {
   return null;
 }
 
+/** An opponent for a position that has none: an empty field, no attack and no chain, with the pieces of the asking player,
+ * whom a real game deals the same sequence. It is an assumption, so the answer has to say so. */
+function assumedOpponent(current, next) {
+  return { board: [], current: { piece: current }, hold: null, next: next.slice(0, 5), pendingRows: 0, b2b: 0, combo: 0 };
+}
+
 /**
  * The request line of one position for the search `arm` names, without its id: `{ request, network, refusal }`. `network`
  * is "O" when the screen goes along and "A" when it does not; `refusal` then says why. Own incoming garbage goes as two row counts, the
  * opponent as the observation with its frame set to the lock clock that the search expects (pieces * 60), after the
- * real frames were compared above.
+ * real frames were compared above. With `assumeOpponent` a position without a screen gets the assumed one above, so network
+ * O answers it too: `assumed` is then true. A screen that was handed over and refused is never replaced.
  */
-export function request({ state, opponentScreen = null, decisionFrame = null, arm }) {
+export function request({ state, opponentScreen = null, decisionFrame = null, arm, assumeOpponent = false }) {
   const pieces = state.time.piecesPlaced;
   if (!Number.isSafeInteger(pieces) || pieces < 0 || pieces > MAX_PIECES) throw new Error(`この bot が扱えるのは ${MAX_PIECES + 1} 手目までの局面です`);
   if (state.pieces.holdAvailable !== true) throw new Error("この bot は HOLD が使える局面だけを扱います");
@@ -69,9 +76,10 @@ export function request({ state, opponentScreen = null, decisionFrame = null, ar
   const { hold } = state.pieces, next = state.pieces.known.slice(0, 14);
   if (!(hold === null || piece(hold)) || !next.every(piece) || !cells(state.board.cells)) throw new Error(MALFORMED);
   const incoming = projectS2AmountOnlyIncomingSnapshot(state);
-  const refusal = screenRefusal(opponentScreen, decisionFrame, state.time.logicalFrame);
-  const s = opponentScreen;
-  return { network: refusal === null ? "O" : "A", refusal, request: {
+  const assumed = assumeOpponent && (opponentScreen === null || opponentScreen === undefined) && next.length >= 5;
+  const refusal = assumed ? null : screenRefusal(opponentScreen, decisionFrame, state.time.logicalFrame);
+  const s = assumed ? assumedOpponent(state.pieces.current, next) : opponentScreen;
+  return { network: refusal === null ? "O" : "A", refusal, assumed, request: {
     arm, pieces, opponentB2b: refusal === null ? s.b2b : 0, sent: Array(8).fill(0),
     before: { cells: state.board.cells.replace(/_+$/u, ""), queue: [state.pieces.current, ...next].join(""), hold,
       holdAvailable: true, b2b: state.chain.b2b, combo: state.chain.combo, pendingRows: incoming.pendingRows, dueThisLockRows: incoming.dueThisLockRows },

@@ -163,13 +163,13 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
   async function suggestNetworkMove(body) {
     try {
       const engineId = nnAnalysis.bot.id, state = questionState(body.state);
-      const { request, refusal } = networkRequest({ state, opponentScreen: body.opponentScreen ?? null, decisionFrame: body.decisionFrame ?? null, arm: nnAnalysis.arm });
-      if (refusal !== null) return fail(422, { error: "この bot は相手の画面が分かる局面だけに答えます。2 人のリプレイの「局面を解析」で開いた、動かしていない局面で使ってください" });
+      const { request, refusal, assumed } = networkRequest({ state, assumeOpponent: true, opponentScreen: body.opponentScreen ?? null, decisionFrame: body.decisionFrame ?? null, arm: nnAnalysis.arm });
+      if (refusal !== null) return fail(422, { error: "渡された相手の画面がこの局面のものと確かめられないため、計算しませんでした" });
       const answer = await nnAnalysis.ask(request);
       const verified = verifiedAnalysisPlacement({ engineId, state, placement: placementOf(answer.move, state) });
       if (verified.status !== 200) return verified;
       return ok({ engine: { botType: engineId, engineId },
-        info: { name: "s2-nn-search-wasm", version: `網 O（相手の画面あり）· ${answer.visits} 訪問 · ${answer.backend}`,
+        info: { name: "s2-nn-search-wasm", version: `網 O（${assumed ? "相手は空の盤面と仮定" : "相手の画面あり"}）· ${answer.visits} 訪問 · ${answer.backend}`,
           network: "O", visits: answer.visits, evaluations: answer.evaluations, backend: answer.backend, experimental: true },
         suggestion: { moves: [verified.body.move] }, verification: verified.body });
     } catch (error) { return fail(422, { error: messageOf(error) }); }
