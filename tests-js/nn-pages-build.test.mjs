@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 
 import { BOT_ID } from "../src-js/nn-analysis-request.mjs";
 
-const NETWORK = "target/nn-browser/model/net.onnx", RUNTIME = "node_modules/onnxruntime-web", HOST_FILE_LIMIT = 26_214_400;
+const NETWORK = "target/nn-browser/public/net.onnx", RUNTIME = "node_modules/onnxruntime-web", NOTICES = "target/nn-browser/public/ThirdPartyNotices.txt", HOST_FILE_LIMIT = 26_214_400;
 const wasm = (crate, name) => `bot/${crate}/target/wasm32-unknown-unknown/release/${name}.wasm`;
 const missing = (files) => { const gone = files.filter((file) => !existsSync(file)); return gone.length > 0 && `not built or not here: ${gone.join(", ")}`; };
 // Where package.json does not name onnxruntime-web, it is installed beside the locked packages.
@@ -23,14 +23,14 @@ const MARKER = ".s2-pages-build", MARKER_TEXT = "This directory is an output of 
 const SITE = [MARKER, "THIRD_PARTY_LICENSES.txt", "app.bundle.js", "cc2-s2-spawn-integrity-substrate-v2.json", "cc2-s2-spin-value-aligned.json", "cc2-wasm-thread.bundle.js", "cc2-worker.bundle.js",
   "cc2_spike_wasm.wasm", "cold_clear_2_chouhy.wasm", "cold_clear_2_s2.wasm", "cold_clear_2_s2_threads.wasm", "cold_clear_2_upstream.wasm", "index.html", "inlay-v1.wav", "og-image.png",
   "spike-worker.bundle.js", "styles.css", "wasm-manifest.json"];
-const NN = ["net.onnx", "nn-worker.bundle.js", "ort/ort-wasm-simd-threaded.jspi.mjs", "ort/ort-wasm-simd-threaded.jspi.wasm", "ort/ort-wasm-simd-threaded.mjs", "ort/ort-wasm-simd-threaded.wasm",
+const NN = ["net.onnx", "nn-worker.bundle.js", "ort/ThirdPartyNotices.txt", "ort/ort-wasm-simd-threaded.jspi.mjs", "ort/ort-wasm-simd-threaded.jspi.wasm", "ort/ort-wasm-simd-threaded.mjs", "ort/ort-wasm-simd-threaded.wasm",
   "ort/ort.jspi.min.mjs", "ort/ort.wasm.min.mjs", "search.wasm"].map((file) => `nn/${file}`);
 
 const filesOf = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
   .map((entry) => join(entry.parentPath, entry.name).slice(dir.length + 1).replaceAll("\\", "/")).sort();
 const withoutThreads = (files) => files.filter((file) => file !== "cold_clear_2_s2_threads.wasm");
-function build(out, { network, runtime } = {}) {
-  return spawnSync(process.execPath, ["scripts/build-pages.mjs", `--out=${out}`, ...(network === undefined ? [] : [`--nn-model=${network}`]), ...(runtime === undefined ? [] : [`--nn-runtime=${runtime}`])], { encoding: "utf8", windowsHide: true });
+function build(out, { network, runtime, notices } = {}) {
+  return spawnSync(process.execPath, ["scripts/build-pages.mjs", `--out=${out}`, ...(network === undefined ? [] : [`--nn-model=${network}`]), ...(runtime === undefined ? [] : [`--nn-runtime=${runtime}`]), ...(notices === undefined ? [] : [`--nn-notices=${notices}`])], { encoding: "utf8", windowsHide: true });
 }
 function built(out, parts) {
   const run = build(out, parts);
@@ -185,7 +185,7 @@ test("a file in the output with a second name outside it is not written through"
   }
 });
 
-const PARTS = [...SITE_WASM, NETWORK, wasm("s2-nn-search-wasm", "s2_nn_search_wasm")];
+const PARTS = [...SITE_WASM, NETWORK, NOTICES, wasm("s2-nn-search-wasm", "s2_nn_search_wasm")];
 test("after a site with the bot, one without the network, onnxruntime-web, or with another of either has nothing of it", { skip: [missing(PARTS), noRuntime].filter(Boolean).join("; ") || false }, async (t) => {
   const dir = directory(t), out = join(dir, "site"), other = join(dir, "other.onnx"), older = join(dir, "older"), bytes = readFileSync(NETWORK);
   bytes[bytes.length >> 1] ^= 1;
@@ -200,13 +200,17 @@ test("after a site with the bot, one without the network, onnxruntime-web, or wi
     const bots = await listedBy(out);
     assert.equal(bots.length, 18);
     assert.deepEqual([bots.at(-1).id, bots.at(-1).analysisOnly, bots.at(-1).available], [BOT_ID, true, true]);
-    assert.match(bots.at(-1).summary, /約 40〜43 MB/u);
-    // onnxruntime-web is there as its package has it, with its license.
-    for (const file of NN.filter((name) => name.startsWith("nn/ort/"))) assert.deepEqual(readFileSync(join(out, file)), readFileSync(join(RUNTIME, "dist", file.slice(7))), file);
+    assert.match(bots.at(-1).summary, /約 39〜43 MB/u);
+    // onnxruntime-web is there as its package has it, with its license and the notices of what is built into it.
+    for (const file of NN.filter((name) => name.startsWith("nn/ort/"))) {
+      assert.deepEqual(readFileSync(join(out, file)), readFileSync(file.endsWith("ThirdPartyNotices.txt") ? NOTICES : join(RUNTIME, "dist", file.slice(7))), file);
+    }
+    assert.match(readFileSync(join(out, "THIRD_PARTY_LICENSES.txt"), "utf8"), /nn\/ort\/ThirdPartyNotices\.txt/u);
     assert.match(readFileSync(join(out, "THIRD_PARTY_LICENSES.txt"), "utf8"), /`onnxruntime-web` 1\.31\.1[\s\S]*Copyright \(c\) Microsoft Corporation[\s\S]*Permission is hereby granted/u);
   };
   for (const [parts, reason] of [[{ network: join(dir, "none.onnx") }, /none\.onnx is missing\n/u], [{ network: other }, /other\.onnx is not the network this build names\n/u],
-    [{ runtime: join(dir, "none") }, /site: \S*none is missing \(npm install/u], [{ runtime: older }, /site: \S*older is onnxruntime-web 1\.31\.0 \(npm install/u]]) {
+    [{ runtime: join(dir, "none") }, /site: \S*none is missing \(npm install/u], [{ runtime: older }, /site: \S*older is onnxruntime-web 1\.31\.0 \(npm install/u],
+    [{ notices: join(dir, "none.txt") }, /none\.txt is missing\n/u], [{ notices: other }, /other\.onnx is not the text this build names\n/u]]) {
     await assertWith(built(out));
     await assertWithout(out, built(out, parts), reason);
   }

@@ -1,5 +1,5 @@
 // Builds the static GUI for Pages.
-//   node scripts/build-pages.mjs [--out=_site] [--nn-model=target/nn-browser/model/net.onnx] [--nn-runtime=node_modules/onnxruntime-web]
+//   node scripts/build-pages.mjs [--out=_site] [--nn-model=target/nn-browser/public/net.onnx] [--nn-runtime=node_modules/onnxruntime-web] [--nn-notices=target/nn-browser/public/ThirdPartyNotices.txt]
 // The experimental network bot of SINGLE ANALYSIS is part of the site only when --nn-model is the network and --nn-runtime the
 // version of onnxruntime-web named below.
 // --out is written into, not replaced: other than _site it has to be new, empty, or marked by an earlier build as its output
@@ -23,11 +23,15 @@ const OWN_PLACE = site === resolve(repo, "_site");
 /** What says that any other directory is an output of this script: this file with this text. */
 const OUTPUT_MARKER = ".s2-pages-build", OUTPUT_MARKER_TEXT = "This directory is an output of scripts/build-pages.mjs, which replaces files in it.\n";
 /** The network of the experimental analysis bot, which is not in the repository: another file is never put into a site. */
-const NN_MODEL = option("nn-model", "target/nn-browser/model/net.onnx");
-const NN_MODEL_SHA256 = "5757789b137c3adaea480d51de2d59607e1141982d9eec545ade09a2dd31d6c4";
+const NN_MODEL = option("nn-model", "target/nn-browser/public/net.onnx");
+const NN_MODEL_SHA256 = "2302d6522404d73197844320f5bbeecd9d0941b14821218d6c2157a5642a0838";
 /** What computes it. Where package.json does not name it, it is a local part as well:
  *    npm install --no-save onnxruntime-web@1.31.1 */
 const NN_RUNTIME = option("nn-runtime", "node_modules/onnxruntime-web");
+/** The notices of the components built into its WebAssembly files: ThirdPartyNotices.txt of its source at tag v1.31.1, which
+ *  the package does not carry. A site with those files carries this text beside them. */
+const NN_NOTICES = option("nn-notices", "target/nn-browser/public/ThirdPartyNotices.txt");
+const NN_NOTICES_SHA256 = "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3";
 const NN_RUNTIME_VERSION = "1.31.1";
 const NN_RUNTIME_MANIFEST = resolve(NN_RUNTIME, "package.json");
 const runtimeFile = (file) => resolve(NN_RUNTIME, "dist", file);
@@ -178,7 +182,7 @@ if (existsSync(THREADED_WASM_ARTIFACT)) {
   wasm.push({ name: "cold_clear_2_s2_threads", bytes: bytes.length, sha256: threaded.sha256, imports: threaded.imports.length });
 }
 wasm.push(...nnWasm);
-await writeFile(resolve(site, "THIRD_PARTY_LICENSES.txt"), `${licenses}\n\nBundled package inputs (generated):\n${[...nodeModulePackages].sort().map((name) => `- ${name}`).join("\n")}\n${nnAssets === null ? "" : "\nCopied package files (generated):\n- onnxruntime-web (nn/ort/)\n"}`);
+await writeFile(resolve(site, "THIRD_PARTY_LICENSES.txt"), `${licenses}\n\nBundled package inputs (generated):\n${[...nodeModulePackages].sort().map((name) => `- ${name}`).join("\n")}\n${nnAssets === null ? "" : "\nCopied package files (generated):\n- onnxruntime-web (nn/ort/); the notices of the components built into them are in nn/ort/ThirdPartyNotices.txt\n"}`);
 await writeFile(resolve(site, "wasm-manifest.json"), `${JSON.stringify(wasm, null, 2)}\n`);
 console.log(JSON.stringify({ site, nodeModulePackages: [...nodeModulePackages].sort(), wasm, nn: nnAssets }));
 
@@ -187,7 +191,7 @@ async function checkOutput() {
   const sources = ["THIRD_PARTY_LICENSES.md", "bot", "cc2-gui", "fixtures", "node_modules", "rulesets", "scripts", "src-js"].map((path) => resolve(repo, path));
   // The network's files one by one as well: a link below the package can lead into the output, where they would be deleted.
   const files = Object.values(BACKENDS).flatMap(({ entry, mjs, wasm: binary }) => [entry, mjs, binary].map(runtimeFile));
-  checkOutputDirectory(site, [...sources, NN_MODEL, NN_SEARCH, NN_RUNTIME, NN_RUNTIME_MANIFEST, ...files]);
+  checkOutputDirectory(site, [...sources, NN_MODEL, NN_NOTICES, NN_SEARCH, NN_RUNTIME, NN_RUNTIME_MANIFEST, ...files]);
   if (!existsSync(site)) return;
   if (!(await stat(site)).isDirectory()) throw new Error(`${site} is not a directory`);
   if (!OWN_PLACE && (await readdir(site)).length > 0) {
@@ -219,11 +223,14 @@ async function buildNnParts() {
   if (name !== "onnxruntime-web" || version !== NN_RUNTIME_VERSION) {
     without.push(`${NN_RUNTIME} is ${version === undefined ? "missing" : `${name} ${version}`} (npm install --no-save onnxruntime-web@${NN_RUNTIME_VERSION})`);
   }
+  const notices = existsSync(NN_NOTICES) ? await readFile(NN_NOTICES) : null;
+  if (notices === null) without.push(`${NN_NOTICES} is missing`);
+  else if (digest(notices) !== NN_NOTICES_SHA256) without.push(`${NN_NOTICES} is not the text this build names`);
   if (without.length > 0) {
     console.warn(`no experimental network bot in this site: ${without.join("; ")}`);
     return { assets: null, wasm: [] };
   }
-  const files = new Map([["net.onnx", network]]), wasm = [];
+  const files = new Map([["net.onnx", network], ["ort/ThirdPartyNotices.txt", notices]]), wasm = [];
   await build({ entryPoints: [resolve(repo, "cc2-gui/nn-worker.mjs")], bundle: true, platform: "browser", format: "esm", outfile: resolve(out, "nn-worker.bundle.js"), minify: true,
     plugins: [{ name: "nn-worker-browser-boundary", setup(buildApi) { buildApi.onResolve({ filter: /.*/ }, (args) => {
       if (forbidden.test(args.path)) throw new Error(`network worker bundle cannot resolve Node dependency ${args.path} from ${args.importer}`);

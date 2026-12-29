@@ -105,6 +105,9 @@ are retained in `bot/parking-lot-core-wasi/`.
 - License: MIT
 - Use: computes the network of the experimental analysis bot in the static GUI. Six files of the package's
   `dist/` are copied unchanged, and only into a site that carries that bot (`scripts/build-pages.mjs`)
+- Components built into those files (Protocol Buffers, Abseil and others): their notices and license texts are
+  `ThirdPartyNotices.txt` of the source at tag `v1.31.1`, which a site with those files carries unchanged as
+  `nn/ort/ThirdPartyNotices.txt`
 
 MIT License
 
