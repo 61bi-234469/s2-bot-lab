@@ -118,7 +118,10 @@ export function createGameFromReplayPosition(position, { clockFramesPerLock = 60
     game.bagSeed = bag.bagSeed;
   }
   game.queueSource = bag !== null ? "replay-bag" : "recorded-then-generated";
-  game.toppedOut = game.board.slice(20).some((row) => row.some((cell) => cell !== null));
+  // The replay holds a lock for this turn, so the round went on from here however high the stack is. From here on the
+  // Engine's rule decides, not the 20-row rule of the GUI's own scenarios.
+  game.topOutRule = "spawn-blockout";
+  game.toppedOut = false;
   return game;
 }
 
@@ -266,8 +269,20 @@ export function applyS2Transition(game, move, result) {
   game.lastPlacedPiece = move.location.type;
   game.lastPlacedFromHold = move.location.type !== currentBefore;
   refillQueue(game);
-  game.toppedOut = game.board.slice(20).some((row) => row.some((cell) => cell !== null));
+  game.toppedOut = toppedOutAfterLock(game, transition.lockResult.lines > 0);
   return transition;
+}
+
+/* Any block above row 20 ends the GUI's own scenarios. A game from a replay position ends as the Engine ends a round: when
+   the next piece finds its spawn cells occupied. After a line clear the Engine moves the piece up until it fits (clutch). */
+function toppedOutAfterLock(game, cleared) {
+  if (game.topOutRule !== "spawn-blockout") return game.board.slice(20).some((row) => row.some((cell) => cell !== null));
+  for (let y = 21; y + 1 < game.board.length; y += 1) {
+    const spawn = placementCells({ location: { type: game.queue[0], orientation: "north", x: 4, y } });
+    if (spawn.every(([cellX, cellY]) => game.board[cellY][cellX] === null)) return false;
+    if (!cleared) return true;
+  }
+  return true;
 }
 
 /**

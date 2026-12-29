@@ -54,6 +54,11 @@ export function simpleAnalysisToVerification(analysis) {
   };
 }
 
+/** Whether the error of `/api/suggest` says that the bot searched the position and found no placement. */
+export function isNoMoveAnswer(message) {
+  return message === "CC2 returned no suggested move" || message === "public compat error: empty-candidates";
+}
+
 function guiOrigin(piece, orientation, x, y) {
   if (piece === "I") {
     return ({

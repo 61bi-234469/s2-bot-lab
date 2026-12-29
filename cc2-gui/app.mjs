@@ -32,7 +32,7 @@ import {
   fairComparisonBotParameters,
   normalizeBotParameters,
 } from "/shared/bot-parameters.mjs";
-import { canonicalPlacementToGuiMove } from "./analysis-proposal.mjs";
+import { canonicalPlacementToGuiMove, isNoMoveAnswer } from "./analysis-proposal.mjs";
 import { MULTITHREAD_UNAVAILABLE_EVENT, multithreadIsolationState } from "./isolation.mjs";
 import { NN_ANALYSIS_STATUS_EVENT } from "./nn-analysis.mjs";
 import {
@@ -1464,9 +1464,14 @@ async function analyze(generation) {
     analyzing = false;
     emptyCandidateList();
     const message = error instanceof Error ? error.message : String(error);
-    elements["suggestion-detail"].textContent = message;
-    setCandidateStatus("計算できませんでした");
-    setStatus("error", "エラー");
+    // The CC2 search brings the piece in at row 20, TETR.IO at row 22, so on a very high stack the bot can be without a move
+    // where the player still had one.
+    const noMove = isNoMoveAnswer(message);
+    elements["suggestion-detail"].textContent = noMove
+      ? "この bot の探索はミノを 20 段目から出すため、そこがふさがった局面では置ける手が見つかりません" : message;
+    if (noMove) elements["candidate-title"].textContent = "候補 0手";
+    setCandidateStatus(noMove ? "この bot に置ける手はありません" : "計算できませんでした");
+    setStatus("error", noMove ? "候補なし" : "エラー");
   } finally {
     if (generation === analysisGeneration) renderAnalysisControls();
   }

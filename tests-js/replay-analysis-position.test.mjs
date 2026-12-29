@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createGameFromReplayPosition, extendTriangleSeededQueue, toS2GuiState } from "../cc2-gui/game.mjs";
+import { Tetromino } from "@haelp/teto/engine";
+import { applyS2Transition, createGame, createGameFromReplayPosition, extendTriangleSeededQueue, PIECES, toS2GuiState } from "../cc2-gui/game.mjs";
 import { PIECE } from "../src-js/replay/pieces.mjs";
 import { replayAnalysisPosition, replayAnalysisTurn } from "../src-js/replay/replay-analysis-position.mjs";
 import { guiStateToCanonical } from "../src-js/gui-state.mjs";
@@ -116,6 +117,45 @@ test("the analysis game keeps dealing the round's own 7-bag when it reproduces t
   const canonical = guiStateToCanonical(toS2GuiState(game));
   assert.equal(canonical.chain.b2b, 1);
   assert.equal(canonical.garbage.packets[0].amount, 3);
+});
+
+/* `game` after a lock that left `filled` on the board with `next` to play. */
+function afterLock(game, { filled = [], next = "T", lines = 0 }) {
+  const nextState = guiStateToCanonical(toS2GuiState(game));
+  const cells = Array(400).fill("_");
+  for (const [x, y] of filled) cells[y * 10 + x] = "G";
+  nextState.board.cells = cells.join("");
+  nextState.pieces.current = next;
+  applyS2Transition(game, { location: { type: game.queue[0] } }, { transition: { legality: { legal: true }, nextState,
+    lockResult: { lines, spin: "none", perfectClear: false, clearedRows: [] }, attackStages: { outgoingBeforeCancel: 0 },
+    tankResult: { inserted: [] } } });
+  return game.toppedOut;
+}
+
+test("a replay position is open however high its stack is, because the replay went on from it", () => {
+  const player = replayPlayer();
+  for (let y = 0; y < 24; y += 1) player.locks[2].fullFieldBefore[y * 10 + 4] = PIECE.GRAY;
+  const game = createGameFromReplayPosition(replayAnalysisPosition(player, 3).position);
+  assert.equal(game.board[23][4], "G");
+  assert.equal(game.toppedOut, false);
+});
+
+test("a game from a replay position tops out where the Engine blocks the next spawn, and a line clear lifts the piece", () => {
+  const open = () => createGameFromReplayPosition(replayAnalysisPosition(replayPlayer(), 3).position);
+  assert.equal(afterLock(open(), { filled: [[0, 20], [9, 25]] }), false, "blocks above row 20 beside the spawn");
+  for (const next of PIECES) {
+    const spawn = new Tetromino({ boardHeight: 20, boardWidth: 10, initialRotation: 0, symbol: next.toLowerCase() })
+      .absoluteBlocks.map(([x, y]) => `${x},${y}`);
+    for (let y = 19; y < 25; y += 1) for (let x = 0; x < 10; x += 1) {
+      assert.equal(afterLock(open(), { filled: [[x, y]], next }), spawn.includes(`${x},${y}`), `${next} with a block at ${x},${y}`);
+    }
+    assert.equal(afterLock(open(), { filled: spawn.map((cell) => cell.split(",").map(Number)), next, lines: 1 }), false, `${next} after a clear`);
+  }
+});
+
+test("a game of the GUI's own scenario still ends with any block above row 20", () => {
+  assert.equal(afterLock(createGame(), { filled: [[0, 19]] }), false);
+  assert.equal(afterLock(createGame(), { filled: [[0, 20]] }), true);
 });
 
 test("a queue the seed does not reproduce keeps the recorded pieces and says the rest is generated", () => {
