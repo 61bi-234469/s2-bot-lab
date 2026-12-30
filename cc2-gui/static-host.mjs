@@ -85,7 +85,12 @@ export const profileWantsThreads = (profile) => profile?.weightOverrides?.search
  * them: each kept worker is reset first (the WASM's `op: "stop"` drops RETAINED_TREE / RETAINED_F14 and any search;
  * the requests still waiting are rejected and their late answers dropped), then waits, at most `idleTimeoutMs` and
  * at most `maxIdleWorkers` of them, for a new session of the same engine, selection budget, kind and WASM build. A worker that
- * failed, a threaded session, a worker still starting and `closeSessions()` without keys end as before. */
+ * failed, a threaded session, a worker still starting and `closeSessions()` without keys end as before.
+ *
+ * A search thread of the threaded build can, rarely, trap with an out-of-bounds memory access. Its worker is
+ * then ended with its helpers, and the session goes on in a single-thread worker, which is asked the same request again
+ * and answers the session's later requests too. The settings and the requests stay as they are; what the trapped worker had
+ * kept from earlier searches is lost, as with any new worker. */
 export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTimeoutMs = 60_000, threads = "auto", maxIdleWorkers = 4 } = {}) {
   if (typeof WorkerType !== "function" || typeof WebAssembly !== "object") throw new Error("CC2 WASM is unavailable in this browser");
   const sessions = new Map();
@@ -136,6 +141,28 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
       : createWorkerSession({ WorkerType, engine: entry.engine, selectionLimit: null, resolverOnly: true, onStart: entry.track });
   };
 
+  /** `ask(workerSession)` on the entry's worker, and once more on a single-thread one when a thread of the threaded build trapped. */
+  async function askEntry(sessionKey, entry, ask) {
+    if (entry.workerSession === null) await entry.initializing;
+    try { return await ask(entry.workerSession); }
+    catch (error) {
+      if (error?.threadFault !== true || sessions.get(sessionKey) !== entry) throw error;
+      // The requests that were waiting share one new worker, which gets them in the order they were asked in.
+      entry.singleThread ??= startSingleThread(sessionKey, entry, error);
+      return ask(await entry.singleThread);
+    }
+  }
+  async function startSingleThread(sessionKey, entry, error) {
+    console.warn(`CC2 threaded WASM search stopped (${error.message}); the single-thread build answers this session from here`);
+    const workerSession = await createWorkerSession({ WorkerType, engine: entry.engine, selectionLimit: entry.selectionLimit, afterThreadFault: true, onStart: entry.track });
+    if (sessions.get(sessionKey) !== entry) {
+      await workerSession.close();
+      throw new Error("CC2 worker session was replaced");
+    }
+    entry.workerSession = workerSession;
+    return workerSession;
+  }
+
   return Object.freeze({
     async propose({ sessionKey, engine, state, selectionLimit, thinkMs }) {
       if (typeof sessionKey !== "string" || sessionKey.length === 0) throw new Error("CC2 sessionKey is required");
@@ -172,8 +199,7 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
       amountOnlyDecisionFingerprint(request);
       clearIdleClose(entry);
       try {
-        if (entry.workerSession === null) await entry.initializing;
-        const result = await entry.workerSession.resolve(request);
+        const result = await askEntry(sessionKey, entry, (workerSession) => workerSession.resolve(request));
         if (sessions.get(sessionKey) !== entry) throw new Error("CC2 worker session was replaced");
         scheduleIdleClose(sessionKey, entry);
         return result;
@@ -203,8 +229,7 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
       }
       clearIdleClose(entry);
       try {
-        if (entry.workerSession === null) await entry.initializing;
-        const result = await entry.workerSession.decideF14(payload);
+        const result = await askEntry(sessionKey, entry, (workerSession) => workerSession.decideF14(payload));
         if (sessions.get(sessionKey) !== entry) throw new Error("CC2 worker session was replaced");
         scheduleIdleClose(sessionKey, entry);
         return result;
@@ -228,10 +253,9 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
         || entry.threaded !== profileWantsThreads(payload.profile)) {
         throw new Error("CC2 F14 speculation is unavailable");
       }
-      if (entry.workerSession === null) await entry.initializing;
-      return payload.inputSpeculation === true
-        ? entry.workerSession.speculateInputF14(payload)
-        : entry.workerSession.decideF14(payload);
+      return askEntry(sessionKey, entry, (workerSession) => (payload.inputSpeculation === true
+        ? workerSession.speculateInputF14(payload)
+        : workerSession.decideF14(payload)));
     },
 
     async rerankF14(payload) {
@@ -247,8 +271,7 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
       }
       clearIdleClose(entry);
       try {
-        if (entry.workerSession === null) await entry.initializing;
-        const result = await entry.workerSession.rerankF14(payload);
+        const result = await askEntry(sessionKey, entry, (workerSession) => workerSession.rerankF14(payload));
         if (sessions.get(sessionKey) !== entry) throw new Error("CC2 worker session was replaced");
         scheduleIdleClose(sessionKey, entry);
         return result;
@@ -414,7 +437,8 @@ function compiledWasmModuleIfReady(wasm, { threaded = false } = {}) {
   return entry?.module ? entry : null;
 }
 
-async function createWorkerSession({ WorkerType, engine, selectionLimit, resolverOnly = false, threads = "auto", threaded = false, onStart = null }) {
+// `afterThreadFault`: the single-thread worker that takes over a threaded session. It counts as a fallback, so it is never kept.
+async function createWorkerSession({ WorkerType, engine, selectionLimit, resolverOnly = false, threads = "auto", threaded = false, afterThreadFault = false, onStart = null }) {
   const wasm = engine === "cc2-raw" ? "./cold_clear_2_upstream.wasm" : engine === "cc2-chouhy" ? "./cold_clear_2_chouhy.wasm" : "./cold_clear_2_s2.wasm";
   const workerUrl = new URL("./cc2-worker.bundle.js", import.meta.url);
   workerUrl.searchParams.set("v", globalThis.__CC2_WORKER_VERSION__ ?? "dev");
@@ -428,7 +452,16 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
     for (const waiter of pending.values()) waiter.reject(error);
     pending.clear();
   };
+  // A thread of the threaded build trapped: the search may never end, so the worker ends here, and its helpers with it.
+  let faultChannel = null;
+  const endAfterThreadFault = (message) => {
+    if (closed || workerFailure !== null) return;
+    failPending(Object.assign(new Error(message), { threadFault: true }));
+    faultChannel?.close();
+    worker.terminate();
+  };
   worker.onmessage = ({ data }) => {
+    if (data.threadFault === true) { endAfterThreadFault(data.error); return; }
     const waiter = pending.get(data.id);
     if (!waiter) return;
     pending.delete(data.id);
@@ -475,7 +508,12 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
     && globalThis.crossOriginIsolated === true ? "./cold_clear_2_s2_threads.wasm" : undefined;
   let initialized;
   try {
-    const init = { engine, wasm, configUrl, selectionLimit, searchSeed: "5994928009864282113", ...(threadedWasm ? { threadedWasm } : {}) };
+    if (threadedWasm) {
+      // The helpers report a trap here themselves: the worker that started them is waiting inside the WASM.
+      faultChannel = new BroadcastChannel(`cc2-wasm-thread-fault-${crypto.randomUUID()}`);
+      faultChannel.onmessage = ({ data }) => endAfterThreadFault(String(data));
+    }
+    const init = { engine, wasm, configUrl, selectionLimit, searchSeed: "5994928009864282113", ...(threadedWasm ? { threadedWasm, threadedFaultChannel: faultChannel.name } : {}) };
     // A threaded session gets the compiled threaded build, never the single-thread one (its worker loads that only as
     // a fallback, by itself as before).
     const ready = resolverOnly ? null : threadedWasm ? compiledWasmModuleIfReady(threadedWasm, { threaded: true }) : compiledWasmModuleIfReady(wasm);
@@ -490,14 +528,16 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
     }
   } catch (error) {
     untrack();
+    faultChannel?.close();
     worker.terminate();
     throw error;
   }
   started = true;
   untrack();
   // The worker fell back to the single-thread build: the search still runs, batched on one thread.
-  const threadedFallback = threadedWasm !== undefined && initialized?.threaded !== true;
-  if (threadedFallback) notifyMultithreadUnavailable();
+  const threadedStartFailed = threadedWasm !== undefined && initialized?.threaded !== true;
+  const threadedFallback = threadedStartFailed || afterThreadFault;
+  if (threadedStartFailed) notifyMultithreadUnavailable();
   async function close() {
     if (closed) return;
     const canNotifyWorker = workerFailure === null;
@@ -507,6 +547,7 @@ async function createWorkerSession({ WorkerType, engine, selectionLimit, resolve
       try { worker.postMessage({ id: nextId++, type: "close", payload: {} }); }
       catch { /* Termination below is the authoritative cleanup. */ }
     }
+    faultChannel?.close();
     worker.terminate();
   }
   // One session over the worker. recycle() ends it (its waiting requests are rejected and their answers, which the

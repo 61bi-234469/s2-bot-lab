@@ -29,7 +29,7 @@ async function createThreadedSessionOrNull(payload, config) {
       startThread: (message) => {
         const worker = new Worker(threadUrl, { type: "module" });
         threadWorkers.push(worker);
-        worker.postMessage(message);
+        worker.postMessage({ ...message, faultChannel: payload.threadedFaultChannel });
       } });
   } catch (error) {
     for (const worker of threadWorkers) worker.terminate();
@@ -110,7 +110,9 @@ self.onmessage = async ({ data }) => {
       self.postMessage({ id, ok: true });
     } else throw new Error(`unknown worker request: ${type}`);
   } catch (error) {
+    // A trap of the threaded build leaves its session unusable: `threadFault` tells the page to replace this worker.
     self.postMessage({ id, ok: false, error: error instanceof Error ? error.message : String(error),
-      suggestionReceived: error?.suggestionReceived, moveInfo: error?.moveInfo });
+      suggestionReceived: error?.suggestionReceived, moveInfo: error?.moveInfo,
+      ...(session?.threaded === true && error instanceof WebAssembly.RuntimeError ? { threadFault: true } : {}) });
   }
 };

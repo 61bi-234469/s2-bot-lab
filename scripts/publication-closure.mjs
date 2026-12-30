@@ -41,6 +41,8 @@ const entryPoints = [
   // Shared by the GUI match tests: a fake core answer, and a 1P player that uses the page's own functions.
   "tests-js/helpers/fake-f14-decision.mjs",
   "tests-js/helpers/human-match-player.mjs",
+  // The threaded WASM with a job that traps, for the test of what the page does then.
+  "tests-js/helpers/trapping-wasm.mjs",
   "scripts/cs1.mjs",
   "scripts/wasm-engine.mjs",
   "scripts/build-pages.mjs",

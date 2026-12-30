@@ -559,6 +559,124 @@ test("a threaded session that comes up on the single-thread build tells the page
   }
 });
 
+/** Threaded workers that leave every search unanswered until `trap()`, beside single-thread ones that answer; `trap` reports as
+ * the search thread ("main", the worker's own answer) or as a helper ("helper", over the channel the page gave the worker). */
+function trappingWorkers({ singleThreadStarts = () => true } = {}) {
+  const workers = [];
+  class Worker {
+    constructor() { this.messages = []; this.terminated = false; workers.push(this); }
+    get threaded() { return Boolean(this.messages[0].payload.threadedWasm); }
+    postMessage(message) {
+      this.messages.push(structuredClone(message));
+      if (this.threaded && message.type !== "init") return;
+      const ok = message.type !== "init" || this.threaded || singleThreadStarts();
+      if (ok === null) return; // still starting
+      queueMicrotask(() => this.onmessage({ data: { id: message.id, ok, error: "no single-thread build", value: message.type === "init" ? { threaded: this.threaded }
+        : { status: "move", from: message.type } } }));
+    }
+    trap(where) {
+      if (where === "main") this.onmessage({ data: { id: this.messages.at(-1).id, ok: false, error: "memory access out of bounds", threadFault: true } });
+      else { const channel = new BroadcastChannel(this.messages[0].payload.threadedFaultChannel); channel.postMessage("CC2 WASM thread 2 failed: memory access out of bounds"); channel.close(); }
+    }
+    terminate() { this.terminated = true; }
+  }
+  const kinds = () => workers.map((worker) => [worker.threaded, worker.terminated, worker.messages.map(({ type }) => type)]);
+  return { Worker, workers, kinds };
+}
+async function quietly(body) {
+  const warn = console.warn, warnings = [];
+  console.warn = (text) => warnings.push(text);
+  try { return await withIsolation(true, () => body(warnings)); } finally { console.warn = warn; }
+}
+const until = async (condition) => { for (let turn = 0; turn < 200 && !condition(); turn++) await new Promise((resolve) => setTimeout(resolve, 5)); assert.ok(condition()); };
+
+for (const where of ["main", "helper"]) test(`a trap in a threaded search (${where} thread) ends its worker, and one single-thread worker is asked everything that waited, in order`, async () => {
+  await quietly(async (warnings) => {
+    const { Worker, workers, kinds } = trappingWorkers();
+    const runtime = createStaticCc2Runtime({ WorkerType: Worker });
+    try {
+      await runtime.prepareSessions({ sessions: [{ sessionKey: "t/right", type: champion, f14: true, threaded: true }] });
+      const engines = () => workers.filter((worker) => worker.messages[0].payload.resolverOnly !== true);
+      // The next piece's search is under way when the piece's own request arrives, as in an INPUT match.
+      const waiting = [runtime.speculateF14({ ...f14Payload("t/right", THREADED_PROFILE), inputSpeculation: true }), runtime.rerankF14(f14Payload("t/right", THREADED_PROFILE))];
+      await until(() => engines()[0].messages.length === 3);
+      engines()[0].trap(where);
+      assert.deepEqual((await Promise.all(waiting)).map(({ from }) => from), ["speculateInputF14", "rerankF14"]);
+      await runtime.decideF14(f14Payload("t/right", THREADED_PROFILE));
+      const [stuck, replacement] = engines();
+      assert.equal(engines().length, 2);
+      assert.deepEqual([stuck.terminated, stuck.messages.map(({ type }) => type)], [true, ["init", "speculateInputF14", "rerankF14"]]);
+      assert.deepEqual([replacement.terminated, replacement.messages.map(({ type }) => type)], [false, ["init", "speculateInputF14", "rerankF14", "decideF14"]]);
+      assert.deepEqual(replacement.messages.slice(1, 3).map(({ payload }) => payload), stuck.messages.slice(1).map(({ payload }) => payload));
+      assert.equal(warnings.length, 1);
+      // The next round does not get this worker: it starts the threaded build again.
+      await runtime.closeSessions({ sessionKeys: ["t/right"] });
+      assert.equal(replacement.terminated, true);
+      const next = runtime.decideF14(f14Payload("u/right", THREADED_PROFILE)).catch(() => {});
+      await until(() => engines().length === 3 && engines()[2].messages.length === 2);
+      assert.equal(engines()[2].threaded, true);
+      await runtime.closeSessions(); await next;
+      assert.ok(kinds().every(([, terminated]) => terminated));
+    } finally { await runtime.closeSessions(); }
+  });
+});
+
+test("a trapped session whose single-thread worker cannot start fails its request, and the next request starts over", async () => {
+  await quietly(async () => {
+    let starts = false;
+    const { Worker, workers, kinds } = trappingWorkers({ singleThreadStarts: () => starts });
+    const runtime = createStaticCc2Runtime({ WorkerType: Worker });
+    try {
+      for (const expected of [/no single-thread build/, null]) {
+        const from = workers.length, asked = runtime.decideF14(f14Payload("t/right", THREADED_PROFILE));
+        const settled = asked.then(() => null, (error) => error);
+        await until(() => workers[from]?.messages.length === 2);
+        workers[from].trap("main");
+        const error = await settled;
+        if (expected === null) assert.equal(error, null); else assert.match(error.message, expected);
+        starts = true;
+      }
+      assert.deepEqual(kinds(), [[true, true, ["init", "decideF14"]], [false, true, ["init"]], [true, true, ["init", "decideF14"]], [false, false, ["init", "decideF14"]]]);
+    } finally { await runtime.closeSessions(); }
+  });
+});
+
+test("a round closed while the single-thread worker starts leaves no worker behind", async () => {
+  await quietly(async () => {
+    const { Worker, workers, kinds } = trappingWorkers({ singleThreadStarts: () => null });
+    const runtime = createStaticCc2Runtime({ WorkerType: Worker });
+    const asked = assert.rejects(runtime.decideF14(f14Payload("t/right", THREADED_PROFILE)), /closed|replaced/);
+    await until(() => workers[0]?.messages.length === 2);
+    workers[0].trap("main");
+    await until(() => workers[1]?.messages.length === 1);
+    await runtime.closeSessions({ sessionKeys: ["t/right"] });
+    await asked;
+    await runtime.closeSessions();
+    assert.ok(kinds().every(([, terminated]) => terminated));
+  });
+});
+
+test("with MULTITHREAD OFF the worker gets the same messages as before, and an error is not asked again", async () => {
+  await quietly(async (warnings) => {
+    const workers = [];
+    class Worker {
+      constructor() { this.messages = []; workers.push(this); }
+      postMessage(message) {
+        this.messages.push(structuredClone(message));
+        queueMicrotask(() => this.onmessage({ data: message.type === "init" ? { id: message.id, ok: true, value: { threaded: false } } : { id: message.id, ok: false, error: "memory access out of bounds" } }));
+      }
+      terminate() { this.terminated = true; }
+    }
+    const runtime = createStaticCc2Runtime({ WorkerType: Worker }), payload = f14Payload("t/right");
+    await assert.rejects(runtime.decideF14(payload), /memory access out of bounds/);
+    assert.equal(workers.length, 1);
+    assert.deepEqual(workers[0].messages.slice(0, 2), [{ id: 1, type: "init", payload: { engine: champion, wasm: "./cold_clear_2_s2.wasm",
+      configUrl: "./cc2-s2-spawn-integrity-substrate-v2.json", selectionLimit: null, searchSeed: "5994928009864282113" } }, { id: 2, type: "decideF14", payload }]);
+    assert.deepEqual([workers[0].terminated, warnings], [true, []]);
+    await runtime.closeSessions();
+  });
+});
+
 test("a cross-origin isolated page compiles the threaded WASM once and hands later threaded workers the module and its memory limits", async () => {
   // (module (import "env" "memory" (memory 1 2 shared))): the memory limits are read from the bytes, not the module.
   const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 2, 0x10, 1, 3, 0x65, 0x6e, 0x76, 6, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 2, 3, 1, 2]);
