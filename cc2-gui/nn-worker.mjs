@@ -1,8 +1,8 @@
 /* The static GUI's experimental network bot: the search WASM with the network in onnxruntime-web, in a worker of its own. It is
    sent a request of src-js/nn-analysis-request.mjs and nothing else, and answers with the move. Everything it loads lies beside
    it in nn/ (scripts/build-pages.mjs), onnxruntime-web unbundled: its threads load its own files again. */
-import { networkOf } from "../src-js/nn-network-rows.mjs";
-import { openSearch } from "../src-js/nn-search-bridge.mjs";
+import { agreeing, gpuNetworkOf, networkOf } from "../src-js/nn-network-rows.mjs";
+import { SETTINGS, openSearch } from "../src-js/nn-search-bridge.mjs";
 
 const THREADS = 4;
 /** How the network can be computed, and the files of onnxruntime-web each way needs: the build copies these and no others.
@@ -43,24 +43,47 @@ async function bytesOf(path) {
   if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
   return new Uint8Array(await response.arrayBuffer());
 }
-async function sessionOf(name, network) {
+/** The ways of computing on WebGPU other than the plain one (inputs and outputs as arrays, any number of rows), in the order
+ *  they are tried, with what their sessions are opened with. Both keep the inputs and outputs on the GPU (gpuNetworkOf) and take
+ *  exactly SETTINGS.leaves rows. `capture` also records the GPU's commands at the first call and plays them again after it.
+ *  Its provider has to be named in an object: onnxruntime-web 1.31.1 tells the provider to capture only then, and with the
+ *  name alone the session answers something else from its second call on, or stops the runtime. */
+const OTHER_WAYS = { capture: { executionProviders: [{ name: "webgpu" }], enableGraphCapture: true }, buffers: { preferredOutputLocation: "gpu-buffer" } };
+
+/** The network of one backend, and how it computes. On WebGPU another way is used only once it has answered as the plain one
+ *  does (agreeing): with a graph whose policy ends in a Reshape, `capture` answers another policy without failing. When a way
+ *  that failed has stopped the plain one too, this backend has no network, and `load` goes on to the next. */
+async function sessionOf(name, network, way) {
   const { provider, threads, entry, mjs, wasm } = BACKENDS[name], ort = await import(beside(`./ort/${entry}`).href);
   ort.env.wasm.wasmPaths = { mjs: beside(`./ort/${mjs}`).href, wasm: beside(`./ort/${wasm}`).href };
   ort.env.wasm.numThreads = threads();
   // Errors only: the runtime warns on every start that it keeps shape operations on the CPU.
-  const session = await ort.InferenceSession.create(network, { executionProviders: [provider], graphOptimizationLevel: "all", logSeverityLevel: 3 });
-  return { network: networkOf(ort, session), backend: ort.env.wasm.numThreads > 1 ? `${name} ${ort.env.wasm.numThreads} threads` : name };
+  const open = (more) => ort.InferenceSession.create(network, { executionProviders: [provider], graphOptimizationLevel: "all", logSeverityLevel: 3, ...more });
+  const session = await open({}), plain = networkOf(ort, session);
+  if (name !== "WebGPU") return { network: plain, backend: ort.env.wasm.numThreads > 1 ? `${name} ${ort.env.wasm.numThreads} threads` : name };
+  const ways = Object.entries(OTHER_WAYS).filter(([key]) => way === null || way === key).map(([key, options]) => ({ name: key, async open() {
+    const fixed = await open({ ...options, freeDimensionOverrides: { batch: SETTINGS.leaves } });
+    try {
+      const { network: computed, close } = await gpuNetworkOf(ort, fixed, SETTINGS.leaves);
+      return { network: computed, close: async () => { close(); await fixed.release(); } };
+    } catch (error) { await fixed.release(); throw error; }
+  } }));
+  const found = await agreeing(ways, plain, { most: SETTINGS.leaves, refused: (key, reason) => console.warn(`the network is not computed by ${key}: ${reason}`) });
+  if (found === null) return { network: plain, backend: name };
+  await session.release();
+  return { network: found.network, backend: `${name} ${found.name}` };
 }
 async function load(loading) {
-  // ?backend=WASM keeps to one backend. For checks: the page never sets it.
-  const only = new URL(globalThis.location.href).searchParams.get("backend");
+  // ?backend=WASM keeps to one backend, ?way=plain (or buffers, capture) to one way of computing on WebGPU. For checks: the page
+  // never sets them.
+  const asked = new URL(globalThis.location.href).searchParams, only = asked.get("backend");
   const names = (await backendsOf({ gpu: navigator.gpu, Suspending: WebAssembly.Suspending, promising: WebAssembly.promising })).filter((name) => only === null || name === only);
   if (names.length === 0) throw new Error(`${only} はこのブラウザでは使えません`);
   loading(names[0]);
   const [{ search }, network] = await Promise.all([bytesOf("./search.wasm").then(openSearch), bytesOf("./net.onnx")]);
   for (const [i, name] of names.entries()) {
     if (i > 0) loading(name);
-    try { return { search, ...await sessionOf(name, network) }; }
+    try { return { search, ...await sessionOf(name, network, asked.get("way")) }; }
     catch (error) { if (i === names.length - 1) throw error; }
   }
 }
