@@ -24,7 +24,7 @@ const OWN_PLACE = site === resolve(repo, "_site");
 const OUTPUT_MARKER = ".s2-pages-build", OUTPUT_MARKER_TEXT = "This directory is an output of scripts/build-pages.mjs, which replaces files in it.\n";
 /** The network of the experimental analysis bot, which is not in the repository: another file is never put into a site. */
 const NN_MODEL = option("nn-model", "target/nn-browser/public/net.onnx");
-const NN_MODEL_SHA256 = "c9554f6872b59f54e42d0e42087ba2be51ef14ae793300326902aaeba4adde0e";
+const NN_MODEL_SHA256 = "97f0b75ea72b4b3e556b9d600d09ede758bc12c7ea1bac795b7cac1f6a966768";
 /** What computes it. Where package.json does not name it, it is a local part as well:
  *    npm install --no-save onnxruntime-web@1.31.1 */
 const NN_RUNTIME = option("nn-runtime", "node_modules/onnxruntime-web");
