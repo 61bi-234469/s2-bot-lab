@@ -3,7 +3,7 @@ import { canonicalPlacementToGuiMove } from "../cc2-gui/analysis-proposal.mjs";
 import { EVALUATION_SCORE_SEMANTICS, evaluatorModelIdentity, extractEvaluationFeatures, scoreEvaluationFeatures } from "./evaluation.mjs";
 import { createGuiInputMatchHandlers } from './gui-input-match.mjs';
 import { classifyGuiProposalError, noPlacementError, suggestionFailureOutcome, unansweredProposal } from './cc2-suggestion-failure.mjs';
-import { assertHumanTopOut, commitHumanTopOut, commitMatchLocks, penaltyRowsOf } from './gui-match-locks.mjs';
+import { assertHumanTopOut, commitHumanTopOut, commitMatchLocks, decisionAtLock, penaltyRowsOf } from './gui-match-locks.mjs';
 import { guiStateToCanonical } from "./gui-state.mjs";
 import { canonicalTransitionHttpResponse } from "./canonical-transition-api.mjs";
 import { compareSimpleSamePositionCandidates } from "./comparison-contract.mjs";
@@ -561,7 +561,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       if (isF14CoreType(type)) {
         const decision = await decideChampion(bot.id, canonicalState, gui,
           championMatchParameters(activeSession, bot.id, dueCount), type);
-        return { botId: bot.id, type, moves: [decision.response.selectedMove], publicDecision: decision };
+        return { botId: bot.id, type, moves: [decision.response.selectedMove], publicDecision: decision, searchedState: bot.state };
       }
       proposal = await cc2Runtime.propose({ sessionKey: bot.id, engine: type, state,
         ...cc2MatchSearchBudget(activeSession, bot.id, dueCount) });
@@ -609,13 +609,9 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       return submissionFor(match, bot, best.placement, best.transition, best.score);
     }
     if (isF14CoreType(type)) {
-      const gui = botMatchToGuiState(match, bot.id);
-      const state = guiStateToCanonical(gui);
-      const decision = !forceLocal && proposal.publicDecision !== undefined
-        ? proposal.publicDecision
-        : await decideChampion(bot.id, state, gui, championMatchParameters(activeSession, bot.id, 1), type);
-      return submissionFor(match, bot, decision.resolved.placement, decision.resolved.transition,
-        decision.resolved.score, fullStateKey(bot.state));
+      // As on the local server: the person may have locked since the search, and a decision that is stale otherwise is refused.
+      const resolved = decisionAtLock(proposal.publicDecision.resolved, proposal.searchedState, bot.state);
+      return submissionFor(match, bot, resolved.placement, resolved.transition, resolved.score, resolved.positionFingerprint);
     }
     const engine = publicEngine(type);
     if (!isPublicInputQualifiedType(type)) throw new Error("public-input-qualified resolver required");
