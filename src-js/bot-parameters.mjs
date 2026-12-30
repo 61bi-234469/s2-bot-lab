@@ -339,6 +339,33 @@ export const BOT_PARAMETER_DEFINITIONS = Object.freeze({
   }),
 });
 
+/**
+ * The experimental bots of src-js/input-bot-contract.mjs, apart from the definitions above: a list made from those does not
+ * hold them. VISITS is the number of positions the network's search looks at, as SELECTION is for the other bots.
+ * `groupNotes` stand in the settings dialog in place of its own notes, which name SELECTION.
+ */
+export const EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS = Object.freeze({
+  "nn-screen-o": Object.freeze({
+    label: "Nold Nlear（実験）",
+    description: [
+      "由来：このプロジェクトで、自己対戦だけから学習したニューラルネットワークの bot です。",
+      "調整・意図：相手の画面も見て、訪問数（VISITS）ぶんの先読みで手を選びます。",
+      "特徴：実験用です。ブラウザの中で網を計算するので、速さは端末によって変わります。強さは未確認です。",
+    ].join("\n"),
+    groupNotes: Object.freeze({
+      pace: "PPSをOFFにすると、先読みが終わった時点で配置します。",
+      budget: "VISITS と THINK TIME は、先に達した方で先読みを終えます。THINK TIME を OFF にすると、端末の速さによっては PPS に遅れます。",
+    }),
+    parameters: Object.freeze([
+      ...CC2_PARAMETERS.filter(({ key }) => key === "ppsEnabled" || key === "pps"),
+      Object.freeze({ key: "visits", label: "VISITS", group: "budget", type: "integer", minimum: 50, maximum: 2000, step: 10, defaultValue: 500, suffix: "visits",
+        description: "先読みで調べる局面の数の上限です。THINK TIME が ON のときは、時間が先に尽きれば、そこまでに調べた分で手を選びます。" }),
+      ...CC2_PARAMETERS.filter(({ key }) => key === "thinkTimeEnabled" || key === "thinkMs").map((parameter) => Object.freeze({ ...parameter,
+        defaultValue: parameter.key === "thinkMs" ? 500 : true })),
+    ]),
+  }),
+});
+
 export function botParameterCapability(botType) {
   return structuredClone(definitionFor(botType));
 }
@@ -464,7 +491,7 @@ function definitionFor(botType) {
   // Read old saved documents and callers without exposing the historical
   // ambiguous `cc2` id as a selectable bot in the current GUI.
   const normalizedType = botType === "cc2" ? "cc2-raw" : botType;
-  const definition = BOT_PARAMETER_DEFINITIONS[normalizedType];
+  const definition = BOT_PARAMETER_DEFINITIONS[normalizedType] ?? EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS[normalizedType];
   if (definition === undefined) throw new Error(`unsupported bot type ${botType}`);
   return definition;
 }

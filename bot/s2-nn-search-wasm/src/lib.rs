@@ -5,14 +5,16 @@
 //! The ABI has the shape of bot/cc2-spike-wasm's: `search_alloc(length)`, `search_dealloc(pointer, length)`, and calls that
 //! return a pointer to a little-endian u32 length and that many bytes (`search_dealloc` with length + 4). Numbers are
 //! little-endian.
-//!   search_start(pointer, length)   a request as JSON (`open`)
+//!   search_start(pointer, length)   a request as JSON (`open`); null when the search has started. A request with `"live": true`
+//!                                   may also get `{"cannotHandle": "..."}` (`cannot_handle`), and then no search has started
 //!   search_leaves()                 u32 count, count rows of `WIDE_BYTES`, count u16 numbers of legal moves, then those moves,
 //!                                   u16 each. Count 0: the move is chosen
 //!   search_supply(pointer, length)  f32 each: the value of every leaf of `search_leaves`, then the logits of their legal moves,
-//!                                   all in its order
+//!                                   all in its order; the visits so far
+//!   search_cut()                    ends the search with the visits it has, where no leaf waits (`cut`): `result`
 //!   search_result()                 `result`
 //!   search_answer(pointer, length)  checks only: rows in, `answer` out as the network gives it, all values and then all logits
-//! `search_start`, `search_supply` and `search_result` respond with JSON: `{"ok": true, "value": ...}` or `{"ok": false,
+//! `search_start`, `search_supply`, `search_cut` and `search_result` respond with JSON: `{"ok": true, "value": ...}` or `{"ok": false,
 //! "error": "..."}`. A request that is malformed in another way than `open` names traps.
 //!
 //! The unit tests in the included files belong to the crate they come from; this crate's are in tests/.
@@ -40,7 +42,7 @@ use search::{multipliers, Rules, Tree, STAGE0};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::sync::OnceLock;
-use view::WIDE_BYTES;
+use view::{PublicView, WIDE_BYTES};
 
 /// The rules of a request's search, within their bounds.
 pub fn rules(r: &Value) -> Result<Rules, String> {
@@ -49,22 +51,66 @@ pub fn rules(r: &Value) -> Result<Rules, String> {
     Ok(Rules { visits: n("visits", 2, 60_000)?, c, leaves: n("leaves", 1, 64)?, ..STAGE0 })
 }
 
-/// The search of a request of src-js/nn-analysis-request.mjs, with `visits`, `c` and `leaves` beside it (the bridge adds
-/// them). The network was trained with the opponent's screen, so a request without a screen of
-/// the opponent that `convert::screen` takes is refused.
-pub fn open(r: &Value) -> Result<Tree<'static>, String> {
-    static TABLE: OnceLock<Vec<f64>> = OnceLock::new();
-    let rules = rules(r)?;
+/// What a request of src-js/nn-analysis-request.mjs shows. The network was trained with the opponent's screen, so a request
+/// without a screen of the opponent that `convert::screen` takes is refused.
+pub fn view_of(r: &Value) -> Result<PublicView, String> {
     let sent = std::array::from_fn(|i| r["sent"][i].as_u64().expect("sent") as u32);
     let mut view = convert::view(r, r["opponentB2b"].as_u64().expect("opponentB2b") as u32, sent, &mut Multiplier::new());
     view.screen = convert::screen(&r["opponent"], view.pieces * env::FRAMES_PER_LOCK as u64, view.opponent_b2b);
     if view.screen.is_none() {
         return Err("a request without a usable screen of the opponent".into());
     }
+    Ok(view)
+}
+
+/// The search of a request, with `visits`, `c` and `leaves` beside its own fields (the bridge adds them).
+pub fn open(r: &Value) -> Result<Tree<'static>, String> {
+    Ok(searching(view_of(r)?, rules(r)?))
+}
+fn searching(view: PublicView, rules: Rules) -> Tree<'static> {
+    static TABLE: OnceLock<Vec<f64>> = OnceLock::new();
     let mut tree = Tree::new(TABLE.get_or_init(multipliers));
     tree.rules = rules;
     tree.start(view);
-    Ok(tree)
+    tree
+}
+
+/// Why a piece that is still in play in a real-time match is none the search can be asked about; the referee there keeps a side
+/// alive in positions that are lost (`env::Core::topped_out`), and never searched, in the games the network was trained on. A
+/// block in row 20 or above comes first: listing the moves of such a board can reach a lock above row 23, which has no policy index and traps. Below
+/// that every lock fits. A board without any move has nothing to search.
+pub fn cannot_handle(view: &PublicView) -> Option<&'static str> {
+    if view.board.cols.iter().any(|column| column >> 20 != 0) {
+        return Some("a block in row 20 or above");
+    }
+    let mut legal = Vec::new();
+    env::legal(&view.board, &view.queue, 0, view.hold, &mut legal);
+    legal.is_empty().then_some("no legal move")
+}
+/// `search_start`: the search, or for a live request why there is none. No other request is looked at for that.
+pub fn start(r: &Value) -> Result<Result<Tree<'static>, &'static str>, String> {
+    let (view, rules) = (view_of(r)?, rules(r)?);
+    let refused = if r["live"] == true { cannot_handle(&view) } else { None };
+    Ok(match refused {
+        Some(why) => Err(why),
+        None => Ok(searching(view, rules)),
+    })
+}
+
+/// Ends a search that no leaf keeps waiting with the visits it has: the move is then the one a search of exactly that many visits
+/// chooses. A move that the search had chosen already stays.
+pub fn cut(tree: &mut Tree) -> Result<Value, String> {
+    if tree.waiting() {
+        return Err("leaves wait for their answers".into());
+    }
+    if tree.chosen.is_none() {
+        if tree.visits < 2 {
+            return Err("no visit below the root yet".into());
+        }
+        tree.rules.visits = tree.visits;
+        tree.advance();
+    }
+    result(tree).ok_or("the move is not chosen yet".into())
 }
 
 /// The chosen move and how the search came to it, `ranking` as `Tree::ranking` gives it; None before the move is chosen.
@@ -96,7 +142,7 @@ fn supply(tree: &mut Tree, numbers: &[f32]) -> Result<Value, String> {
         tree.supply(value, mine);
         logits = rest;
     }
-    Ok(Value::Null)
+    Ok(json!(tree.visits))
 }
 
 thread_local! {
@@ -133,9 +179,10 @@ pub unsafe extern "C" fn search_dealloc(pointer: *mut u8, length: usize) {
 #[no_mangle]
 pub unsafe extern "C" fn search_start(pointer: *const u8, length: usize) -> *mut u8 {
     let request = serde_json::from_slice(std::slice::from_raw_parts(pointer, length)).map_err(|_| "request JSON".to_string());
-    respond_json(request.and_then(|r| open(&r)).map(|tree| {
-        SEARCH.with(|s| *s.borrow_mut() = Some(tree));
-        Value::Null
+    respond_json(request.and_then(|r| start(&r)).map(|started| {
+        let (tree, said) = match started { Ok(tree) => (Some(tree), Value::Null), Err(why) => (None, json!({ "cannotHandle": why })) };
+        SEARCH.with(|s| *s.borrow_mut() = tree);
+        said
     }))
 }
 
@@ -161,6 +208,11 @@ pub extern "C" fn search_leaves() -> *mut u8 {
 pub unsafe extern "C" fn search_supply(pointer: *const u8, length: usize) -> *mut u8 {
     let numbers: Vec<f32> = std::slice::from_raw_parts(pointer, length).chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
     respond_json(started(|tree| supply(tree, &numbers)))
+}
+
+#[no_mangle]
+pub extern "C" fn search_cut() -> *mut u8 {
+    respond_json(started(cut))
 }
 
 #[no_mangle]

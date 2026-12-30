@@ -16,7 +16,7 @@ export function orderQualifiedInputCandidates(request) {
   // `f14-core-order/1` moves arrive already in the F14 core's adoption order
   // (its selected move first), so they are kept in request order like CC2's.
   const coreOrder = profile.selector === 'f14-core-order/1';
-  const nativeOrder = profile.selector === 'cc2-order/1' || coreOrder;
+  const nativeOrder = profile.selector === 'cc2-order/1' || profile.selector === 'nn-order/1' || coreOrder;
   const ranked = nativeOrder
     ? projectS2AmountOnlyPublicCandidates(request.decision, request.moves, options)
     : rankS2AmountOnlyPublicCandidates(request.decision, request.moves, options);
@@ -48,12 +48,24 @@ export function resolveCoreOrderedInputSubmission(request, movement, options = {
   // `preferredWitness` is the core's own spin witness for its selected move
   // (`selectedPlacement`); it is planner input, not part of the fingerprinted
   // decision request. See projectS2AmountOnlyPublicCandidatesWithPreferredWitness.
-  const { preferredWitness = null, ...planning } = options;
+  const { preferredWitness = null, witnessDecidesHold = false, ...planning } = options;
   const ranked = projectS2AmountOnlyPublicCandidatesWithPreferredWitness(request.decision, request.moves,
     { candidateLimit: Math.min(16, request.moves.length), allowCompleteReturnedPrefix: true, preferredWitness });
-  const first = ranked.candidates[0];
+  const held = witnessDecidesHold ? heldFirstCandidate(ranked, preferredWitness, request.decision.incoming) : null;
+  const candidates = held === null ? ranked.candidates : [held, ...ranked.candidates.slice(1)];
   return resolveInputSubmissionWithCandidates(request, movement,
-    { ranked, first, candidates: ranked.candidates, nativeOrder: true }, planning);
+    { ranked, first: candidates[0], candidates, nativeOrder: true }, planning);
+}
+
+/** A move names its piece and pose, not HOLD, and the projection takes HOLD as used only when the piece is not the
+ * current one. When the piece HOLD would bring is the same one, both are possible: this is the first candidate as its
+ * witness has it, with HOLD, or null when the projection stands. */
+function heldFirstCandidate({ state, candidates }, witness, incoming) {
+  const first = candidates[0];
+  if (first?.cc2Rank !== 0 || witness?.usedHold !== true || first.placement.usedHold) return null;
+  if (!['piece', 'rotation', 'x', 'y'].every(key => first.placement[key] === witness[key])) return null;
+  const projection = projectS2AmountOnlyPublicLock(state, witness, incoming);
+  return projection === null ? null : { ...first, placement: witness, projection };
 }
 
 function resolveInputSubmissionWithCandidates(request, movement, { ranked, first, candidates }, {

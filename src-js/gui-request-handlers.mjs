@@ -57,7 +57,7 @@ const CC2_LABELS = Object.freeze(Object.fromEntries(["cc2-raw", "cc2-chouhy", "c
  * callers get a stable capability response instead of an import-time failure.
  */
 export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = () => performance.now(), wait = defaultWait,
-  rgSpikePool = null, nnAnalysis = null } = {}) {
+  rgSpikePool = null, nnAnalysis = null, networkBot = null } = {}) {
   const cc2Runtime = cc2 ?? (proposeCc2 === null ? null : {
     propose: proposeCc2,
     closeSessions: async () => {},
@@ -66,8 +66,9 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
   let sessionGeneration = 0;
   let publicRequestSequence = 0;
   // `rgSpikePool()` starts the spike worker pool of RG (EXPERIMENTAL) for one INPUT side (the Pages host's Web Workers).
-  // `nnAnalysis` is the experimental network bot where the host has it: `{ bot, arm, ask(request) }`.
-  const inputMatches = createGuiInputMatchHandlers({ runtime: cc2Runtime, now, championRgSpikeFactory: rgSpikePool });
+  // `nnAnalysis` is the experimental network bot where the host has it: `{ bot, arm, ask(request) }`. `networkBot` is the
+  // same bot for real-time INPUT matches (src-js/gui-input-match.mjs), and for no other kind of match.
+  const inputMatches = createGuiInputMatchHandlers({ runtime: cc2Runtime, now, championRgSpikeFactory: rgSpikePool, networkBot });
 
   return Object.freeze({
     async handle({ method, path, body = null }) {
@@ -78,8 +79,10 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         bots: [
           ...Object.entries(CC2_LABELS).map(([id, label]) => cc2Runtime === null ? unavailable(id, label) : ({ id, label, available: true, ...staticCc2Capability(id) })),
           HUMAN_BOT,
-          // The experimental network bot of a build that carries its parts: for SINGLE ANALYSIS alone, in no match list.
-          ...(nnAnalysis === null ? [] : [{ ...nnAnalysis.bot, analysisOnly: true, experimental: true, available: true, reason: null, parameters: [] }]),
+          // The experimental network bot of a build that carries its parts. `analysisOnly`: in none of the page's lists of match
+          // bots; with `inputMatch` the page offers it in real-time matches as well, in a group of its own.
+          ...(nnAnalysis === null ? [] : [{ ...nnAnalysis.bot, analysisOnly: true, experimental: true, available: true, reason: null, parameters: [],
+            ...(networkBot === null ? {} : { ...botParameterCapability(networkBot.type), inputMatch: true }) }]),
         ],
       });
       if (method === "GET" && path === "/api/placement-geometry") return ok({

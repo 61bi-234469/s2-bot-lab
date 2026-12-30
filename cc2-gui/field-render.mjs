@@ -487,6 +487,15 @@ export function formatInputExecutionTooltip(inputExecution) {
   }
   // REAL SPAWN: present only while ON.
   if (inputExecution.realSpawn === true) lines.push("REAL SPAWN: 実際の出現位置から探索しています");
+  // The experimental network bot (present only on its side): how it computes, what its searches came to, and the pieces it left to gravity.
+  const network = inputExecution.network;
+  if (network && typeof network === "object" && Number.isFinite(network.moves)) {
+    const mean = network.moves > 0 ? `平均 ${(network.visits / network.moves).toFixed(0)} / 直近 ${network.lastVisits}` : "—";
+    const thought = network.moves > 0 ? `${(network.searchMs / network.moves).toFixed(0)}ms` : "—";
+    const { hold = 0, unplayable = 0, candidates = 0, unreached = 0 } = network.noInput ?? {};
+    lines.push(`網（実験）: 方式 ${network.backend} / 先読み ${network.moves}回 / 訪問 ${mean} / 時間 平均 ${thought} / 時間で打ち切り ${network.timeCuts}回`);
+    lines.push(`網（実験）: 入力なし ${hold + unplayable + candidates + unreached}回（届く置き場所なし ${unreached} / 扱えない盤面 ${unplayable} / 候補なし ${candidates} / HOLD 使用済み ${hold}） / 取り消し ${network.cancelled}回 / 相手を仮定 ${network.assumedScreens}回`);
+  }
   // RG / RG-CB (EXPERIMENTAL): how often the spike re-rank changed the core's move, and the time it added.
   const rg = inputExecution.rg;
   if (rg && typeof rg === "object" && Number.isFinite(rg.decisions)) {

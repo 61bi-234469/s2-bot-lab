@@ -5,7 +5,9 @@ import { importedMemoryLimits } from "../src-js/cc2-wasm-threads.mjs";
 import { BOT_ID, BOT_LABEL, SCREEN_NETWORK } from "../src-js/nn-analysis-request.mjs";
 import { ARM, SETTINGS } from "../src-js/nn-search-bridge.mjs";
 import { MULTITHREAD_UNAVAILABLE_EVENT } from "./isolation.mjs";
+import { EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS } from "../src-js/bot-parameters.mjs";
 import { createNnClient, downloadSize } from "./nn-analysis.mjs";
+import { createNnMatchBot } from "./nn-match.mjs";
 
 let installed = false;
 
@@ -19,7 +21,7 @@ export function installStaticTransport() {
   const wasmAvailable = typeof Worker === "function" && typeof WebAssembly === "object";
   const cc2 = wasmAvailable ? createStaticCc2Runtime() : null;
   const handlers = createGuiRequestHandlers({ cc2, rgSpikePool: wasmAvailable ? createStaticRgSpikePool() : null,
-    nnAnalysis: wasmAvailable ? createStaticNnAnalysis() : null });
+    nnAnalysis: wasmAvailable ? createStaticNnAnalysis() : null, networkBot: wasmAvailable ? createStaticNnMatchBot() : null });
   window.addEventListener("pagehide", () => { void cc2?.closeSessions(); void handlers.dispose?.(); }, { once: true });
   window.fetch = async (input, init) => {
     // The GUI's own calls (a path string, GET or POST, a string body, plain headers) skip the Request and Response
@@ -280,12 +282,15 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
     /** Starts, before a round's first decision, the entries that decision would open: for each side
      * `{ sessionKey, type, f14, selectionLimit, inputCandidates, threaded }` (the key decideF14 or propose then finds;
      * `threaded`: the F14 profile will ask for helper threads), plus the INPUT resolution worker. Failures are left to
-     * the first decision, which meets the same failed entry; a first decision of the other build replaces the entry. */
+     * the first decision, which meets the same failed entry; a first decision of the other build replaces the entry.
+     * `{ sessionKey, type, plannerOnly: true }` is a side whose bot thinks elsewhere (nn-match.mjs): its entry has the
+     * resolution worker alone, no engine, and asking for it again keeps it from idling away. */
     async prepareSessions({ sessions: wanted = [] } = {}) {
       const started = [];
-      for (const { sessionKey, type, f14 = false, selectionLimit = null, inputCandidates = false, threaded = false } of wanted) {
+      for (const { sessionKey, type, f14 = false, selectionLimit = null, inputCandidates = false, threaded = false, plannerOnly = false } of wanted) {
+        if (plannerOnly && sessions.has(sessionKey)) scheduleIdleClose(sessionKey, sessions.get(sessionKey));
         if (typeof sessionKey !== "string" || sessionKey.length === 0 || sessions.has(sessionKey)) continue;
-        const entry = createSessionEntry(sessionKey, type, f14 ? false : inputCandidates, f14 ? null : selectionLimit, f14 && threaded === true);
+        const entry = plannerOnly ? createPlannerEntry(sessionKey, type) : createSessionEntry(sessionKey, type, f14 ? false : inputCandidates, f14 ? null : selectionLimit, f14 && threaded === true);
         entry.resolver ??= startResolver(entry);
         void entry.resolver.catch(() => {});
         // An entry the round never uses is closed like any idle one; the first use clears the timer.
@@ -319,7 +324,7 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
     entry.idleTimer = null;
   }
 
-  function createSessionEntry(sessionKey, engine, inputCandidates, selectionLimit, threaded = false) {
+  function openEntry(sessionKey, engine, inputCandidates, selectionLimit, threaded) {
     const entry = {
       engine,
       inputCandidates,
@@ -330,10 +335,22 @@ export function createStaticCc2Runtime({ WorkerType = globalThis.Worker, idleTim
       idleTimer: null,
     };
     sessions.set(sessionKey, entry);
-    const initialized = entry;
     // Workers still starting are stopped by closeEntry at once instead of waiting for their init reply.
     entry.cancels = new Set();
     entry.track = (cancel) => { entry.cancels.add(cancel); return () => entry.cancels.delete(cancel); };
+    return entry;
+  }
+
+  // An entry for `resolveInput` alone: no engine worker is started or waited for.
+  function createPlannerEntry(sessionKey, type) {
+    const entry = openEntry(sessionKey, type, false, null, false);
+    entry.initializing = Promise.resolve(null);
+    return entry;
+  }
+
+  function createSessionEntry(sessionKey, engine, inputCandidates, selectionLimit, threaded = false) {
+    const entry = openEntry(sessionKey, engine, inputCandidates, selectionLimit, threaded);
+    const initialized = entry;
     const kept = takeIdleWorker(workerKey(engine, selectionLimit, false, threaded));
     if (kept !== null) {
       entry.workerSession = kept;
@@ -578,4 +595,10 @@ export function createStaticNnAnalysis({ assets = globalThis.__CC2_NN_ASSETS__ ?
     // One line under the list, cut where it ends: the size of the download comes first.
     summary: `初回に${downloadSize(assets.bytes)} をダウンロード · ${SETTINGS.visits} 訪問 · 強さは未確認`,
   } };
+}
+
+/** The same bot for real-time matches (`networkBot` of src-js/gui-input-match.mjs), with workers of its own; null as above. */
+export function createStaticNnMatchBot({ assets = globalThis.__CC2_NN_ASSETS__ ?? null, WorkerType = globalThis.Worker } = {}) {
+  if (assets === null) return null;
+  return createNnMatchBot({ type: BOT_ID, label: EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS[BOT_ID].label, assets, network: SCREEN_NETWORK, WorkerType });
 }

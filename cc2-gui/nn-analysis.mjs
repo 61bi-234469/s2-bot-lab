@@ -1,14 +1,16 @@
-/* The page's side of the static GUI's experimental network bot (SINGLE ANALYSIS only). Its worker (nn-worker.mjs), and with
+/* The page's side of the static GUI's experimental network bot in SINGLE ANALYSIS (nn-match.mjs has that of matches). Its worker (nn-worker.mjs), and with
    it the download of the network, starts with the first question and not before. The worker is sent the question alone:
    nothing here has a position or a replay to pass on, and no answer is kept. */
 
 /** Sent on the page while the parts are loaded: `detail.text` is what the analysis should say meanwhile, null when done. */
 export const NN_ANALYSIS_STATUS_EVENT = "nn-analysis-status";
+/** The same from a match that is about to start (nn-match.mjs): `detail.text` for the match's status line, null when loaded. */
+export const NN_MATCH_STATUS_EVENT = "nn-match-status";
 /** The parts have to be downloaded and started within this time: in some browsers onnxruntime-web waits for ever for its
  *  threads. It leaves a line of 1.2 Mbit/s time for the whole download. */
 export const LOAD_LIMIT_MS = 5 * 60_000;
 
-const megabytes = (bytes) => Math.round(bytes / 1e6);
+export const megabytes = (bytes) => Math.round(bytes / 1e6);
 /** What the first question downloads, for the place where the bot is chosen. `bytes`: one total for each backend. */
 export function downloadSize(bytes) {
   const sizes = [...new Set(Object.values(bytes).map(megabytes))].sort((a, b) => a - b);

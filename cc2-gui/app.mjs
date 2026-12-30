@@ -28,13 +28,14 @@ import {
 } from "./preferences.mjs";
 import {
   BOT_PARAMETER_DEFINITIONS,
+  EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS,
   defaultBotParameters,
   fairComparisonBotParameters,
   normalizeBotParameters,
 } from "/shared/bot-parameters.mjs";
 import { canonicalPlacementToGuiMove, isNoMoveAnswer } from "./analysis-proposal.mjs";
 import { MULTITHREAD_UNAVAILABLE_EVENT, multithreadIsolationState } from "./isolation.mjs";
-import { NN_ANALYSIS_STATUS_EVENT } from "./nn-analysis.mjs";
+import { NN_ANALYSIS_STATUS_EVENT, NN_MATCH_STATUS_EVENT } from "./nn-analysis.mjs";
 import {
   CANDIDATE_COUNT_LIMIT,
   championCandidateRowsForDeck,
@@ -113,6 +114,7 @@ const BOT_SIDES = Object.freeze(["left", "right"]);
 const EMPTY_MATCH_METRICS = calculatePlayerMetrics({ pieces: 0, attack: 0, garbageCleared: 0, elapsedFrames: 0 });
 const INPUT_EXECUTION_PROFILE = "s2-input-execution/2";
 const INPUT_MATCH_ENDPOINT = "/api/input-match";
+// `renderAnalysisOnlyOptions` adds an experimental bot that the host reports for real-time matches.
 const INPUT_SUPPORTED_TYPES = new Set(["human", ...Object.keys(INPUT_BOT_PROFILES)]);
 /* The 1P stall penalty. Its identifiers and stored preference keys keep the
    original `stallLock` spelling so a saved setting still loads, while the UI
@@ -197,7 +199,7 @@ const SEARCH_BUDGET_VALIDATION_NOTE = "SELECTIONまたはTHINK TIMEを1つ以上
 // surge-ready; `false` is the ruleset's own value for charging being off.
 let b2bCharging = false;
 const botParameters = Object.fromEntries(BOT_SIDES.map((side) => [side, Object.fromEntries(
-  Object.keys(BOT_PARAMETER_DEFINITIONS).map((botType) => [botType, { ...defaultBotParameters(botType) }]),
+  Object.keys({ ...BOT_PARAMETER_DEFINITIONS, ...EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS }).map((botType) => [botType, { ...defaultBotParameters(botType) }]),
 )]));
 let botCapabilities = new Map(Object.entries(BOT_PARAMETER_DEFINITIONS));
 let settingsSide = null;
@@ -245,9 +247,17 @@ let normalAnalysisBot = null;
    experiments of that host, listed in no match and with no parameters. One is
    in use only while the viewer has chosen it by hand: it is never stored,
    never remembered for a replay or for the way back from one, and never what
-   the page selects by itself. `ordinaryAnalysisBot` is the last other choice. */
+   the page selects by itself. `ordinaryAnalysisBot` is the last other choice.
+   One that is reported with `inputMatch` as well is offered to both sides of a
+   real-time match, and has parameters. The same holds for it there:
+   `ordinaryMatchBots` are the last other choices of the two lists. */
 let ordinaryAnalysisBot = elements["analysis-bot"].value;
+const ordinaryMatchBots = {};
 const analysisOnlyBot = (id) => botCapabilities.get(id)?.analysisOnly === true;
+function rememberOrdinaryMatchBot(side) {
+  const { id, value } = elements[`${side}-bot`];
+  if (!analysisOnlyBot(value)) ordinaryMatchBots[id] = value;
+}
 let matchRunning = false;
 let matchAutoplay = false;
 /* Only true while a start request is in flight, which is the one moment the
@@ -445,6 +455,7 @@ for (const [id, inputMode] of [["match-path-ttrm", true], ["match-path-json", fa
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, closeMatchSettingsOutside);
 window.addEventListener("keydown", closeMatchSettingsOnEscape, { capture: true });
 elements["match-ttrm-compatible"].addEventListener("change", () => {
+  leaveInputOnlyBots();
   renderMatchPath();
   clampInputQueueDepths();
   syncTurnMatchControl();
@@ -459,6 +470,8 @@ elements["match-ttrm-compatible"].addEventListener("change", () => {
 });
 for (const side of BOT_SIDES) {
   elements[`${side}-bot`].addEventListener("change", () => {
+    rememberOrdinaryMatchBot(side);
+    elements["match-experiment-note"].hidden = true;
     renderBotSettingsSummary(side);
     syncHumanMatchControls();
     syncFairComparisonControls();
@@ -533,6 +546,7 @@ renderAnalysisEngineIdentity();
 // The first search waits for the bot list, which may switch the analysis bot
 // away from one this host cannot run.
 loadBotCapabilities().then(() => {
+  for (const side of BOT_SIDES) rememberOrdinaryMatchBot(side);
   if (analysisStale && !analyzing) scheduleAnalysis();
 });
 requestAnimationFrame(renderRealtimeMatchClock);
@@ -560,7 +574,7 @@ function savePreferences() {
     localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify({
       mode,
       controls: Object.fromEntries(CONTROL_PREFERENCE_IDS.map((id) =>
-        [id, id !== "analysis-bot" ? elements[id].value
+        [id, id !== "analysis-bot" ? (analysisOnlyBot(elements[id].value) ? ordinaryMatchBots[id] : elements[id].value)
           : normalAnalysisBot ?? (analysisOnlyBot(elements[id].value) ? ordinaryAnalysisBot : elements[id].value)])),
       toggles: Object.fromEntries(TOGGLE_PREFERENCE_IDS.map((id) => [id, elements[id].open ?? elements[id].checked])),
       botParameters,
@@ -704,6 +718,10 @@ async function loadBotCapabilities() {
   window.addEventListener(NN_ANALYSIS_STATUS_EVENT, ({ detail }) => {
     if (analyzing && analysisOnlyBot(elements["analysis-bot"].value)) setCandidateStatus(detail.text ?? "—");
   });
+  // A match waits for the same download before it starts.
+  window.addEventListener(NN_MATCH_STATUS_EVENT, ({ detail }) => {
+    if (matchStarting && detail.text !== null) elements["match-status"].textContent = detail.text;
+  });
 }
 
 function openBotSettings(side) {
@@ -813,7 +831,8 @@ function botSettingsFields(capability, values) {
         ? botParameterRow(parameter, values)
         : botParameterCard(parameter, children, values));
     }
-    if (group?.note !== undefined) groupNodes.push(botSettingsNote(group.note));
+    const note = capability.groupNotes?.[groupId] ?? group?.note;
+    if (note !== undefined) groupNodes.push(botSettingsNote(note));
     const sectionId = group?.section;
     if (sectionId === undefined || BOT_PARAMETER_SECTIONS[sectionId] === undefined) {
       nodes.push(...groupNodes);
@@ -1036,7 +1055,7 @@ function syncBotSettingsForm(capability) {
       const validation = selection.checked || thinkTime.checked ? "" : SEARCH_BUDGET_VALIDATION_NOTE;
       setBotSettingsValidation(validation);
       renderSearchBudgetSummary(form, selection, thinkTime);
-    }
+    } else if (form.elements.namedItem("visits") !== null) renderSearchBudgetSummary(form, null, thinkTime);
   };
   for (const parameter of capability.parameters) {
     if (parameter.type !== "boolean") continue;
@@ -1091,7 +1110,9 @@ function renderSearchBudgetSummary(form, selection, thinkTime) {
   const summary = document.getElementById("bot-search-budget-summary");
   if (summary === null) return;
   const limits = [];
-  if (selection.checked) limits.push(`${form.elements.namedItem("selectionLimit").value} selections`);
+  // The experimental network bot has VISITS, which are always on, in place of SELECTION.
+  if (selection === null) limits.push(`${form.elements.namedItem("visits").value} visits`);
+  else if (selection.checked) limits.push(`${form.elements.namedItem("selectionLimit").value} selections`);
   if (thinkTime.checked) limits.push(`${form.elements.namedItem("thinkMs").value} ms`);
   summary.textContent = limits.length > 1
     ? `有効 > ${limits.join(" / ")}（先に到達した方で打ち切り）`
@@ -1365,6 +1386,7 @@ function renderBotSettingsSummary(side) {
       case "thinkTimeEnabled": break;
       case "selectionLimit": compact.push(`${value.toLocaleString("en-US")} SEL`); break;
       case "thinkMs": compact.push(`${value.toLocaleString("en-US")} ms`); break;
+      case "visits": compact.push(`${value.toLocaleString("en-US")} VISITS`); break;
       case "queueDepth": compact.push(`Q${value}`); break;
       case "ppsBandAutoEnabled": if (!value) compact.push("AUTO OFF"); break;
       case "realSpawnEnabled": if (!value) compact.push("REAL SPAWN OFF"); break;
@@ -1687,21 +1709,45 @@ function leaveAnalysisOnlyBot() {
 }
 
 /* The host's analysis-only bots, in a group of their own at the end of the
-   SINGLE ANALYSIS list. The match lists never get them. */
+   SINGLE ANALYSIS list. The match lists get the ones the host also plays in
+   real-time matches (`inputMatch`), in the same group, and no others. */
 function renderAnalysisOnlyOptions(bots, label) {
-  const select = elements["analysis-bot"];
-  select.querySelector("optgroup[data-analysis-only]")?.remove();
-  if (bots.length === 0) return;
-  const group = document.createElement("optgroup");
-  group.label = label;
-  group.dataset.analysisOnly = "true";
-  for (const bot of bots) {
-    const option = document.createElement("option");
-    option.value = bot.id;
-    option.textContent = bot.label;
-    group.append(option);
+  for (const selectId of ["analysis-bot", "left-bot", "right-bot"]) {
+    const select = elements[selectId], inMatch = selectId !== "analysis-bot";
+    select.querySelector("optgroup[data-analysis-only]")?.remove();
+    const offered = inMatch ? bots.filter((bot) => bot.inputMatch === true) : bots;
+    if (offered.length === 0) continue;
+    const group = document.createElement("optgroup");
+    group.label = label;
+    group.dataset.analysisOnly = "true";
+    for (const bot of offered) {
+      const option = document.createElement("option");
+      option.value = bot.id;
+      option.textContent = bot.label;
+      if (inMatch) {
+        option.dataset.inputOnly = "true";
+        INPUT_SUPPORTED_TYPES.add(bot.id);
+      }
+      group.append(option);
+    }
+    select.append(group);
   }
-  select.append(group);
+}
+
+/* Leaving the real-time path with a bot that plays nowhere else: the side goes
+   back to its last other bot, and the reason stands where the path is chosen. */
+function leaveInputOnlyBots() {
+  const left = [];
+  for (const side of inputModeSelected() ? [] : BOT_SIDES) {
+    const select = elements[`${side}-bot`], bot = botCapabilities.get(select.value);
+    if (bot?.inputMatch !== true) continue;
+    select.value = ordinaryMatchBots[select.id];
+    left.push(`${sideName(side)} を ${shortBotLabel(botLabelFor(select.value))} に戻しました（${bot.label} は実時間 .ttrm の対戦だけで使えます）`);
+    renderBotSettingsSummary(side);
+  }
+  elements["match-experiment-note"].hidden = left.length === 0;
+  elements["match-experiment-note"].textContent = left.join("。");
+  if (left.length > 0) { renderMatchKeyLine(); renderMatchRunButton(); }
 }
 
 function analyzeNeighbour(direction) {
@@ -4409,9 +4455,11 @@ function syncInputBotOptions() {
       const inputRoute = inputMode && option.dataset.inputUnavailable !== undefined;
       const unavailable = (inputRoute ? option.dataset.inputUnavailable : option.dataset.unavailable) === "true";
       const inadmissible = inputMode && !inputBotAdmitted(side, option.value);
-      option.disabled = unavailable || inadmissible;
+      const inputOnly = !inputMode && option.dataset.inputOnly === "true";
+      option.disabled = unavailable || inadmissible || inputOnly;
       option.title = inadmissible && !unavailable
         ? "TTRM INPUT では使えません（実入力の対応Botではありません）"
+        : inputOnly && !unavailable ? "固定探索 .json では使えません（実時間 .ttrm の対戦だけで使えます）"
         : (inputRoute ? option.dataset.inputReason : option.dataset.reason) ?? "";
     }
   }

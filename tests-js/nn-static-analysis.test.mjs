@@ -1,20 +1,24 @@
-// The experimental network bot of the static GUI: what reaches its worker through the page's own /api/suggest,
-// and that it is for SINGLE ANALYSIS alone. The worker here is the real message loop, bridge and search WASM on made-up answers of
-// the network; every message to it is recorded.
+// The experimental network bot of the static GUI: what reaches its worker through the page's own /api/suggest, and that it is
+// for SINGLE ANALYSIS and real-time matches alone, in a group of its own (its matches: nn-input-match.test.mjs). The worker here is
+// the real message loop, bridge and search WASM on made-up answers of the network; every message to it is recorded.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 import vm from "node:vm";
+import { Worker as NodeWorker } from "node:worker_threads";
 import { build } from "esbuild";
 
 import { createGame, createGameFromReplayPosition, toS2GuiState } from "../cc2-gui/game.mjs";
-import { LOAD_LIMIT_MS, NN_ANALYSIS_STATUS_EVENT, createNnClient } from "../cc2-gui/nn-analysis.mjs";
-import { BACKENDS, answering, backendsOf } from "../cc2-gui/nn-worker.mjs";
-import { createStaticNnAnalysis, installStaticTransport } from "../cc2-gui/static-host.mjs";
+import { formatInputExecutionTooltip } from "../cc2-gui/field-render.mjs";
+import { LOAD_LIMIT_MS, NN_ANALYSIS_STATUS_EVENT, NN_MATCH_STATUS_EVENT, createNnClient } from "../cc2-gui/nn-analysis.mjs";
+import { MATCH_WORKER } from "../cc2-gui/nn-match.mjs";
+import { BACKENDS, answering, backendsOf, matching } from "../cc2-gui/nn-worker.mjs";
+import { createStaticCc2Runtime, createStaticNnAnalysis, createStaticNnMatchBot, installStaticTransport } from "../cc2-gui/static-host.mjs";
 import { ABSENT, DIFFERENT, MALFORMED_COUNTS, MALFORMED_PIECES, SAME, caseOf, cases, formFaults } from "../scripts/nn-analysis-cases.mjs";
 import { createGuiRequestHandlers } from "../src-js/gui-request-handlers.mjs";
-import { INPUT_BOT_PROFILES } from "../src-js/input-bot-contract.mjs";
+import { EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS } from "../src-js/bot-parameters.mjs";
+import { INPUT_BOT_PROFILES, isInputBotType } from "../src-js/input-bot-contract.mjs";
 import { createInputExecutionRound } from "../src-js/input-execution-round.mjs";
 import { BOT_ID, BOT_LABEL, SCREEN_NETWORK, request } from "../src-js/nn-analysis-request.mjs";
 import { ARM, openSearch } from "../src-js/nn-search-bridge.mjs";
@@ -29,22 +33,24 @@ const skip = !existsSync(WASM) && "search WASM not built: cargo build --release 
 const ASSETS = { version: "0123456789ab", bytes: { WebGPU: 43_100_000, WASM: 39_900_000 } };
 
 // --- the page, down to what the transport needs of one -----------------------------------------------------------------------
-const messages = [], results = [], workers = [], said = [];
+const messages = [], results = [], workers = [], said = [], matched = [];
 globalThis.addEventListener ??= () => {};
 globalThis.dispatchEvent = (event) => { if (event.type === NN_ANALYSIS_STATUS_EVENT) said.push(event.detail.text); return true; };
 class RecordingWorker extends EventTarget {
-  constructor(url) {
+  constructor(url, { name } = {}) {
     super();
-    workers.push(String(url));
-    this.answer = answering({ post: (data) => { this.dispatchEvent(Object.assign(new Event("message"), { data: structuredClone(data) })); },
+    // The worker of one side of a match is another one, under a name of its own.
+    this.record = name === MATCH_WORKER ? matched : messages;
+    if (name !== MATCH_WORKER) workers.push(String(url));
+    this.answer = (name === MATCH_WORKER ? matching : answering)({ turn: async () => {}, post: (data) => { this.dispatchEvent(Object.assign(new Event("message"), { data: structuredClone(data) })); },
       load: async (loading) => {
         loading("WebGPU");
         const { search, standIn } = await openSearch(readFileSync(WASM));
         return { backend: "WebGPU", network: async (rows, count) => standIn(rows, count),
-          search: async (request, network) => { const { ms: _, ...result } = await search(request, network); results.push(result); return result; } };
+          search: async (request, network, live) => { if (live) return search(request, network, live); const { ms: _, ...result } = await search(request, network); results.push(result); return result; } };
       } });
   }
-  postMessage(message) { messages.push(structuredClone(message)); void this.answer(structuredClone(message)); }
+  postMessage(message) { this.record.push(structuredClone(message)); void this.answer(structuredClone(message)); }
   terminate() {}
 }
 Object.assign(globalThis, { Worker: RecordingWorker, __CC2_NN_ASSETS__: ASSETS });
@@ -253,13 +259,14 @@ test("with its parts the bot is the last of the list and for analysis only; with
   assert.doesNotMatch(readFileSync("cc2-gui/index.html", "utf8"), new RegExp(BOT_ID, "u"));
 });
 
-test("a match on either side, INPUT and /api/apply-s2 refuse the bot, and it answers in the shape of the local server", { skip }, async () => {
+test("a match on either side, INPUT without the host's own bot and /api/apply-s2 refuse the bot, and it answers in the shape of the local server", { skip }, async () => {
   const before = messages.length, base = cases.get("base");
+  const without = createGuiRequestHandlers({ cc2: {}, nnAnalysis: createStaticNnAnalysis({ assets: ASSETS }) });
   for (const sides of [{ left: BOT_ID, right: "cc2-raw" }, { left: "cc2-raw", right: BOT_ID }]) {
     const match = await api("/api/match/start", sides);
     assert.notEqual(match.status, 200);
     assert.match(JSON.stringify(match.body), new RegExp(`unsupported static bot ${BOT_ID}`, "u"));
-    const input = await api("/api/input-match/start", { ...sides, seed: 42, maxTurns: null });
+    const input = await without.handle({ method: "POST", path: "/api/input-match/start", body: { ...sides, seed: 42, maxTurns: null } });
     assert.notEqual(input.status, 200);
     assert.match(JSON.stringify(input.body), /requires a registered input bot/u);
   }
@@ -273,6 +280,62 @@ test("a match on either side, INPUT and /api/apply-s2 refuse the bot, and it ans
   assert.equal(applied.body.transition ?? null, null);
 });
 
+test("a build that carries the bot offers it for real-time matches, under another name and with its settings, and no other list changes", async () => {
+  const listed = (await api("/api/bots")).body.bots, bot = listed.at(-1), { label, description, parameters } = EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS[BOT_ID];
+  const { groupNotes: _, ...shown } = bot;
+  assert.deepEqual(shown, { id: BOT_ID, label, description, summary: bot.summary, analysisOnly: true, inputMatch: true, experimental: true, available: true, reason: null, parameters: structuredClone(parameters) });
+  assert.equal(label, "Nold Nlear（実験）");
+  assert.deepEqual(parameters.map(({ key, defaultValue }) => [key, defaultValue]), [["ppsEnabled", true], ["pps", 1], ["visits", 500], ["thinkTimeEnabled", true], ["thinkMs", 500]]);
+  assert.match(description, /強さは未確認/u);
+  assert.equal(listed.filter(({ experimental, inputMatch }) => experimental || inputMatch).length, 1);
+  assert.equal(createStaticNnMatchBot({ assets: null }), null);
+  assert.equal(isInputBotType(BOT_ID), false);
+});
+
+/** The page's resolution worker (cc2-gui/cc2-worker.mjs, unbundled) in a thread; it loads nothing. */
+const shim = `const { parentPort, workerData } = require("node:worker_threads"), queued = [];
+globalThis.self = globalThis; self.postMessage = (message) => parentPort.postMessage(message); globalThis.fetch = async (url) => { throw new Error("fetched " + url); };
+let ready = false; parentPort.on("message", (data) => ready ? self.onmessage({ data }) : queued.push(data));
+import(workerData).then(() => { ready = true; for (const data of queued.splice(0)) self.onmessage({ data }); });`;
+test("a match on the static host: the bot has its own worker for the network and the page's for the inputs, and no engine", { skip, timeout: 60_000 }, async () => {
+  const started = [];
+  class PagesWorker {
+    constructor() {
+      this.sent = [];
+      started.push(this);
+      this.worker = new NodeWorker(shim, { eval: true, workerData: new URL("../cc2-gui/cc2-worker.mjs", import.meta.url).href });
+      this.worker.on("message", (data) => this.onmessage?.({ data }));
+      this.worker.on("error", (error) => this.onerror?.({ message: error.message }));
+    }
+    postMessage(message) { this.sent.push(message); this.worker.postMessage(message); }
+    terminate() { void this.worker.terminate(); }
+  }
+  const cc2 = createStaticCc2Runtime({ WorkerType: PagesWorker }), asked = matched.length, told = messages.length;
+  const handlers = createGuiRequestHandlers({ cc2, nnAnalysis: createStaticNnAnalysis({ assets: ASSETS }), networkBot: createStaticNnMatchBot({ assets: ASSETS }) });
+  const call = async (path, body) => { const result = await handlers.handle({ method: "POST", path: `/api/input-match/${path}`, body }); assert.equal(result.status, 200, JSON.stringify(result.body)); return result.body; };
+  try {
+    let view = await call("start", { left: "human", right: BOT_ID, seed: 42, maxTurns: null, rightParameters: { ppsEnabled: false, visits: 50 } });
+    assert.deepEqual(matched.slice(asked), [{ warm: true }]);
+    const { sessionId } = view;
+    for (let frame = 1; view.bots[1].inputExecution.plannedLocks === 0; frame += 1) {
+      assert.ok(frame < 900, JSON.stringify(view.bots[1].inputExecution));
+      view = await call("step", { sessionId, frame });
+      await new Promise((resolve) => { setTimeout(resolve, 5); });
+    }
+    assert.ok(view.bots[1].inputExecution.resolutionOutcomes.preferred >= 1);
+    assert.ok(matched.length > asked + 1 && messages.length === told, "a question to the match's worker, none to the analysis's");
+    const kinds = started.flatMap(({ sent }) => sent.map(({ type, payload }) => (type === "init" ? `init ${payload.resolverOnly === true ? "for inputs alone" : payload.engine}` : type)));
+    assert.deepEqual([...new Set(kinds)], ["init for inputs alone", "resolveInput"]);
+    // The side's own line in the page's statistics.
+    assert.match(formatInputExecutionTooltip(view.bots[1].inputExecution), /網（実験）: 方式 WebGPU \/ 先読み \d+回 \/ 訪問 平均 50 \/ 直近 50 \//u);
+    assert.doesNotMatch(formatInputExecutionTooltip({ ...view.bots[1].inputExecution, network: undefined }), /網/u);
+    await call("close", { sessionId });
+  } finally {
+    await cc2.closeSessions();
+    for (const worker of started) worker.terminate();
+  }
+});
+
 /** The page's bot list, preferences and analysis pick, on a bot list from the handlers. */
 async function pageList(capabilities, { chosen }) {
   const element = (tag) => ({ tag, dataset: {}, children: [], append(...added) { this.children.push(...added); } });
@@ -282,30 +345,31 @@ async function pageList(capabilities, { chosen }) {
       querySelector: () => null, append(group) { this.groups.push(group); } };
   };
   const ids = ["cc2-raw", "cc2-s2-champion"], saved = [], listeners = {}, elements = { "analysis-bot": select(ids), "left-bot": select(ids), "right-bot": select(["human", ...ids]),
-    "think-ms": {}, "match-bot-note": {}, "candidate-status": {} };
-  elements["left-bot"].value = elements["right-bot"].value = "cc2-raw";
-  const context = vm.createContext({ elements, document: { createElement: element }, window: { addEventListener: (type, listener) => { listeners[type] = listener; } }, NN_ANALYSIS_STATUS_EVENT, MULTITHREAD_UNAVAILABLE_EVENT: "other",
+    "think-ms": {}, "match-bot-note": {}, "candidate-status": {}, "match-status": {}, "match-experiment-note": {}, "match-ttrm-compatible": { checked: true } };
+  for (const id of ["left-bot", "right-bot"]) Object.assign(elements[id], { id, value: "cc2-raw" });
+  const context = vm.createContext({ elements, document: { createElement: element }, window: { addEventListener: (type, listener) => { listeners[type] = listener; } }, NN_ANALYSIS_STATUS_EVENT, NN_MATCH_STATUS_EVENT, MULTITHREAD_UNAVAILABLE_EVENT: "other",
     fetch: async () => ({ ok: true, json: async () => structuredClone(capabilities) }), localStorage: { setItem: (_, text) => saved.push(JSON.parse(text)) } });
-  vm.runInContext(`let b2bCharging = false, botCapabilities = new Map(), ordinaryAnalysisBot = null, normalAnalysisBot = null, analyzing = false, mode = "analysis", botParameters = {}, humanControls = {};
-const BOT_PARAMETER_DEFINITIONS = {}, BOT_SIDES = [], CONTROL_PREFERENCE_IDS = ["analysis-bot"], TOGGLE_PREFERENCE_IDS = [], BOT_DEFAULTS_REVISION = 1, PREFERENCES_STORAGE_KEY = "k";
-const syncInputBotOptions = () => {}, renderAnalysisEngineIdentity = () => {}, turnOffUnavailableMultithread = () => {}, shortBotLabel = (label) => label;
+  vm.runInContext(`let b2bCharging = false, botCapabilities = new Map(), ordinaryAnalysisBot = null, normalAnalysisBot = null, analyzing = false, mode = "analysis", botParameters = {}, humanControls = {}, matchStarting = false, matchRunning = false;
+const BOT_PARAMETER_DEFINITIONS = {}, BOT_SIDES = ["left", "right"], CONTROL_PREFERENCE_IDS = ["analysis-bot", "left-bot", "right-bot"], TOGGLE_PREFERENCE_IDS = [], BOT_DEFAULTS_REVISION = 1, PREFERENCES_STORAGE_KEY = "k";
+const INPUT_SUPPORTED_TYPES = new Set(["human", "cc2-raw", "cc2-s2-champion"]), ordinaryMatchBots = {};
+const renderAnalysisEngineIdentity = () => {}, turnOffUnavailableMultithread = () => {}, shortBotLabel = (label) => label;
+const renderBotSettingsSummary = () => {}, applyMultithreadIsolation = () => {}, renderMatchKeyLine = () => {}, renderMatchRunButton = () => {}, inputModeActive = () => false;
 const analysisOnlyBot = (id) => botCapabilities.get(id)?.analysisOnly === true;
-${["loadBotCapabilities", "renderAnalysisOnlyOptions", "savePreferences", "setCandidateStatus"].map((name) => fn(app, name)).join("\n")}`, context);
+${["loadBotCapabilities", "renderAnalysisOnlyOptions", "savePreferences", "setCandidateStatus", "syncInputBotOptions", "inputBotAdmitted", "inputModeSelected", "leaveInputOnlyBots", "rememberOrdinaryMatchBot", "botLabelFor", "sideName"].map((name) => fn(app, name)).join("\n")}`, context);
   await vm.runInContext("loadBotCapabilities()", context);
-  return { elements, listeners, run: (code) => vm.runInContext(code, context), stored: () => { vm.runInContext("savePreferences()", context); return saved.at(-1).controls["analysis-bot"]; } };
+  return { elements, listeners, run: (code) => vm.runInContext(code, context), stored: (id = "analysis-bot") => { vm.runInContext("savePreferences()", context); return saved.at(-1).controls[id]; } };
 }
 
 test("the page lists the bot in a group of its own for analysis, and neither stores it nor falls back to it", async () => {
-  const capabilities = (await api("/api/bots")).body;
+  const capabilities = (await api("/api/bots")).body, { label } = capabilities.bots.at(-1);
   // cc2-raw cannot run here: the page has to move to another bot, and the network bot is not one it takes.
   capabilities.bots = capabilities.bots.map((bot) => ({ ...bot, available: bot.id !== "cc2-raw" }));
   let page = await pageList(capabilities, { chosen: "cc2-raw" });
   assert.equal(page.elements["analysis-bot"].value, "cc2-s2-champion");
-  assert.deepEqual(page.elements["analysis-bot"].groups.map((group) => [group.label, group.children.map((option) => [option.value, option.textContent, option.disabled])]), [["実験", [[BOT_ID, BOT_LABEL, false]]]]);
-  for (const side of ["left-bot", "right-bot"]) assert.deepEqual([page.elements[side].groups, page.elements[side].options.some((option) => option.value === BOT_ID)], [[], false]);
+  assert.deepEqual(page.elements["analysis-bot"].groups.map((group) => [group.label, group.children.map((option) => [option.value, option.textContent, option.disabled])]), [["実験", [[BOT_ID, label, false]]]]);
   // Nothing else can run: the network bot is still not selected.
   page = await pageList({ ...capabilities, bots: capabilities.bots.map((bot) => ({ ...bot, available: bot.id === BOT_ID })) }, { chosen: "cc2-raw" });
-  assert.notEqual(page.elements["analysis-bot"].value, BOT_ID);
+  for (const list of ["analysis-bot", "left-bot", "right-bot"]) assert.notEqual(page.elements[list].value, BOT_ID);
   // Chosen by hand it is not what is stored.
   page = await pageList((await api("/api/bots")).body, { chosen: "cc2-raw" });
   page.elements["analysis-bot"].value = BOT_ID;
@@ -320,6 +384,50 @@ test("the page lists the bot in a group of its own for analysis, and neither sto
   // The local server's group keeps its own name.
   page = await pageList({ ...capabilities, runtime: { mode: "local" } }, { chosen: "cc2-s2-champion" });
   assert.equal(page.elements["analysis-bot"].groups[0].label, "実験（この host だけ）");
+});
+
+test("both sides of a match have the bot in the same group where the host plays it, and in no list where it does not", async () => {
+  const capabilities = (await api("/api/bots")).body, bot = capabilities.bots.at(-1), others = capabilities.bots.slice(0, -1);
+  const page = await pageList(capabilities, { chosen: "cc2-raw" }), sides = ["left-bot", "right-bot"].map((id) => page.elements[id]);
+  for (const select of sides) assert.deepEqual(select.groups.map((group) => [group.label, group.children.map((option) => [option.value, option.textContent, option.disabled])]), [["実験", [[BOT_ID, bot.label, false]]]]);
+  // A host that has it for analysis alone, as the local server's extension, and a build without its parts.
+  const { inputMatch: _, ...analysis } = bot;
+  for (const [bots, groups] of [[[...others, { ...analysis, label: BOT_LABEL }], 1], [others, 0]]) {
+    const other = await pageList({ ...capabilities, bots }, { chosen: "cc2-raw" });
+    assert.equal(other.elements["analysis-bot"].groups.length, groups);
+    for (const id of ["left-bot", "right-bot"]) assert.deepEqual([other.elements[id].groups, other.elements[id].options.some((option) => option.value === BOT_ID)], [[], false]);
+  }
+
+  // Chosen by hand it is not stored: the side's last other bot is.
+  page.run('for (const side of BOT_SIDES) rememberOrdinaryMatchBot(side)');
+  sides[1].value = "cc2-s2-champion";
+  page.run('rememberOrdinaryMatchBot("right")');
+  for (const select of sides) select.value = BOT_ID;
+  page.run('for (const side of BOT_SIDES) rememberOrdinaryMatchBot(side)');
+  assert.deepEqual([page.stored("left-bot"), page.stored("right-bot")], ["cc2-raw", "cc2-s2-champion"]);
+
+  // What a match downloads is said on its own line, while it starts and at no other time.
+  const say = (text) => { page.listeners[NN_MATCH_STATUS_EVENT]({ detail: { text } }); return page.elements["match-status"].textContent; };
+  assert.equal(say("ダウンロード中"), undefined);
+  page.run("matchStarting = true");
+  assert.deepEqual([say("ダウンロード中"), say(null)], ["ダウンロード中", "ダウンロード中"]);
+
+  // Real time to real time: nothing happens. To the fixed search: both sides go back, with the reason, and the entry cannot be chosen.
+  const note = page.elements["match-experiment-note"], option = (select) => select.options.find(({ value }) => value === BOT_ID);
+  page.run("leaveInputOnlyBots(); syncInputBotOptions()");
+  assert.deepEqual([sides.map(({ value }) => value), note.hidden, option(sides[0]).disabled], [[BOT_ID, BOT_ID], true, false]);
+  page.elements["match-ttrm-compatible"].checked = false;
+  page.run("leaveInputOnlyBots(); syncInputBotOptions()");
+  assert.deepEqual([sides.map(({ value }) => value), note.hidden], [["cc2-raw", "cc2-s2-champion"], false]);
+  assert.match(note.textContent, /LEFT を .+ に戻しました（Nold Nlear（実験） は実時間 \.ttrm の対戦だけで使えます）。RIGHT を /u);
+  for (const select of sides) {
+    assert.equal(option(select).disabled, true);
+    assert.equal(option(select).title, "固定探索 .json では使えません（実時間 .ttrm の対戦だけで使えます）");
+    assert.deepEqual(select.options.filter(({ disabled }) => disabled).map(({ value }) => value), [BOT_ID]);
+  }
+  page.elements["match-ttrm-compatible"].checked = true;
+  page.run("leaveInputOnlyBots(); syncInputBotOptions()");
+  assert.deepEqual([note.hidden, option(sides[0]).disabled, option(sides[0]).title, sides[0].value], [true, false, "", "cc2-raw"]);
 });
 
 // --- the worker and the page's side of it ------------------------------------------------------------------------------------------------
