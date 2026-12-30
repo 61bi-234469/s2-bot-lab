@@ -1,8 +1,12 @@
 import { advanceBotMatch } from "./bot-match-controller.mjs";
 import { GUI_MATCH_TERMINAL_RULE } from "./bot-match-options.mjs";
+import { deepEqual } from "./deep-equal.mjs";
+import { extractEvaluationFeatures, scoreEvaluationFeatures } from "./evaluation.mjs";
 import { isHeldPieceBlocked, isHoldSpawnBlocked, isToppedOut } from "./match-terminal-rule.mjs";
 import { appendMatchLocks } from "./replay/bot-match-recorder.mjs";
 import { withStallPenaltyRows } from "./stall-penalty-topout.mjs";
+import { fullStateKey } from "./state-keys.mjs";
+import { applyTransition } from "./transition.mjs";
 
 /**
  * How a GUI match outside TTRM INPUT ends by its locks, for both hosts (scripts/cc2-gui-server.mjs and
@@ -50,6 +54,34 @@ export function assertHumanTopOut(session, { rows = 0, usedHold = false } = {}) 
 export function commitHumanTopOut(session, { rows = 0, usedHold = false } = {}) {
   assertHumanTopOut(session, { rows, usedHold });
   session.forcedOutcome = lostBy(usedHold ? "hold-top-out" : "top-out", session.match, [session.humanSide]);
+}
+
+/**
+ * A decision of the F14 core on the position its lock commits to. The 1P side may lock while the bot searches, and that moves
+ * the bot's clock, can queue garbage for it and can lengthen its known queue. The chosen placement stands then, and its
+ * transition is made again on `state`, so that garbage is cancelled or tanked by the rules. Throws when anything else differs
+ * from the position that was `searched`.
+ */
+export function decisionAtLock(decided, searched, state) {
+  const positionFingerprint = fullStateKey(state);
+  if (decided?.positionFingerprint === positionFingerprint) return decided;
+  if (decided == null || decided.positionFingerprint !== fullStateKey(searched) || !onlyWaited(searched, state)) {
+    throw new Error("F14 native compatibility stale result");
+  }
+  const { placement, nativeDecision } = decided;
+  const transition = applyTransition(state, { kind: "placement", placement }, state.rulesetId);
+  if (transition.legality?.legal !== true || transition.nextState === null) throw new Error("F14 native compatibility stale result");
+  const features = extractEvaluationFeatures(transition), score = scoreEvaluationFeatures(features);
+  return { placement, transition, positionFingerprint, nativeDecision, score, comparison: { ...decided.comparison, positionFingerprint, features, score } };
+}
+
+/** Whether `after` is `before` with a later clock, more garbage behind its own and more known pieces behind its own, and nothing else. */
+function onlyWaited(before, after) {
+  const starts = (list, longer) => deepEqual(longer.slice(0, list.length), list);
+  const rest = ({ provenance, ...state }) => ({ ...state, time: { ...state.time, logicalFrame: null },
+    garbage: { ...state.garbage, packets: null }, pieces: { ...state.pieces, known: null } });
+  return after.time.logicalFrame >= before.time.logicalFrame && starts(before.garbage.packets, after.garbage.packets)
+    && starts(before.pieces.known, after.pieces.known) && deepEqual(rest(before), rest(after));
 }
 
 /** The STALL PENALTY rows of a 1P request; a request without them has none. */

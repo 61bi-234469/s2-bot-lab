@@ -22,7 +22,7 @@ import {
   suggestionFailureOutcome,
   unansweredProposal,
 } from "../src-js/cc2-suggestion-failure.mjs";
-import { assertHumanTopOut, commitHumanTopOut, commitMatchLocks, penaltyRowsOf } from "../src-js/gui-match-locks.mjs";
+import { assertHumanTopOut, commitHumanTopOut, commitMatchLocks, decisionAtLock, penaltyRowsOf } from "../src-js/gui-match-locks.mjs";
 import {
   classifyProposalError,
   successfulProposal,
@@ -909,12 +909,12 @@ async function runScheduledBots(session, { requestedWallFrame = null, humanTurn 
     const nextStep = botMatchNextStep(session.match);
     // A simultaneous turn schedules the 1P side too. Their half arrives as
     // `humanTurn` rather than from a search, so only bots are proposed for.
-    return { nextStep, dueBots: session.match.bots.filter((bot) =>
+    return { nextStep, match: session.match, dueBots: session.match.bots.filter((bot) =>
       nextStep.botIds.includes(bot.id) && session.types[bot.id] !== "human") };
   });
   const proposals = await runBotProposals(
     prepared.dueBots,
-    (bot) => searchForBot(session, bot, prepared.dueBots.length),
+    (bot) => searchForBot(session, prepared.match, bot, prepared.dueBots.length),
     { serial: session.config.fairComparison },
   );
   if (realtime) {
@@ -981,6 +981,18 @@ function forfeit(session, { botId, reason, proposalResult }) {
 }
 
 /**
+ * The time a CC2 bot may think for one lock. A turn match has no PPS, so nothing caps the configured time there.
+ */
+function thinkMsPerLock(session, botId, parameters, dueCount) {
+  if (parameters.ppsEnabled === false || session.match.pace === null) return parameters.thinkMs;
+  return realtimeCc2ThinkMs({
+    thinkMs: parameters.thinkMs,
+    stepFrames: botLockCadenceFrames(session, botId),
+    serialProposalCount: session.config.fairComparison ? dueCount : 1,
+  });
+}
+
+/**
  * The real-time budget a bot's search has to fit in is one of its own locks,
  * not the time left until the next lock on the shared clock. Those are the same
  * thing in a bot-only match, where nothing but a lock moves the clock. A human
@@ -988,12 +1000,8 @@ function forfeit(session, { botId, reason, proposalResult }) {
  * the budget towards its floor for no reason the bot can see.
  */
 function realtimeChampionParameters(session, botId, parameters, dueCount) {
-  if (parameters.ppsEnabled === false || !parameters.thinkTimeEnabled) return parameters;
-  return { ...parameters, thinkMs: realtimeCc2ThinkMs({
-    thinkMs: parameters.thinkMs,
-    stepFrames: botLockCadenceFrames(session, botId),
-    serialProposalCount: session.config.fairComparison ? dueCount : 1,
-  }) };
+  if (!parameters.thinkTimeEnabled) return parameters;
+  return { ...parameters, thinkMs: thinkMsPerLock(session, botId, parameters, dueCount) };
 }
 
 function botLockCadenceFrames(session, botId) {
@@ -1001,8 +1009,11 @@ function botLockCadenceFrames(session, botId) {
   return 60 / pps;
 }
 
-/** Asks one bot for a placement. Only CC2 has a search this has to wait for. */
-async function searchForBot(session, bot, dueCount) {
+/**
+ * Asks one bot of `match` for a placement. Only CC2 has a search this has to wait for. A human lock can replace
+ * `session.match` while the engine starts, so everything the bot is asked about comes from `match`.
+ */
+async function searchForBot(session, match, bot, dueCount) {
   const type = session.types[bot.id];
   const parameters = session.botParameters[bot.id];
   if (type === "s2-simple") {
@@ -1029,7 +1040,7 @@ async function searchForBot(session, bot, dueCount) {
     }
     session.cc2Sessions.set(bot.id, cc2Session);
   }
-  const gui = botMatchToGuiState(session.match, bot.id);
+  const gui = botMatchToGuiState(match, bot.id);
   let cc2;
   const searchStartedAt = performance.now();
   try {
@@ -1041,7 +1052,7 @@ async function searchForBot(session, bot, dueCount) {
       });
       const response = await cc2Session.decideF14({ request, profile: request.execution });
       const resolved = resolveChampionDecision({ state: bot.state, gui, request, response, parameters: champion, type });
-      return { botId: bot.id, type, nativeResolved: resolved,
+      return { botId: bot.id, type, nativeResolved: resolved, searchedState: bot.state,
         proposalResult: successfulProposal({ diagnostics: { botId: bot.id, engineType: type }, latencyMs: performance.now() - searchStartedAt }) };
     }
     if (engine.f14Compat) {
@@ -1050,18 +1061,12 @@ async function searchForBot(session, bot, dueCount) {
       });
       const response = await cc2Session.decide({ request });
       const resolved = resolveChampionDecision({ state: bot.state, gui, request, response, parameters, type });
-      return { botId: bot.id, type, nativeResolved: resolved,
+      return { botId: bot.id, type, nativeResolved: resolved, searchedState: bot.state,
         proposalResult: successfulProposal({ diagnostics: { botId: bot.id, engineType: type }, latencyMs: performance.now() - searchStartedAt }) };
     }
     cc2 = await cc2Session.suggest({
       timeLimitEnabled: parameters.thinkTimeEnabled,
-      thinkMs: parameters.ppsEnabled === false
-        ? parameters.thinkMs
-        : realtimeCc2ThinkMs({
-          thinkMs: parameters.thinkMs,
-          stepFrames: botLockCadenceFrames(session, bot.id),
-          serialProposalCount: session.config.fairComparison ? dueCount : 1,
-        }),
+      thinkMs: thinkMsPerLock(session, bot.id, parameters, dueCount),
       state: guiStateToCc2NativeStart(gui, { queueLimit: parameters.queueDepth }),
     });
   } catch (error) {
@@ -1108,10 +1113,7 @@ function resolveProposal(session, proposal) {
   const parameters = session.botParameters[bot.id];
   const gui = botMatchToGuiState(session.match, bot.id);
   if (isF14CoreType(proposal.type) && (cc2Engines[proposal.type].f14Compat || cc2Engines[proposal.type].f14WasmCompat)) {
-    const resolved = proposal.nativeResolved;
-    if (resolved?.positionFingerprint !== fullStateKey(bot.state)) {
-      throw new Error("F14 native compatibility stale result");
-    }
+    const resolved = decisionAtLock(proposal.nativeResolved, proposal.searchedState, bot.state);
     if (resolved?.transition?.legality?.legal !== true || resolved.transition.nextState === null) {
       throw new Error(`${bot.id} native placement rejected`);
     }

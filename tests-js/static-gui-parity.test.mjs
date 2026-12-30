@@ -9,6 +9,7 @@ import { applyHumanFinalPlacementUnderObservedS2 } from "../src-js/human-s2-adap
 import { resolveGuiStaticSubmission as resolveQualifiedStaticCc2Submission } from "../src-js/gui-static-public-resolver.mjs";
 import { canonicalize } from "../scripts/cs1.mjs";
 import { fakeF14Decision } from "./helpers/fake-f14-decision.mjs";
+import { buildMatchReplay } from "../src-js/replay/bot-match-recorder.mjs";
 import { INPUT_BOT_PROFILES } from "../src-js/input-bot-contract.mjs";
 import { BOT_PARAMETER_DEFINITIONS } from "../src-js/bot-parameters.mjs";
 import { assertF14CoreResponse, f14CoreBaseProfile } from "../src-js/champion-parameters.mjs";
@@ -648,6 +649,18 @@ test("static champion match admission accepts the F14 core's SELECTION, THINK TI
   assert.equal(accepted.botParameters.left.selectionLimit, 2048);
   assert.equal(accepted.botParameters.left.thinkTimeEnabled, true);
   assert.equal(accepted.botParameters.left.queueDepth, 28);
+});
+
+test("static match records name both sides as the local server does", async () => {
+  for (const [left, right, names] of [
+    ["human", "cc2-raw", ["LEFT · You (1P)", "RIGHT · Raw CC2 — MinusKelvin upstream (deterministic port)"]],
+    ["s2-simple", "cc2-s2-champion", ["LEFT · S2 placement bot", "RIGHT · Sold Slear 1.7 — real spawn entry and spawn block-out root (current champion)"]],
+  ]) {
+    const handlers = createGuiRequestHandlers({ cc2: { async closeSessions() {} } });
+    const start = await request(handlers, "POST", "/api/match/start", { left, right, seed: 42 });
+    const round = await request(handlers, "GET", "/api/match/round");
+    for (const meta of [start.replayMeta, buildMatchReplay([round], start.replayMeta).meta]) assert.deepEqual(meta.users, [{ id: "left", username: names[0] }, { id: "right", username: names[1] }]);
+  }
 });
 
 test("static matches expose the selected placement over the pre-lock board", async () => {

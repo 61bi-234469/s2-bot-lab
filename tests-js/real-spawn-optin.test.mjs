@@ -169,7 +169,7 @@ test("by default the champion is the ON side of that self-play, and Sold Slear 1
   }
 });
 
-/** The bot's first request in a turn match outside TTRM INPUT (with THINK TIME that route fails before it asks, REAL SPAWN or not). */
+/** The bot's first request in a turn match outside TTRM INPUT. */
 async function firstHostedTurnRequest(parameters) {
   const requests = [];
   const handlers = createGuiRequestHandlers({ cc2: { decideF14: async ({ request }) => { requests.push(request); throw new Error("captured"); }, closeSessions: async () => {} } });
@@ -194,7 +194,7 @@ test("ON adds the keys to an analysis and to every match, turn matches included;
     const turns = await firstInputRequest(form, TURN_MATCH);
     assert.deepEqual(turns.request, keyed((await firstInputRequest(without, TURN_MATCH)).request), label);
     assert.equal(turns.execution.realSpawn, true);
-    if (!form.thinkTimeEnabled) assert.deepEqual(await firstHostedTurnRequest(form), keyed(await firstHostedTurnRequest(without)), label);
+    assert.deepEqual(await firstHostedTurnRequest(form), keyed(await firstHostedTurnRequest(without)), label);
   }
 });
 

@@ -249,7 +249,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         mutations: createLiveMatchMutationQueue(), inFlightStep: null,
         queueSeeds: { left: scenario.bagSeed, right: scenario.bagSeed }, match, recording: createMatchRecording({
           match, handicap: handicapStart?.record ?? null,
-          meta: { origin: "s2-bot-match/1", users: [{ id: "left", username: "LEFT · ${left}" }, { id: "right", username: "RIGHT · ${right}" }],
+          meta: { origin: "s2-bot-match/1", users: [{ id: "left", username: `LEFT · ${BOT_PARAMETER_DEFINITIONS[left].label}` }, { id: "right", username: `RIGHT · ${BOT_PARAMETER_DEFINITIONS[right].label}` }],
             gamemode: "s2-bot-match", ts: new Date().toISOString(), version: 1, parseMs: 0,
             match: { seed: config.seed, fairComparison: config.fairComparison, terminalRule: config.terminalRule,
               maxTurns: config.maxTurns, firstTo: 1, ttrmCompatible, queueModel,
@@ -674,8 +674,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
   function cc2MatchSearchBudget(activeSession, botId, dueCount) {
     const parameters = activeSession.botParameters[botId];
     const budget = cc2SearchBudget(parameters);
-    // PPS-on caps THINK TIME to the bot's own lock cadence, also against a human (as TTRM INPUT does).
-    if (parameters.ppsEnabled === false || !parameters.thinkTimeEnabled) return budget;
+    // PPS-on caps THINK TIME to the bot's own lock cadence, also against a human (as TTRM INPUT does). A turn match has no PPS.
+    if (parameters.ppsEnabled === false || !parameters.thinkTimeEnabled || activeSession.match.pace === null) return budget;
     return {
       ...budget,
       thinkMs: realtimeCc2ThinkMs({

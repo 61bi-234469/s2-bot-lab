@@ -6,6 +6,7 @@ import { createGame, toS2GuiState } from "../cc2-gui/game.mjs";
 import { createGuiRequestHandlers } from "../src-js/gui-request-handlers.mjs";
 import { guiStateToCanonical } from "../src-js/gui-state.mjs";
 import { analyzeSimpleS2FinalPlacements } from "../src-js/simple-s2-bot.mjs";
+import { fakeF14Decision } from "./helpers/fake-f14-decision.mjs";
 import {
   DEFAULT_TURN_MATCH_ORDER,
   TURN_MATCH_ID,
@@ -133,6 +134,30 @@ test("simultaneous: one turn commits both halves and cannot be stepped without t
   assert.equal(afterTurn.turnNumber, 1);
   for (const bot of afterTurn.bots) assert.equal(bot.stats.turns, 1, `${bot.id} played its half of the turn`);
   assert.deepEqual([...afterTurn.dueBotIds].sort(), ["left", "right"]);
+});
+
+test("a bot with THINK TIME takes its turn with the whole configured time: a turn match has no PPS to cap it", async () => {
+  const asked = [];
+  const cc2 = {
+    async propose({ state, thinkMs }) {
+      asked.push(thinkMs);
+      const piece = state.queue[0];
+      return { suggestion: { moves: [{ location: { type: piece, orientation: "north", x: 4, y: piece === "I" ? 2 : 0 }, spin: "none" }] } };
+    },
+    async decideF14(payload) {
+      asked.push(payload.request.execution.budget.maxMillis);
+      return { ...fakeF14Decision(payload), reason: "time-budget" };
+    },
+    async closeSessions() {},
+  };
+  for (const right of ["cc2-raw", "cc2-chouhy", "cc2-s2-champion"]) for (const order of TURN_MATCH_ORDERS) {
+    const api = createGuiRequestHandlers({ cc2, now: () => 0, wait: async () => {} });
+    let view = await startTurnMatch(api, order, { right, rightParameters: { ppsEnabled: true, pps: 4, selectionEnabled: false, thinkTimeEnabled: true, thinkMs: 1000 } });
+    if (order !== "bot-first") view = await ok(api, "POST", "/api/match/human-lock", { placement: humanPlacement(view) });
+    if (order !== "simultaneous") view = await ok(api, "POST", "/api/match/step", {});
+    assert.equal(view.bots[1].stats.turns, 1, `${right} ${order}`);
+    assert.deepEqual(asked.splice(0), [1000], `${right} ${order}`);
+  }
 });
 
 test("a turn match keeps the clock on its own turn schedule rather than on wall time", async () => {
