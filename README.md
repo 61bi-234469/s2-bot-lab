@@ -24,7 +24,7 @@ bots and the controls again on workers.dev.
 - deterministic browser-WASM Cold Clear 2: raw upstream, the chouhy fork, the S2 `F14` development
   snapshot, and the current S2 development champion (not release-qualified)
 
-The bot selectors (single analysis and bot-vs-bot) offer the same sixteen bots as TTRM INPUT, plus You (1P)
+The bot selectors (single analysis and bot-vs-bot) offer the same seventeen bots as TTRM INPUT, plus You (1P)
 on the left; the local Node server offers the same list. The two upstream ports come first, then the
 project's bots from oldest to newest, keeping past champions. Names describe each design; only the
 parenthesis marks the current champion. Each bot's SETTINGS panel opens with its origin, what was
@@ -66,43 +66,59 @@ tuned and why, and how it plays.
 - Sold Slear 1.5 — clear-aware next-piece speculation (former champion): Sold Slear 1.4's
   evaluation and search; in TTRM INPUT it also starts the next piece's search early when garbage
   is due at this lock and the chosen move clears lines
-- Sold Slear 1.6 — PPS-band RG-CB re-rank (current champion): Sold Slear 1.5's evaluation and
+- Sold Slear 1.6 — PPS-band RG-CB re-rank (former champion): Sold Slear 1.5's evaluation and
   search with PPS BAND AUTO on by default; in TTRM INPUT at PPS LIMIT 10 or below it re-ranks the
   search's near-equal candidates with RG-CB (EXPERIMENTAL), and at 1 or below it also uses FRESH
   INCOMING. Above PPS LIMIT 10, with PPS off, in turn matches and in analysis it plays as Sold
-  Slear 1.5; development-only, not release-qualified
+  Slear 1.5
+- Sold Slear 1.7 — real spawn entry and spawn block-out root (current champion): Sold Slear 1.6's
+  evaluation and settings with REAL SPAWN on by default: the search brings each piece in at the
+  game's real spawn position instead of row 20, and counts a loss when the next piece cannot spawn,
+  as the matches do, instead of when a cell is above row 20, so it still finds moves on boards above
+  row 20. With REAL SPAWN off it plays as Sold Slear 1.6. In virtual-time TTRM INPUT self-play it did
+  better than Sold Slear 1.6 at 1 PPS (at 3 PPS a reference measurement pointed the same way); max
+  speed, 10 PPS and matches outside TTRM INPUT were not compared; development-only, not
+  release-qualified
 
-The champion's defaults (2,048 selections with tree reuse, THINK TIME off, queue 14, PPS BAND
-AUTO on) are the champion itself; SELECTION, THINK TIME, QUEUE DEPTH and PPS can be changed like the other bots.
+The champion's defaults (2,048 selections with tree reuse, THINK TIME off, queue 14, REAL SPAWN and
+PPS BAND AUTO on) are the champion itself; SELECTION, THINK TIME, QUEUE DEPTH and PPS can be changed like the other bots.
 THINK TIME runs without tree reuse.
+REAL SPAWN (on by default, on the current champion only, in analysis and in every match) moves each
+piece from the position where the game spawns it instead of row 20, and counts a loss when the next
+piece cannot spawn instead of when a cell is above row 20, so the search can still find moves on boards
+above row 20. It does not yet search the spawn that rises past a blocked position right after a line
+clear (clutch). FAIR COMPARISON keeps it on. With it off the champion plays as Sold Slear 1.6. In
+virtual-time TTRM INPUT self-play it did better than off at 1 PPS, and a reference measurement at 3 PPS
+pointed the same way; no strength comparison was run at max speed, at 10 PPS or in matches outside
+TTRM INPUT.
 MULTITHREAD (off by default, on the champion and the 2,048-selection former champions) expands the
 search in batches of eight leaves on four threads. Batching changes how the search draws, so with
 MULTITHREAD on the bot can choose a different move than with it off at the same SELECTION.
-RG (EXPERIMENTAL) (off by default, on the current champion only, TTRM INPUT matches only) re-ranks
-each move among the champion's near-equal candidates by a spike-stress search: after a large incoming
+RG (EXPERIMENTAL) (off by default, on Sold Slear 1.6 and 1.7 only, TTRM INPUT matches only) re-ranks
+each move among the bot's near-equal candidates by a spike-stress search: after a large incoming
 spike, the search scores each candidate by the final board height plus the garbage still pending (or a
 failure value), and the bot switches to a candidate whose score is clearly lower, never to one with less
 estimated attack. It is experimental: no strength claim is made for it. It waits for that search
 on every move, so at a fast PPS the expected effect may not appear; there is no PPS limit. Each side
 with it on starts three spike-search workers for the round and closes them when the round ends.
-FRESH INCOMING (off by default, on the current champion only, TTRM INPUT matches only) drops a
+FRESH INCOMING (off by default, on Sold Slear 1.6 and 1.7 only, TTRM INPUT matches only) drops a
 planned move and decides the piece again when the announced incoming garbage changes before the piece
 starts moving, while at least eight frames remain, at most eight times per piece. In development self-play
 it did better than off at 1 PPS and showed no clear difference at 3 PPS; no strength comparison was run
 above 3 PPS.
-LOW PPS BOOST (off by default, on the current champion only, TTRM INPUT matches only) raises a smaller
+LOW PPS BOOST (off by default, on Sold Slear 1.6 and 1.7 only, TTRM INPUT matches only) raises a smaller
 SELECTION LIMIT to 4,096 when PPS LIMIT is 3 or below (THINK TIME, when on, can still stop the search
 first); the PPS LIMIT setting stays the same, but a placement can be late when the search does not
 finish in time. It does nothing above PPS LIMIT 3, with PPS or SELECTION off, or with MULTITHREAD,
 FRESH INCOMING, RG (EXPERIMENTAL), RG-CB (EXPERIMENTAL) or PER-MOVE BUDGET on. It was measured in virtual-time self-play at 1 and 3 PPS.
-PPS BAND AUTO (on by default, on the current champion only, TTRM INPUT matches only) picks a form
+PPS BAND AUTO (on by default, on Sold Slear 1.6 and 1.7 only, TTRM INPUT matches only) picks a form
 from PPS LIMIT at the start of the round: at 1 or below the side plays as with RG-CB (EXPERIMENTAL)
 and FRESH INCOMING on, above 1 up to 10 as with RG-CB on. It does nothing above PPS LIMIT 10, with
 PPS off, in turn matches, under FAIR COMPARISON, or when FRESH INCOMING, LOW PPS BOOST, RG, RG-CB,
 MULTITHREAD or PER-MOVE BUDGET is already on. If the RG-CB search cannot start, the round plays
 without the band; if it fails during the round, that side plays on without the band from that move.
-With it off and no other opt-in on, the champion plays as Sold Slear 1.5.
-PER-MOVE BUDGET (EXPERIMENTAL) (off by default, on the current champion only) searches half of
+With it off and no other opt-in on, Sold Slear 1.6 plays as Sold Slear 1.5.
+PER-MOVE BUDGET (EXPERIMENTAL) (off by default, on Sold Slear 1.6 and 1.7 only) searches half of
 SELECTION LIMIT, counting search inherited from the previous move, then sets that move's limit from
 the gap between the best candidate's value and the next strictly lower one: half of SELECTION LIMIT
 when the gap is large (with inherited search, still at least the minimum new search of tree reuse),

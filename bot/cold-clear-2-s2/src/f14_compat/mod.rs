@@ -194,7 +194,8 @@ pub struct RankedCandidate {
     pub solvency: f64,
     pub solvent: bool,
     /// The lock's own tank lifts the board above the visible height (the
-    /// amount-only projection behind `solvency`). Not serialized.
+    /// amount-only projection behind `solvency`); under `root_spawn_blockout`, the
+    /// next piece cannot spawn after it. Serialized only under that key (`spawnBlockedRanks`).
     pub amount_topped_out: bool,
     pub selection_score: f64,
 }

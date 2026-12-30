@@ -7,7 +7,7 @@ import { guiStateToCanonical } from "./gui-state.mjs";
 import { fullStateKey } from "./state-keys.mjs";
 import { applyTransition } from "./transition.mjs";
 import { createF14LeafConversionGatedProfile } from "./s2-f14-compat-browser.mjs";
-import { BACKUP_CONSISTENCY_CHAMPION_PROFILE_ARGS, BUDGET_GAP_CHAMPION_KEYS, CHAMPION_PROFILE_ARGS, CLEAR_SPECULATION_CHAMPION_PROFILE_ARGS, SPSA_V7_CHAMPION_PROFILE_ARGS, SPSA_V10_CHAMPION_PROFILE_ARGS, SPSA_V11_CHAMPION_PROFILE_ARGS, TREE_REUSE_CHAMPION_PROFILE_ARGS, PREVIOUS_CHAMPION_PROFILE_ARGS, REN_GAIN_CHAMPION_PROFILE_ARGS, SPSA_V1_CHAMPION_PROFILE_ARGS, SPSA_V2_CHAMPION_PROFILE_ARGS } from "./champion-identity.mjs";
+import { BACKUP_CONSISTENCY_CHAMPION_PROFILE_ARGS, BUDGET_GAP_CHAMPION_KEYS, CHAMPION_PROFILE_ARGS, CLEAR_SPECULATION_CHAMPION_PROFILE_ARGS, PPS_BAND_AUTO_CHAMPION_PROFILE_ARGS, SPSA_V7_CHAMPION_PROFILE_ARGS, SPSA_V10_CHAMPION_PROFILE_ARGS, SPSA_V11_CHAMPION_PROFILE_ARGS, TREE_REUSE_CHAMPION_PROFILE_ARGS, PREVIOUS_CHAMPION_PROFILE_ARGS, REN_GAIN_CHAMPION_PROFILE_ARGS, SPAWN_RULE_CHAMPION_KEYS, SPSA_V1_CHAMPION_PROFILE_ARGS, SPSA_V2_CHAMPION_PROFILE_ARGS } from "./champion-identity.mjs";
 import { EVALUATION_SCORE_SEMANTICS, evaluatorModelIdentity, extractEvaluationFeatures, scoreEvaluationFeatures } from "./evaluation.mjs";
 
 export { CHAMPION_PROFILE_ARGS, createChampionBaseProfile } from "./champion-identity.mjs";
@@ -29,8 +29,10 @@ export const CHAMPION_QUEUE_MAXIMUM = 28;
  * weights (native development champion 2026-10-19..20) and the SPSA v11
  * weights (Sold Slear 1.4, 2026-10-20..12-16) and Sold Slear 1.5
  * (2026-12-16..12-19), which runs the SPSA v11 profile and differs from 1.4
- * only in TTRM INPUT. The current champion (Sold Slear 1.6) runs the same
- * profile; it differs from 1.5 only by PPS BAND AUTO in TTRM INPUT. */
+ * only in TTRM INPUT, and Sold Slear 1.6 (2026-12-19..12-30), which runs it
+ * too and differs from 1.5 only by PPS BAND AUTO in TTRM INPUT. The current
+ * champion (Sold Slear 1.7) has the same base profile; REAL SPAWN, on by
+ * default, adds two keys to it (`createChampionProfile`). */
 const F14_CORE_BASE_PROFILES = Object.freeze({
   "cc2-s2-champion-profile-b": () => createPublicCompatProfile(),
   "cc2-s2-champion-previous": () => createF14LeafConversionGatedProfile(PREVIOUS_CHAMPION_PROFILE_ARGS),
@@ -43,6 +45,7 @@ const F14_CORE_BASE_PROFILES = Object.freeze({
   "cc2-s2-champion-spsa-v10": () => createF14LeafConversionGatedProfile(SPSA_V10_CHAMPION_PROFILE_ARGS),
   "cc2-s2-champion-spsa-v11": () => createF14LeafConversionGatedProfile(SPSA_V11_CHAMPION_PROFILE_ARGS),
   "cc2-s2-champion-clear-speculation": () => createF14LeafConversionGatedProfile(CLEAR_SPECULATION_CHAMPION_PROFILE_ARGS),
+  "cc2-s2-champion-pps-band-auto": () => createF14LeafConversionGatedProfile(PPS_BAND_AUTO_CHAMPION_PROFILE_ARGS),
   "cc2-s2-champion": () => createF14LeafConversionGatedProfile(CHAMPION_PROFILE_ARGS),
 });
 export const F14_CORE_BOT_TYPES = Object.freeze(Object.keys(F14_CORE_BASE_PROFILES));
@@ -73,7 +76,7 @@ export function f14CoreEngineId(role, type) {
 
 /**
  * The champion's gated leaf-conversion F14 execution for GUI parameters. Its defaults
- * (2,048 selections with tree reuse, THINK TIME off, queue 14) are exactly the champion;
+ * (2,048 selections with tree reuse, THINK TIME off, queue 14, REAL SPAWN on) are exactly the champion;
  * the former-champion bots default to 512, except those from the tree-reuse champion on (2,048).
  * THINK TIME becomes a host-clocked time budget with SELECTION as its cap;
  * only the WASM core runs it. `type` picks another gated-core bot's profile.
@@ -95,10 +98,12 @@ export function createChampionProfile(parameters, type = "cc2-s2-champion") {
   // PER-MOVE BUDGET (EXPERIMENTAL): the opt-in per-move budget keys. The core admits them on a selection budget
   // only, which normalizeBotParameters already requires (no THINK TIME, SELECTION LIMIT 2 or more).
   const perMoveBudget = parameters.perMoveBudgetEnabled === true && !parameters.thinkTimeEnabled ? BUDGET_GAP_CHAMPION_KEYS : {};
+  // REAL SPAWN (the current champion only, on by default): the two spawn-rule keys, in every match and analysis.
+  const realSpawn = parameters.realSpawnEnabled === true ? SPAWN_RULE_CHAMPION_KEYS : {};
   // Tree reuse runs only on a selection budget and needs a floor no larger than it:
   // THINK TIME drops the key, a SELECTION below the floor lowers the floor to it.
   const floor = base.weightOverrides?.tree_reuse_floor;
-  const extra = { ...multithread, ...perMoveBudget };
+  const extra = { ...multithread, ...perMoveBudget, ...realSpawn };
   if (floor === undefined && Object.keys(extra).length === 0) return Object.freeze({ ...base, budget: Object.freeze(budget) });
   const { tree_reuse_floor: _floor, ...rest } = { ...(base.weightOverrides ?? {}), ...extra };
   const chosen = parameters.thinkTimeEnabled || floor === undefined ? rest
@@ -150,13 +155,22 @@ export function resolveChampionDecision({ state, gui, request, response, paramet
   assertF14CoreResponse(request, response);
   // A longer queue must come back as the queue the core searched (the core
   // echoes it only beyond 14), so a 14-piece decision cannot stand in for it.
+  // It is part of a move only: an answer without one never reports it.
   const queueLength = request.start.queue.length;
-  if (response?.search?.queueLength !== (queueLength > F14_COMPAT_QUEUE_LIMIT ? queueLength : undefined)) {
+  const echoed = response?.status === "move" && queueLength > F14_COMPAT_QUEUE_LIMIT ? queueLength : undefined;
+  if (response?.search?.queueLength !== echoed) {
     throw new Error("champion decision was not searched on the requested queue");
   }
   // The shared verifier knows the 14-piece request; the queue was checked above.
   const verified = { ...request, start: { ...request.start, queue: request.start.queue.slice(0, F14_COMPAT_QUEUE_LIMIT) } };
-  const { placement } = applyPublicCompatDecision(championVisibleState(state, parameters.queueDepth), verified, response);
+  let placement;
+  try {
+    ({ placement } = applyPublicCompatDecision(championVisibleState(state, parameters.queueDepth), verified, response));
+  } catch (error) {
+    // A checked answer that the search found no placement carries itself, so a GUI host can tell it from a failure.
+    if (error.message === "public compat error: empty-candidates") error.nativeDecision = response;
+    throw error;
+  }
   const applicationState = state.pieces.holdAvailable === undefined
     ? { ...state, pieces: { ...state.pieces, holdAvailable: request.selector.pieces.holdAvailable } }
     : state;

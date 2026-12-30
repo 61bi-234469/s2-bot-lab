@@ -36,6 +36,10 @@ export function isNoSuggestedMoveError(error) {
  * response came back from a completed search. Keep that admission local to
  * the GUI path so the experiment classifier retains its latency guard.
  *
+ * Two more answers are a verified no-move of the GUI's bots, on both hosts: the
+ * F14 core's checked `empty-candidates` (it carries itself as `nativeDecision`,
+ * src-js/champion-parameters.mjs), and `noPlacementError` below.
+ *
  * @param {{ error: unknown, locksPlayed: number, latencyMs?: number|null,
  *   diagnostics?: object, engineType?: string }} failure
  * @returns {object} canonical proposal result
@@ -48,7 +52,8 @@ export function classifyGuiProposalError({
   engineType = null,
 }) {
   const message = proposalMessage(error);
-  if (!message.endsWith(NO_SUGGESTED_MOVE_MESSAGE)) {
+  const basis = checkedNoMoveBasis(error);
+  if (basis === null && !message.endsWith(NO_SUGGESTED_MOVE_MESSAGE)) {
     return classifyProposalError({ error, locksPlayed, latencyMs, diagnostics });
   }
 
@@ -56,7 +61,7 @@ export function classifyGuiProposalError({
     ? error.requestToSuggestionMs
     : latencyMs;
   const evidence = proposalEvidence(error, diagnostics);
-  if (!isVerifiedGuiEmptySuggestion(error, engineType)) {
+  if (basis === null && !isVerifiedGuiEmptySuggestion(error, engineType)) {
     return failedProposal({
       code: error?.moveInfo?.selections === 0 && error?.moveInfo?.extra === "no active bot"
         ? "inactive-bot-empty-suggestion"
@@ -79,9 +84,28 @@ export function classifyGuiProposalError({
   // complete below the native 1 ms transport floor. Keep the measured timing
   // in the result rather than clamping or replacing it.
   return terminalProposal({
-    diagnostics: { ...evidence, noMoveBasis: "verified-gui-empty-suggestion" },
+    diagnostics: { ...evidence, noMoveBasis: basis ?? "verified-gui-empty-suggestion" },
     latencyMs: measuredLatency,
   });
+}
+
+/** The error of a bot that tried every final placement of its position and found none (`s2-simple`). */
+export function noPlacementError(botId) {
+  return Object.assign(new Error(`${botId} has no legal final placement`), { noPlacement: true });
+}
+
+/** A bot that gave no placement, as both GUI hosts take it: the loss of this game, or a failure that stops the series. */
+export function unansweredProposal(botId, classification) {
+  return classification.status === "terminal"
+    ? { botId, type: "forfeit", reason: "no-suggested-move", proposalResult: classification }
+    : { botId, type: "failure", proposalResult: classification };
+}
+
+function checkedNoMoveBasis(error) {
+  if (error?.nativeDecision?.status === "error" && error.nativeDecision.reason === "empty-candidates") {
+    return "f14-empty-candidates-after-lock";
+  }
+  return error?.noPlacement === true ? "no-final-placement-after-lock" : null;
 }
 
 function isVerifiedGuiEmptySuggestion(error, engineType) {
@@ -106,6 +130,7 @@ function proposalEvidence(error, diagnostics) {
     ...(error?.moveInfo !== undefined ? { moveInfo: structuredClone(error.moveInfo) } : {}),
   };
   if (error?.protocolTrace !== undefined) evidence.protocolTrace = structuredClone(error.protocolTrace);
+  if (error?.nativeDecision !== undefined) evidence.nativeDecision = structuredClone(error.nativeDecision);
   return evidence;
 }
 

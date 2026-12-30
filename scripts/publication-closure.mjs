@@ -38,6 +38,9 @@ const entryPoints = [
   "scripts/nn-analysis-cases.mjs",
   // Timing-free F14 response comparison shared by the champion WASM tests.
   "scripts/f14-response-comparator.mjs",
+  // Shared by the GUI match tests: a fake core answer, and a 1P player that uses the page's own functions.
+  "tests-js/helpers/fake-f14-decision.mjs",
+  "tests-js/helpers/human-match-player.mjs",
   "scripts/cs1.mjs",
   "scripts/wasm-engine.mjs",
   "scripts/build-pages.mjs",

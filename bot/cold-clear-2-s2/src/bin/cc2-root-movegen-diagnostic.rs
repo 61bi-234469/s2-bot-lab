@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use structopt::StructOpt;
 
 use cold_clear_2_s2::data::{Board, Piece, Placement};
-use cold_clear_2_s2::movegen::find_moves_complete;
+use cold_clear_2_s2::movegen::find_moves_complete_with_entry;
 use cold_clear_2_s2::BotConfig;
 
 const DIAGNOSTIC_ID: &str = "cc2-complete-root-movegen-diagnostic/1";
@@ -105,9 +105,10 @@ pub fn run() {
     let request: Request = serde_json::from_str(&input).unwrap();
 
     // This intentionally bypasses Bot, Freestyle, DAG search, TBP, MoveInfo,
-    // suggestion limits, and selectors. `find_moves_complete` only returns
-    // after its root movement queue has been exhausted.
-    let complete = find_moves_complete(&request.board, request.piece, config.enable_direct_180);
+    // suggestion limits, and selectors. `find_moves_complete_with_entry` only
+    // returns after its root movement queue has been exhausted; it enters where
+    // the configuration's search does.
+    let complete = find_moves_complete_with_entry(&request.board, request.piece, config.enable_direct_180, config.movegen_entry());
     let queue_exhausted = complete.queue_exhausted;
     let raw_moves: Vec<_> = complete
         .moves

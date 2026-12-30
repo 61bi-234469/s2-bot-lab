@@ -50,7 +50,7 @@ export const F14_TUNABLE_WEIGHT_KEYS = Object.freeze([
   "hole_columns", "leaf_ren_attack_gain",
   "root_danger_solvency_cap", "root_danger_solvency_gain", "legacy_backup_consistency",
   "rescue_topout_fallback", "tree_reuse_floor", "search_batch_size", "search_threads",
-  "budget_gap_t4", "budget_gap_t1",
+  "budget_gap_t4", "budget_gap_t1", "real_spawn_entry", "root_spawn_blockout",
 ]);
 const CANONICAL_SIGNED_DECIMAL = /^-?(?:0|[1-9]\d*)(?:\.\d*[1-9])?$/u;
 
@@ -68,7 +68,7 @@ function canonicalWeightOverrides(overrides) {
         || !Number.isFinite(Math.fround(Number(value)))) {
       throw new Error(`F14 weightOverrides ${key} must be a canonical finite decimal string`);
     }
-    if ((key === "legacy_backup_consistency" || key === "rescue_topout_fallback") && value !== "1") {
+    if ((key === "legacy_backup_consistency" || key === "rescue_topout_fallback" || key === "real_spawn_entry") && value !== "1") {
       throw new Error(`F14 weightOverrides ${key} must be "1"`);
     }
     // Tree reuse floor: a positive integer; the core also bounds it by the selection budget.
@@ -90,6 +90,10 @@ function canonicalWeightOverrides(overrides) {
     if (gap.some((value) => value === undefined) || !(Number.isFinite(t4) && Number.isFinite(t1) && t4 > 0 && t4 < t1)) {
       throw new Error("F14 weightOverrides budget_gap_t4 and budget_gap_t1 must be set together with 0 < t4 < t1");
     }
+  }
+  // The root rules' spawn criterion: "1" the top-out flag, "2" the flag and the solvency; only with the real spawn entry.
+  if (canonical.root_spawn_blockout !== undefined && (!["1", "2"].includes(canonical.root_spawn_blockout) || canonical.real_spawn_entry !== "1")) {
+    throw new Error('F14 weightOverrides root_spawn_blockout must be "1" or "2" and needs real_spawn_entry "1"');
   }
   if (canonical.search_threads !== undefined && canonical.search_batch_size === undefined) {
     throw new Error("F14 weightOverrides search_threads needs search_batch_size");

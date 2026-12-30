@@ -197,6 +197,7 @@ pub(crate) fn create_bot(mut start: tbp::Start, config: Arc<BotConfig>) -> Resul
     config.validate().map_err(|_| StartAdmissionError)?;
     let (pending_incoming_rows, due_this_lock_rows) =
         incoming_amounts(&start, config.enable_s2_amount_only_incoming)?;
+    let root_hold_empty = start.hold.is_none();
     let reserve = start.hold.unwrap_or_else(|| start.queue.remove(0));
 
     let speculate = matches!(start.randomizer, Randomizer::SevenBag { .. });
@@ -229,7 +230,7 @@ pub(crate) fn create_bot(mut start: tbp::Start, config: Arc<BotConfig>) -> Resul
         due_this_lock_rows,
     };
 
-    Ok(Bot::new(BotOptions { speculate, config }, state, &start.queue))
+    Ok(Bot::new(BotOptions { speculate, config, root_hold_empty }, state, &start.queue))
 }
 
 #[cfg(test)]

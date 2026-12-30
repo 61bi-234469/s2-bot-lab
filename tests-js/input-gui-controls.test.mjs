@@ -77,11 +77,11 @@ test('TTRM INPUT greys the bot names it cannot run without hiding an unavailable
     'cc2-s2-champion': false, 'cc2-s2-gen017': false, 's2-simple': false, 'offline-bot': true, human: false });
   assert.equal(elements['left-bot'].options.find((option) => option.value === 's2-simple').title, '');
 });
-test('FT3 automatically schedules game two after saving an Engine-completed input round', async () => {
+for (const reason of ['topout', 'no-suggested-move', 'hold-top-out']) test(`FT3 automatically schedules game two after a round that ended by ${reason}`, async () => {
   let scheduled;
   let starts = 0;
   const app = vm.createContext({ matchRunning: true, matchRoundFinalization: null, playRoundResultSound() {},
-    matchGeneration: 1, matchClock: {}, performance: { now: () => 0 }, matchAutoplay: true,
+    human: null, matchGeneration: 1, matchClock: {}, performance: { now: () => 0 }, matchAutoplay: true,
     matchSeries: { rounds: [], completed: 0, totalTurns: 0, leftWins: 0, rightWins: 0, draws: 0 },
     setMatchClockRunning: () => ({}), cancelHumanMatchBotStep() {}, inputModeActive: () => true,
     cancelInputPump() {}, clearInputEvents() {}, stopHumanPlay() {},
@@ -94,7 +94,7 @@ test('FT3 automatically schedules game two after saving an Engine-completed inpu
   vm.runInContext(source.match(/async function finishSeriesGame\([\s\S]*?^}/m)[0], app);
   vm.runInContext(source.match(/function sideName\([\s\S]*?^}/m)[0], app);
   vm.runInContext(source.match(/function roundResultLabel\([\s\S]*?^}/m)[0], app);
-  await app.finishSeriesGame({ turnNumber: 34, outcome: { complete: true, winnerBotId: 'left', reason: 'topout' } });
+  await app.finishSeriesGame({ turnNumber: 34, outcome: { complete: true, winnerBotId: 'left', reason } });
   await app.matchRoundFinalization;
   assert.equal(app.matchSeries.completed, 1);
   assert.equal(app.matchSeries.leftWins, 1);
@@ -109,7 +109,7 @@ test('arena reset restores the pre-match field including spawn rows', () => {
     classList: { toggle() {} }, replaceChildren() { this.rows = 0; },
   } });
   const app = vm.createContext({ BOT_SIDES: ['left', 'right'], elements,
-    inputModeSelected: () => true, renderClearInfo() {}, renderGarbageGauge() {},
+    MATCH_FIELD_ROWS: 23, renderClearInfo() {}, renderGarbageGauge() {},
     botLabelFor: (type) => `label:${type} — long name (deterministic port)`,
     renderMatchField(field, board, placed, overlay, { rows }) { field.rows = rows; },
     EMPTY_MATCH_METRICS: { apm: 0 },
@@ -136,9 +136,6 @@ test('arena reset restores the pre-match field including spawn rows', () => {
   for (const side of ['left', 'right']) {
     assert.deepEqual(elements[`match-${side}-metrics`].shown, { metrics: { apm: 0 }, pieces: 0 });
   }
-  app.inputModeSelected = () => false;
-  app.clearMatchArena();
-  assert.equal(elements['match-left-field'].rows, 20);
 });
 function harness() {
   const context = vm.createContext({

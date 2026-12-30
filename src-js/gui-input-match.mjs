@@ -68,7 +68,7 @@ export function lowPpsBoostedParameters(parameters, { turnMatch = false } = {}) 
   return Object.freeze(applies ? { ...rest, selectionLimit: PRODUCT_LOW_PPS_BOOST.selections } : rest);
 }
 // The product setting PPS BAND AUTO (`ppsBandAutoEnabled`, src-js/bot-parameters.mjs; on by default, which is what
-// makes the current champion Sold Slear 1.6): a side whose round starts at PPS LIMIT 1 or below plays exactly as with
+// made the champion Sold Slear 1.6): a side whose round starts at PPS LIMIT 1 or below plays exactly as with
 // RG-CB (EXPERIMENTAL) and FRESH INCOMING both ON, and above 1 up to 10 exactly as with RG-CB (EXPERIMENTAL) ON. Above
 // 10, with PPS OFF, in a turn match, or with FRESH INCOMING, LOW PPS BOOST, MULTITHREAD, RG, RG-CB or PER-MOVE BUDGET
 // on, it keeps its parameters and plays as Sold Slear 1.5.
@@ -157,12 +157,12 @@ const withoutIncoming = state => ({ ...state, decision: { ...state.decision, inc
 // deadline fall at it, so the decision counts them as due (row counts only,
 // as before); the public state, the plan's boundary, the older former
 // champions and every other bot are unchanged. Sold Slear 1.4 (the champion
-// when this came, 2026-12-15) and Sold Slear 1.5 keep it as former champions.
-// FRESH INCOMING (current champion only) decides again just before the input
+// when this came, 2026-12-15), 1.5 and 1.6 keep it as former champions.
+// FRESH INCOMING (the current champion and Sold Slear 1.6) decides again just before the input
 // starts on the amounts of that frame.
-const LOCK_TIME_DUE_TYPES = new Set(['cc2-s2-champion', 'cc2-s2-champion-clear-speculation', 'cc2-s2-champion-spsa-v11']);
-// Clear speculation came with Sold Slear 1.5, which keeps it as a former champion.
-const CLEAR_SPECULATION_TYPES = new Set(['cc2-s2-champion', 'cc2-s2-champion-clear-speculation']);
+const LOCK_TIME_DUE_TYPES = new Set(['cc2-s2-champion', 'cc2-s2-champion-pps-band-auto', 'cc2-s2-champion-clear-speculation', 'cc2-s2-champion-spsa-v11']);
+// Clear speculation came with Sold Slear 1.5; that bot and Sold Slear 1.6 keep it as former champions.
+const CLEAR_SPECULATION_TYPES = new Set(['cc2-s2-champion', 'cc2-s2-champion-pps-band-auto', 'cc2-s2-champion-clear-speculation']);
 function lockTimeDecision(session, id, initial, dueFrame) {
   if (session.fresh[id] || !LOCK_TIME_DUE_TYPES.has(session.types[id]) || !session.lockDue[id]) return initial.decision;
   const lockFrame = Math.min(dueFrame, initial.movement.frame + 120);
@@ -276,7 +276,7 @@ function lockCount(session, id) {
 export function createGuiInputMatchHandlers({ runtime, now = () => performance.now(), championQueuePrefixSpeculation = true,
   championEarlySpeculation = true, championPublicBagState = true, championRgSpike = null, championRgAudit = null, championRgWait = 'block',
   championRgSpikeFactory = null, championLearnedRuleFactory = null, championRgRule = null, championRgH1 = null, championDecisionAudit = null, championProfileOverrides = null, freshIncoming = null, freshIncomingSides = null, rightSeedXor = null,
-  lockTimeDueSides = null, championClearSpeculationSide = null, championExternalDecision = null, rgPoolIdleMs = 60_000 }) {
+  lockTimeDueSides = null, championClearSpeculationSide = null, championExternalDecision = null, rgPoolIdleMs = 60_000, initialGarbageById = null }) {
   // Diagnostic opt-in (runner only):
   // an F14-core plan whose incoming rows changed is dropped and decided again while at least `leadFrames`
   // remain before its start, at most `maxPerPiece` times a piece. Adoption itself still ignores incoming,
@@ -290,12 +290,14 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   // side outside the list decides on the amounts of the current frame as before 2026-12-15; null is the product (both).
   if (lockTimeDueSides !== null && !(Array.isArray(lockTimeDueSides) && new Set(lockTimeDueSides).size === lockTimeDueSides.length &&
     lockTimeDueSides.every(id => id === 'left' || id === 'right'))) throw new Error('invalid lockTimeDueSides');
-  // Clear speculation (the current champion and Sold Slear 1.5, which brought it): the next search also starts early
+  // Clear speculation (the current champion, Sold Slear 1.6 and Sold Slear 1.5, which brought it): the next search also starts early
   // when garbage is due at this lock and the chosen placement clears lines, so no row rises. Diagnostic opt-in (runner
   // only): `championClearSpeculationSide` limits it to that side; null is the product (every such side).
   if (championClearSpeculationSide !== null && championClearSpeculationSide !== 'left' && championClearSpeculationSide !== 'right') throw new Error('invalid championClearSpeculationSide');
   // Diagnostic opt-in (runner only): the right side plays seed xor this value (distinct pieces); null keeps one seed for both.
   if (rightSeedXor !== null && !(Number.isSafeInteger(rightSeedXor) && rightSeedXor > 0 && rightSeedXor <= 0xffffffff)) throw new Error('invalid rightSeedXor');
+  // Diagnostic opt-in (tests only): `initialGarbageById` starts a side on these garbage cells ({ left | right: [[x, y], ...] },
+  // src-js/input-execution-round.mjs), so a high board needs no long game; null is the product.
   // The fresh-incoming option of one side: the runner opt-in above, else the product setting FRESH INCOMING
   // (`freshIncomingEnabled`, src-js/bot-parameters.mjs) with the measured values, else null (off).
   const freshFor = (parameters, id) => freshIncoming !== null && (freshIncomingSides === null || freshIncomingSides.includes(id)) ? freshIncoming
@@ -508,7 +510,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             // movement contract a turn needs on this 60 Hz route too.
             round: createInputExecutionRound({ seed: body.seed, ...(rightSeedXor === null ? {} : { seedById: { left: body.seed, right: (body.seed ^ rightSeedXor) >>> 0 } }), timeProgression, naturalGravity: !turnMatch.enabled,
               stallPenaltyForgivenessId: stallPenalty.enabled && stallPenalty.penalty === 'penalty-line' ? 'left' : null,
-              initialGarbageById: handicapTerrain === null ? {} : { [humanSide]: handicapGarbageCells(handicapTerrain) },
+              initialGarbageById: { ...initialGarbageById, ...(handicapTerrain === null ? {} : { [humanSide]: handicapGarbageCells(handicapTerrain) }) },
               handlingById: types.left === 'human' ? { left: humanEngineHandling(body.humanControls) } : {} }), closed: false, failure: null,
             rg, rgPools, fresh, lockDue: Object.fromEntries(IDS.map(id => [id, lockTimeDueSides === null || lockTimeDueSides.includes(id)])),
             clearSpeculation, crisisPace, paceBank: {}, paceTarget: {}, h1Rows: {}, jobs: {}, ready: {}, plans: {}, proposals: {}, speculations: {}, f14Requests: 0, pathWaits: {}, naturalLockChecks: {}, lastLock: {}, lockCounts: {}, misses: {}, leadFrames: {}, paceDeadline: {}, saved: null, maxTurns: body.maxTurns ?? null,
@@ -529,6 +531,9 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 // 'unavailable' when its RG-CB could not start and the side plays without the band, 'fallback' when its
                 // RG-CB failed during the round and the side played on without the band from that move (ppsBandFallback).
                 ...(id in ppsBand ? { ppsBandAuto: ppsBand[id] } : {}),
+                // REAL SPAWN (present only while ON): every round of this route ends by the real spawn, a turn match included, so a side
+                // keeps it whatever the settings above change.
+                ...(parameters[id].realSpawnEnabled === true ? { realSpawn: true } : {}),
                 // CRISIS PACE (present only where it applies): locks before the nominal PPS deadline, the frames they
                 // were early by, and the frames banked by locking after it.
                 ...(crisisPace[id] ? { crisisPace: { earlyLocks: 0, earlyFrames: 0, savedFrames: 0 } } : {}),

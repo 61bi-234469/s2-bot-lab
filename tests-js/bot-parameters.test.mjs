@@ -26,16 +26,18 @@ test("bot parameters have independent defaults and normalize supported values", 
 });
 
 test("the champion exposes no engine selector and keeps its budget defaults", () => {
-  // PPS BAND AUTO is on by default since Sold Slear 1.6 and always present; a set saved without it reads as ON.
-  const defaults = { ppsEnabled: true, pps: 1, selectionEnabled: true, selectionLimit: 2048, thinkTimeEnabled: false, thinkMs: 250, queueDepth: 14, ppsBandAutoEnabled: true };
+  // PPS BAND AUTO (since Sold Slear 1.6) and REAL SPAWN (since 1.7) are on by default and always present; a set saved without
+  // them reads as ON.
+  const defaults = { ppsEnabled: true, pps: 1, selectionEnabled: true, selectionLimit: 2048, thinkTimeEnabled: false, thinkMs: 250, queueDepth: 14, ppsBandAutoEnabled: true, realSpawnEnabled: true };
   const legacySavedSet = { ppsEnabled: false, pps: 2, selectionEnabled: true, selectionLimit: 640,
     thinkTimeEnabled: false, thinkMs: 250, queueDepth: 12 };
 
   const roundTrips = [
     ["defaults", defaultBotParameters("cc2-s2-champion"), defaults],
     ["empty input", normalizeBotParameters("cc2-s2-champion", {}), defaults],
-    ["legacy saved set", normalizeBotParameters("cc2-s2-champion", legacySavedSet), { ...legacySavedSet, ppsBandAutoEnabled: true }],
-    ["Sold Slear 1.5 defaults", defaultBotParameters("cc2-s2-champion-clear-speculation"), { ...defaults, ppsBandAutoEnabled: undefined }],
+    ["legacy saved set", normalizeBotParameters("cc2-s2-champion", legacySavedSet), { ...legacySavedSet, ppsBandAutoEnabled: true, realSpawnEnabled: true }],
+    ["Sold Slear 1.6 defaults", defaultBotParameters("cc2-s2-champion-pps-band-auto"), { ...defaults, realSpawnEnabled: undefined }],
+    ["Sold Slear 1.5 defaults", defaultBotParameters("cc2-s2-champion-clear-speculation"), { ...defaults, ppsBandAutoEnabled: undefined, realSpawnEnabled: undefined }],
   ];
   for (const [label, actual, wanted] of roundTrips) {
     const expected = JSON.parse(JSON.stringify(wanted));
@@ -114,7 +116,7 @@ test("capabilities are safe to serialize for the GUI", () => {
 // Names describe each bot's design; only the parenthesis marks the current
 // champion. Every introduction gives origin, tuning/intent and character.
 test("GUI bots have design names and a three-part introduction", () => {
-  const bots = ["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion"];
+  const bots = ["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion-pps-band-auto", "cc2-s2-champion"];
   for (const id of bots) {
     const { label, description } = botParameterCapability(id);
     assert.doesNotMatch(label, /development champion/);
@@ -125,9 +127,13 @@ test("GUI bots have design names and a three-part introduction", () => {
   }
   assert.equal(bots.filter((id) => /\(current champion\)/.test(botParameterCapability(id).label)).length, 1);
   assert.match(botParameterCapability("cc2-s2-champion").label, /\(current champion\)/);
-  assert.match(botParameterCapability("cc2-s2-champion").description, /Sold Slear 1\.5 を土台/);
-  assert.match(botParameterCapability("cc2-s2-champion").description, /TTRM INPUT/);
-  assert.match(botParameterCapability("cc2-s2-champion").description, /PPS BAND AUTO/);
+  assert.match(botParameterCapability("cc2-s2-champion").description, /Sold Slear 1\.6 を土台/);
+  assert.match(botParameterCapability("cc2-s2-champion").description, /REAL SPAWN/);
+  // What the record covers is said with it: virtual time, 1 PPS direct, the rest not measured.
+  assert.match(botParameterCapability("cc2-s2-champion").description, /時間を仮想的に進める.*1 PPS.*3 PPS は参考.*最高速、10 PPS、TTRM INPUT 以外の対局での強さは比べていません/);
+  assert.match(botParameterCapability("cc2-s2-champion-pps-band-auto").description, /Sold Slear 1\.5 を土台/);
+  assert.match(botParameterCapability("cc2-s2-champion-pps-band-auto").description, /TTRM INPUT/);
+  assert.match(botParameterCapability("cc2-s2-champion-pps-band-auto").description, /PPS BAND AUTO/);
   assert.match(botParameterCapability("cc2-s2-champion-clear-speculation").description, /Sold Slear 1\.4/);
   assert.match(botParameterCapability("cc2-s2-champion-spsa-v11").description, /SPSA v11/);
   assert.match(botParameterCapability("cc2-s2-champion-spsa-v10").description, /SPSA v10/);

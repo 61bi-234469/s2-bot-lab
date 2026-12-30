@@ -10,7 +10,7 @@ const side = (input = {}) => normalizeBotParameters(TYPE, { ppsEnabled: true, pp
 const band = (input = {}, options) => ppsBandAutoParameters(TYPE, side(input), options);
 
 // Sold Slear 1.6 is Sold Slear 1.5 with this setting on by default.
-test("PPS BAND AUTO is a default-on setting of the current champion alone, always present in its parameters", () => {
+test("PPS BAND AUTO is a default-on setting of the current champion and Sold Slear 1.6 alone, always present in its parameters", () => {
   assert.equal(defaultBotParameters(TYPE).ppsBandAutoEnabled, true);
   assert.equal(normalizeBotParameters(TYPE, {}).ppsBandAutoEnabled, true);
   assert.equal(normalizeBotParameters(TYPE, { ppsBandAutoEnabled: true }).ppsBandAutoEnabled, true);

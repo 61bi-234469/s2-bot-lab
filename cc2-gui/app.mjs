@@ -98,7 +98,6 @@ import {
   unprojectStallPenaltyPlacement,
   isPlaceable,
 } from "./human-play.mjs";
-import { stallPenaltyProjectionTopsOut } from "/shared/stall-penalty-topout.mjs";
 import {
   INPUT_PUMP_INTERVAL_MS,
   earliestPendingInputFrame,
@@ -124,6 +123,9 @@ const INPUT_SUPPORTED_TYPES = new Set(["human", ...Object.keys(INPUT_BOT_PROFILE
    a stopped match clock. Input execution enforces its deadline in the Engine
    step loop instead. Neither paused clock produces budget frames. */
 const STALL_LOCK_POLL_MS = 100;
+/* The engine spawns a piece in rows 21 and 22, and every match goes on above row 20, so both match boards show these
+   rows too. */
+const MATCH_FIELD_ROWS = 23;
 const STALL_LOCK_PPS_BOUNDS = Object.freeze({ minimum: 0.1, maximum: 20 });
 const STALL_LOCK_PENALTIES = new Set(["forced-lock", "penalty-line"]);
 // The 1P start countdown. Three labels hold the round back before GO, which is
@@ -165,6 +167,7 @@ const BOT_PARAMETER_GROUPS = Object.freeze({
     note: "SELECTION と THINK TIME は併用でき、先に到達した方で探索を終了します。",
   }),
   input: Object.freeze({ label: "INPUT" }),
+  search: Object.freeze({ label: "SEARCH" }),
   auto: Object.freeze({ label: "AUTO" }),
   "search-opt-in": Object.freeze({ label: "SEARCH", section: "opt-ins" }),
   "input-opt-in": Object.freeze({ label: "TTRM INPUT", section: "opt-ins" }),
@@ -958,6 +961,7 @@ const parameterSummaries = {
   ppsBandAutoEnabled: "対局開始時の PPS LIMIT に合わせて探索方式を選びます。",
   multithreadEnabled: "4 スレッドで並列探索します。静的 Web 版では対応環境が必要です。",
   perMoveBudgetEnabled: "候補手の評価差に応じて、1手ごとの探索数を調整します。",
+  realSpawnEnabled: "実際の出現位置からミノを動かして探索します。",
   rgEnabled: "大きなせり上がりを想定し、盤面を低く保てる手を選び直します。",
   rgCbEnabled: "RG が手を変えない場合に、反撃の火力を伸ばせる手を探します。",
   freshIncomingEnabled: "置き始める前にガベージの予告量が変わると、手を選び直します。",
@@ -1363,6 +1367,7 @@ function renderBotSettingsSummary(side) {
       case "thinkMs": compact.push(`${value.toLocaleString("en-US")} ms`); break;
       case "queueDepth": compact.push(`Q${value}`); break;
       case "ppsBandAutoEnabled": if (!value) compact.push("AUTO OFF"); break;
+      case "realSpawnEnabled": if (!value) compact.push("REAL SPAWN OFF"); break;
       default: compact.push(parameter.omitDefault && type === "boolean" ? label : detail);
     }
   }
@@ -1464,11 +1469,13 @@ async function analyze(generation) {
     analyzing = false;
     emptyCandidateList();
     const message = error instanceof Error ? error.message : String(error);
-    // The CC2 search brings the piece in at row 20, TETR.IO at row 22, so on a very high stack the bot can be without a move
-    // where the player still had one.
+    // A search without REAL SPAWN brings the piece in at row 20, TETR.IO at row 22, so on a very high stack the bot can be
+    // without a move where the player still had one. The analysis plays every bot at its default settings.
     const noMove = isNoMoveAnswer(message);
-    elements["suggestion-detail"].textContent = noMove
-      ? "この bot の探索はミノを 20 段目から出すため、そこがふさがった局面では置ける手が見つかりません" : message;
+    elements["suggestion-detail"].textContent = !noMove ? message
+      : defaultBotParameters(engine).realSpawnEnabled === true
+        ? "出現位置から動かして置ける手が見つかりません"
+        : "この bot の探索はミノを 20 段目から出すため、そこがふさがった局面では置ける手が見つかりません。対戦では、20 段目より上まで積み上がってこうなると、その bot の負けです";
     if (noMove) elements["candidate-title"].textContent = "候補 0手";
     setCandidateStatus(noMove ? "この bot に置ける手はありません" : "計算できませんでした");
     setStatus("error", noMove ? "候補なし" : "エラー");
@@ -2211,7 +2218,11 @@ function startHumanGame(view) {
     pending: false,
     turnStartedAtMs: 0,
     refereeBoard: player.board,
+    // Right after a clear a blocked piece rises until it fits (clutch).
+    lastWasClear: player.lastWasClear,
     stallPenaltyRows: 0,
+    // The penalty rows under the board when the HOLD of this turn was used.
+    holdPenaltyRows: 0,
     nonPenaltyLocks: 0,
   };
   spawnHumanPiece();
@@ -2221,37 +2232,39 @@ function startHumanGame(view) {
    else can move that board: incoming garbage is only tanked by the lock itself,
    so an opponent's step never invalidates the piece being moved. */
 function adoptHumanView(view, { penaltyLock = false } = {}) {
-  if (human === null) return false;
+  if (human === null) return;
   const player = view.bots.find((bot) => bot.id === human.side);
-  if (!penaltyLock) {
-    human.nonPenaltyLocks = (human.nonPenaltyLocks + 1) % 5;
-    if (human.nonPenaltyLocks === 0 && human.stallPenaltyRows > 0) human.stallPenaltyRows -= 1;
-  }
+  const penalty = penaltyAfterLock(penaltyLock);
+  human.nonPenaltyLocks = penalty.nonPenaltyLocks;
+  human.stallPenaltyRows = penalty.rows;
   human.refereeBoard = player.board;
-  human.board = projectStallPenaltyRows(human.refereeBoard, human.stallPenaltyRows);
-  if (human.board === null) throw new Error("STALL PENALTY line overflowed the board");
+  // No room for the penalty rows is a loss, which the host has said in this same view.
+  human.board = projectStallPenaltyRows(human.refereeBoard, human.stallPenaltyRows) ?? human.refereeBoard;
+  human.lastWasClear = player.lastWasClear;
   human.queue = [player.current, ...player.next];
   human.hold = player.hold;
   human.pending = false;
   human.active = null;
   if (view.outcome.complete) {
     requestHumanRender();
-    return false;
-  }
-  if (human.stallPenaltyRows > 0 &&
-      stallPenaltyProjectionTopsOut(human.refereeBoard, human.stallPenaltyRows)) {
-    human.pending = true;
-    requestHumanRender();
-    return true;
+    return;
   }
   spawnHumanPiece();
-  return false;
+}
+
+/* The penalty rows once a lock of this turn is played: every fifth lock that was not forced gives one row back. */
+function penaltyAfterLock(penaltyLock) {
+  const { nonPenaltyLocks, stallPenaltyRows: rows } = human;
+  if (penaltyLock) return { nonPenaltyLocks, rows };
+  const locks = (nonPenaltyLocks + 1) % 5;
+  return { nonPenaltyLocks: locks, rows: locks === 0 && rows > 0 ? rows - 1 : rows };
 }
 
 function spawnHumanPiece() {
   const piece = human.queue[0] ?? null;
   human.holdUsed = false;
-  human.active = piece === null ? null : spawnPlacement(placementGeometry, human.board, piece, false);
+  human.holdPenaltyRows = 0;
+  human.active = piece === null ? null : spawnPlacement(placementGeometry, human.board, piece, false, human.lastWasClear);
   /* The stall penalty budget belongs to the turn rather than to the piece on
      screen. Only a turn starting here restarts it, which is what keeps HOLD
      from buying more time: swapping the piece leaves this reading alone. */
@@ -2320,14 +2333,18 @@ function humanHold() {
   const current = human.queue[0];
   const incoming = human.hold ?? human.queue[1] ?? null;
   if (incoming === null) return;
-  const placement = spawnPlacement(placementGeometry, human.board, incoming, true);
-  if (placement === null) return;
+  const placement = spawnPlacement(placementGeometry, human.board, incoming, true, human.lastWasClear);
+  if (placement === null) {
+    void submitHumanTopOut({ usedHold: true });
+    return;
+  }
   human.queue = human.hold === null
     ? human.queue.slice(1)
     : [incoming, ...human.queue.slice(1)];
   human.hold = current;
   human.active = placement;
   human.holdUsed = true;
+  human.holdPenaltyRows = human.stallPenaltyRows;
   playHumanSound("hold");
   pieceRepeat.cutDas(humanHandling(humanControls).dcdFrames);
   requestHumanRender();
@@ -2385,30 +2402,32 @@ function applyStallLock() {
   if (matchSeries.config.stallLock.penalty === "penalty-line") {
     const nextRows = human.stallPenaltyRows + 1;
     const board = projectStallPenaltyRows(human.refereeBoard, nextRows);
-    const active = { ...human.active, y: human.active.y + 1 };
-    if (board === null) {
-      handleMatchError(new Error("STALL PENALTY line overflowed the board"));
-      return;
-    }
     human.stallPenaltyRows = nextRows;
-    human.board = board;
-    human.active = active;
-    if (stallPenaltyProjectionTopsOut(human.refereeBoard, nextRows)) {
-      human.pending = true;
-      requestHumanRender();
-      void submitHumanPenaltyTopOut();
+    if (board !== null) human.board = board;
+    // The host weighs the piece this turn began with on the raised board (src-js/gui-match-locks.mjs).
+    const turnPiece = human.holdUsed ? human.hold : human.queue[0];
+    if (board === null || spawnPlacement(placementGeometry, board, turnPiece, false, human.lastWasClear) === null) {
+      void submitHumanTopOut();
       return;
     }
-    if (!isPlaceable(placementGeometry, board, active)) {
-      handleMatchError(new Error("STALL PENALTY line blocked the active piece"));
+    // The piece rises with its board. At the top of the 40 rows it stays where the player has it and the board comes up to it;
+    // once the board reaches it, it comes out again.
+    const { active } = human;
+    const fitting = (placement) => isPlaceable(placementGeometry, board, placement) ? placement : null;
+    const kept = fitting({ ...active, y: active.y + 1 }) ?? fitting(active)
+      ?? spawnPlacement(placementGeometry, board, active.piece, human.holdUsed, human.lastWasClear);
+    if (kept === null) {
+      // Only the piece of a HOLD gets here, for the piece of the turn has a spawn: the host weighs that HOLD.
+      void submitHumanTopOut({ usedHold: true });
       return;
     }
+    human.active = kept;
     human.turnStartedAtMs = readMatchClock(matchClock, performance.now());
     requestHumanRender();
     armStallLock();
     return;
   }
-  const forced = stallLockPlacement(placementGeometry, human.board, human.active);
+  const forced = stallLockPlacement(placementGeometry, human.board, human.active, human.lastWasClear);
   // No spawn placement left means the board is already topped out; the ordinary
   // spawn path owns that, so there is nothing for this deadline to lock.
   if (forced === null) return;
@@ -2443,6 +2462,8 @@ async function submitHumanLock(landed, { penaltyLock = false } = {}) {
       body: JSON.stringify({
         placement: lockSubmission(unprojectStallPenaltyPlacement(landed, human.stallPenaltyRows)),
         lockFrame: currentHumanLockFrame(),
+        penaltyRows: human.holdPenaltyRows,
+        penaltyRowsAfterLock: penaltyAfterLock(penaltyLock).rows,
       }),
     });
     const body = await response.json();
@@ -2453,9 +2474,8 @@ async function submitHumanLock(landed, { penaltyLock = false } = {}) {
     if (generation !== matchGeneration) return;
     if (body.outcome.complete && !matchRunning) return;
     renderMatch(body);
-    const penaltyTopOut = adoptHumanView(body, { penaltyLock });
+    adoptHumanView(body, { penaltyLock });
     if (body.outcome.complete) finishSeriesGame(body);
-    else if (penaltyTopOut) await submitHumanPenaltyTopOut();
     // A turn match has no standing opponent schedule: the turn this lock just
     // handed over is what asks the opponent to play.
     else if (turnMatchActive()) scheduleHumanMatchBotStep(body);
@@ -2488,7 +2508,7 @@ function renderHumanField() {
     }
     addOverlayPiece(overlay, pieceCells(placementGeometry, human.active), piece, false);
   }
-  renderMatchField(elements[`match-${human.side}-field`], human.board, [], overlay);
+  renderMatchField(elements[`match-${human.side}-field`], human.board, [], overlay, { rows: MATCH_FIELD_ROWS });
   renderMini(elements[`match-${human.side}-hold`], human.hold);
   renderNextList(elements[`match-${human.side}-next`], human.queue.slice(1, 6));
 }
@@ -2509,7 +2529,7 @@ function stopHumanPlay(view = null, { preserveHumanBoard = false } = {}) {
   // final projected board for a penalty top-out instead of repainting those
   // rows away as soon as the terminal server view arrives.
   renderMatchField(elements[`match-${side}-field`], terminalBoard ?? player.board,
-    terminalBoard === null ? player.lastPlaced : []);
+    terminalBoard === null ? player.lastPlaced : [], null, { rows: MATCH_FIELD_ROWS });
   renderMini(elements[`match-${side}-hold`], player.hold);
   renderNextList(elements[`match-${side}-next`], player.next.slice(0, 5));
 }
@@ -2558,21 +2578,23 @@ function handleHumanKeyDown(event) {
   startHumanAction(action);
 }
 
-async function submitHumanPenaltyTopOut() {
+/* The player cannot play on: a STALL PENALTY row left the piece of this turn no spawn, or (`usedHold`) the piece their HOLD
+   brings out has none. The host checks it on its own board. */
+async function submitHumanTopOut({ usedHold = false } = {}) {
   cancelStallLock();
   if (human === null) return;
   human.pending = true;
   requestHumanRender();
   const generation = matchGeneration;
   try {
-    const response = await fetch("/api/match/human-penalty-topout", {
+    const response = await fetch("/api/match/human-topout", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ penaltyRows: human.stallPenaltyRows }),
+      body: JSON.stringify({ penaltyRows: human.stallPenaltyRows, usedHold }),
     });
     const body = await response.json();
     if (!response.ok && body.error === "match-complete") return;
-    if (!response.ok) throw new Error(body.error ?? "STALL PENALTY top-out rejected");
+    if (!response.ok) throw new Error(body.error ?? "player top-out rejected");
     if (generation !== matchGeneration || !matchRunning) return;
     renderMatch(body);
     finishSeriesGame(body);
@@ -3385,7 +3407,7 @@ async function finishSeriesGame(view) {
     cancelInputPump();
     clearInputEvents();
   }
-  const preservePenaltyBoard = view.outcome.reason === "top-out" &&
+  const preservePenaltyBoard = ["top-out", "hold-top-out"].includes(view.outcome.reason) &&
     (human?.stallPenaltyRows ?? 0) > 0;
   // renderMatch() normally paints on the next animation frame. If the local
   // penalty board were painted first, that queued terminal view would run
@@ -3542,7 +3564,7 @@ function renderMatchPreLockPreview(view) {
     const move = canonicalPlacementToGuiMove(preview.placement);
     const overlay = new Map();
     addOverlayPiece(overlay, placementCells(move), move.location.type, true);
-    renderMatchField(elements[`match-${bot.id}-field`], preview.board, [], overlay);
+    renderMatchField(elements[`match-${bot.id}-field`], preview.board, [], overlay, { rows: MATCH_FIELD_ROWS });
   }
 }
 
@@ -3741,7 +3763,7 @@ function renderMatchName(side, botType) {
   elements[`match-${side}-metrics-name`].textContent = `${sideName(side)} ${name}`;
 }
 
-/* "Sold Slear 1.6 — PPS-band RG-CB re-rank (current champion)" is Sold Slear 1.6.
+/* "Sold Slear 1.7 — real spawn entry and spawn block-out root (current champion)" is Sold Slear 1.7.
    The CC2 lines share their first words, so those keep what tells them apart. */
 function shortBotLabel(label) {
   const plain = label.replace(/ \((?:deterministic port|former champion|current champion)\)/, "");
@@ -3906,8 +3928,9 @@ function matchResultView(series) {
   const names = matchPlayerNames();
   const [won, lost] = winnerBotId === "left" ? [series.leftWins, series.rightWins] : [series.rightWins, series.leftWins];
   const loser = winnerBotId === "left" ? "right" : "left";
-  const cause = !/top-?out/.test(reason ?? "") ? null
-    : `${humanSide === null ? sideName(loser) : loser === humanSide ? "自分" : "相手"}のトップアウト`;
+  const how = /top-?out/.test(reason ?? "") ? "トップアウト" : reason === "no-suggested-move" ? "手なし" : null;
+  const cause = how === null ? null
+    : `${humanSide === null ? sideName(loser) : loser === humanSide ? "自分" : "相手"}の${how}`;
   return { state: "finished", label: "対戦終了", title: `${names[winnerBotId]} の勝ち ${won} – ${lost}`,
     detail: [`最後はラウンド${series.completed}`, Number.isFinite(elapsedMs) ? `${(elapsedMs / 1000).toFixed(1)}秒` : null, cause]
       .filter((part) => part !== null).join(" · ") };
@@ -4233,9 +4256,8 @@ function showReplayTab() {
 function renderEmptyMatchFields() {
   for (const side of BOT_SIDES) {
     const field = elements[`match-${side}-field`];
-    field.classList.toggle("input-spawn-field", inputModeSelected());
     const board = Array.from({ length: 40 }, () => Array(10).fill(null));
-    renderMatchField(field, board, [], null, { rows: inputModeSelected() ? 23 : 20 });
+    renderMatchField(field, board, [], null, { rows: MATCH_FIELD_ROWS });
     renderMatchMetrics(side, EMPTY_MATCH_METRICS, 0);
   }
 }
@@ -4609,11 +4631,12 @@ function renderTurnIndicator() {
 }
 
 /* A board that topped out is dimmed for as long as its round stays on screen,
-   in every match. The legacy view flags each side; an INPUT view names only the
-   winner of a top-out, so every other side is the one that topped out. */
+   in every match. The legacy view flags each side by its last lock; an INPUT view, a
+   blocked HOLD and a player's own claim name only the winner, so every other side is
+   the one that topped out. */
 function renderToppedOutFields(view) {
   const toppedOut = new Set();
-  if (view?.outcome?.reason === "top-out") {
+  if (["top-out", "hold-top-out"].includes(view?.outcome?.reason)) {
     const flagged = view.bots.filter((bot) => bot.toppedOut === true);
     for (const bot of flagged.length > 0 ? flagged : view.bots.filter((bot) => bot.id !== view.outcome.winnerBotId)) {
       toppedOut.add(bot.id);
@@ -4626,8 +4649,9 @@ function renderToppedOutFields(view) {
     const winner = view?.outcome?.complete === true ? view.outcome.winnerBotId ?? null : undefined;
     const result = elements[`match-${id}-result`];
     setNodeText(result, winner === undefined ? ""
-      : winner === id ? "WIN" : winner === null ? "DRAW" : toppedOut.has(id) ? "TOP OUT" : "");
-    result.dataset.result = ({ WIN: "win", DRAW: "none", "TOP OUT": "lose" })[result.textContent] ?? "";
+      : winner === id ? "WIN" : winner === null ? "DRAW" : toppedOut.has(id) ? "TOP OUT"
+        : view.outcome.reason === "no-suggested-move" ? "NO MOVE" : "");
+    result.dataset.result = ({ WIN: "win", DRAW: "none", "TOP OUT": "lose", "NO MOVE": "lose" })[result.textContent] ?? "";
   }
 }
 
@@ -4752,7 +4776,6 @@ function paintMatchView(view) {
   renderMatchStatus();
   for (const bot of view.bots) {
     const side = bot.id;
-    elements[`match-${side}-field`].classList.toggle("input-spawn-field", inputModeActive());
     renderMatchName(side, bot.type);
     elements[`match-${side}-stats`].textContent = `${bot.stats.attack} ATK · ${bot.stats.garbageCancelled} CNL · ${bot.stats.garbageSent} SENT · ${bot.stats.garbageReceived} RECV`;
     renderInputExecutionTooltip(side, bot.inputExecution && bot.type !== "human" ? bot.inputExecution : null);
@@ -4770,7 +4793,7 @@ function paintMatchView(view) {
     if (inputModeActive()) {
       renderInputMatchSide(bot);
     } else if (human === null || human.side !== side) {
-      renderMatchField(elements[`match-${side}-field`], bot.board, bot.lastPlaced);
+      renderMatchField(elements[`match-${side}-field`], bot.board, bot.lastPlaced, null, { rows: MATCH_FIELD_ROWS });
       renderMini(elements[`match-${side}-hold`], bot.hold);
       renderNextList(elements[`match-${side}-next`], bot.next.slice(0, 5));
     }
@@ -4782,11 +4805,9 @@ function paintMatchView(view) {
 }
 
 function renderInputMatchSide(bot) {
-  // Engine spawns at y=21..22. Include the buffer so HOLD/lock successors
-  // appear immediately instead of remaining invisible until gravity lowers them.
   const overlay = inputPieceOverlay(bot.board, bot.activeCells, bot.current,
     bot.type !== "human" || humanHandling(humanControls).ghost);
-  renderMatchField(elements[`match-${bot.id}-field`], bot.board, bot.lastPlaced, overlay, { rows: 23 });
+  renderMatchField(elements[`match-${bot.id}-field`], bot.board, bot.lastPlaced, overlay, { rows: MATCH_FIELD_ROWS });
   renderMini(elements[`match-${bot.id}-hold`], bot.hold);
   renderNextList(elements[`match-${bot.id}-next`], bot.next.slice(0, 5));
 }

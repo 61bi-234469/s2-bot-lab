@@ -5,6 +5,7 @@ import test from "node:test";
 import vm from "node:vm";
 
 import { GUI_MODES } from "../cc2-gui/preferences.mjs";
+import { GUI_MATCH_TERMINAL_RULE, savedTerminalRule } from "../src-js/bot-match-options.mjs";
 
 const read = (path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
 const markup = read("../cc2-gui/index.html");
@@ -16,7 +17,7 @@ const pagesBuild = read("../scripts/build-pages.mjs");
 const ids = new Set([...markup.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
 
 test("replay summary distinguishes generated inputs, legacy records, and aggregate import checks", () => {
-  const context = vm.createContext({ ir: { meta: { gamemode: "league" }, rounds: [{}, {}] } });
+  const context = vm.createContext({ GUI_MATCH_TERMINAL_RULE, savedTerminalRule, ir: { meta: { gamemode: "league" }, rounds: [{}, {}] } });
   vm.runInContext(replayView.match(/function summaryText\([\s\S]*?^}/m)[0], context);
   const player = { id: "left", username: "left", locks: [], terminal: { reason: "top-out" },
     optionWarnings: [], verification: { scope: "pieces-lines-sent" } };
@@ -28,7 +29,13 @@ test("replay summary distinguishes generated inputs, legacy records, and aggrega
   assert.match(generated, /照合したのは手数・ライン・送った火力だけ/);
   assert.doesNotMatch(generated, /league|入力の記録なし/);
   context.ir.meta.origin = "s2-bot-match/1";
-  assert.match(context.summaryText(round, player), /固定探索.*時刻は計算値・入力の記録なし/);
+  // A save from before 2026-12-30 names no rule and reads as it always did; a later one says which rule its result is from.
+  const before = context.summaryText(round, player);
+  assert.equal(before, "このサイトの対戦記録（固定探索） · 2ラウンド · 時刻は計算値・入力の記録なし・強さの根拠には使えません · 照合したのは手数・ライン・送った火力だけ · 勝者の記録なし");
+  context.ir.meta.match = { terminalRule: "visible-row-20/1" };
+  assert.equal(context.summaryText(round, player), before);
+  context.ir.meta.match = { terminalRule: GUI_MATCH_TERMINAL_RULE };
+  assert.match(context.summaryText(round, player), /ミノが出現できないと負けの規則 · 時刻は計算値/);
 });
 
 test("a replay file dropped anywhere opens in the REPLAY tab; other files are refused", () => {

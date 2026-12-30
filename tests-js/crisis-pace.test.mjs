@@ -9,7 +9,7 @@ import { PRODUCT_CRISIS_PACE, crisisPaceApplies, crisisPaceBank, crisisPaceDueFr
 const TYPE = "cc2-s2-champion";
 const side = (input = {}) => normalizeBotParameters(TYPE, { ppsEnabled: true, pps: 1, crisisPaceEnabled: true, ...input });
 
-test("CRISIS PACE is a default-off TTRM INPUT opt-in of the current champion alone", () => {
+test("CRISIS PACE is a default-off TTRM INPUT opt-in of the current champion and Sold Slear 1.6 alone", () => {
   assert.equal(Object.hasOwn(defaultBotParameters(TYPE), "crisisPaceEnabled"), false);
   assert.equal(Object.hasOwn(normalizeBotParameters(TYPE, { crisisPaceEnabled: false }), "crisisPaceEnabled"), false);
   assert.equal(normalizeBotParameters(TYPE, { crisisPaceEnabled: true }).crisisPaceEnabled, true);

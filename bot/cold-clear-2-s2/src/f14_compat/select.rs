@@ -27,7 +27,8 @@ use super::{
 };
 use crate::bot::Statistics;
 use crate::dag::{LegacyRootSnapshot, RootSelectionMapper};
-use crate::data::Placement;
+use crate::data::{Board, Piece, Placement};
+use crate::movegen::{real_spawn, real_spawn_open};
 use crate::time::Instant;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -119,6 +120,41 @@ pub struct F14SelectOptions {
     /// Top-out fallback of the residual rescue (`rescue_topout_fallback`).
     /// `false` keeps the selection byte-identical.
     pub topout_fallback: bool,
+    /// Spawn criterion of the root rules (`root_spawn_blockout`). `None` keeps the
+    /// 20-row criterion and the selection byte-identical.
+    pub spawn_blockout: Option<RootSpawnBlockout>,
+}
+
+/// What the rescue, the top-out fallback and the danger preference read instead of
+/// the 20-row line. The S2 score keeps its own `amount_topped_out`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootSpawnBlockout {
+    /// `"1"`: only the top-out flag (`spawn_blocked_after_lock`).
+    Flag,
+    /// `"2"`: the flag, and `solvency` from the room below the spawn cells
+    /// (`spawn_margin_after_lock`) instead of `20 - height`.
+    FlagAndSolvency,
+}
+
+/// Whether the next controlled piece cannot spawn once this lock's rows entered:
+/// `board` is the board after the lock and its clears, before the rise, and it moves
+/// up by `tank_rows`. Row count only: the entering rows themselves are not
+/// drawn, so no hole position is assumed. Clutch is not counted (the core cannot play
+/// it), and an unknown next piece is not blocked.
+fn spawn_blocked_after_lock(board: &Board, next: Option<Piece>, tank_rows: u32) -> bool {
+    let shifted = Board { cols: board.cols.map(|col| col.checked_shl(tank_rows).unwrap_or(0)) };
+    next.is_some_and(|piece| !real_spawn_open(&shifted, piece))
+}
+
+/// The room below the next piece's spawn cells: the least (cell row - height of its
+/// column) on the board after the lock and its clears, before the rise. `None` when
+/// the next piece is unknown.
+fn spawn_margin_after_lock(board: &Board, next: Option<Piece>) -> Option<f64> {
+    let height = |x: i8| 64 - board.cols[x as usize].leading_zeros() as i32;
+    next.map(|piece| {
+        let room = real_spawn(piece).cells().map(|(x, y)| i32::from(y) - height(x));
+        f64::from(room.into_iter().min().expect("four cells"))
+    })
 }
 
 /// When the best returned solvency is below `cap` and the rescue did not
@@ -141,6 +177,7 @@ impl Default for F14SelectOptions {
             final_order_policy: FinalOrderPolicy::S2Rerank,
             danger_preference: None,
             topout_fallback: false,
+            spawn_blockout: None,
         }
     }
 }
@@ -2616,15 +2653,33 @@ fn evaluate_f14_candidate(
     if !facts.solvency.is_finite() {
         return Err(CompatError::InvalidSolvency);
     }
-    let solvent = !facts.actual.amount_topped_out && facts.solvency >= 0.0;
+    // Only the root rules read these two; the score above keeps the 20-row flag.
+    let (topped_out, solvency) = match options.spawn_blockout {
+        None => (facts.actual.amount_topped_out, facts.solvency),
+        Some(criterion) => {
+            let next = facts.pieces_after.current.as_deref()
+                .map(|piece| serde_json::from_value::<Piece>(Value::from(piece)).map_err(|_| CompatError::PieceUnavailable))
+                .transpose()?;
+            let topped_out = spawn_blocked_after_lock(&occupancy, next, facts.actual.tank_rows as u32);
+            let margin = match criterion {
+                RootSpawnBlockout::Flag => None,
+                RootSpawnBlockout::FlagAndSolvency => spawn_margin_after_lock(&occupancy, next),
+            };
+            let solvency = margin.map_or(facts.solvency, |margin| {
+                margin - facts.actual.tank_rows - facts.actual.remaining_rows
+            });
+            (topped_out, solvency)
+        }
+    };
+    let solvent = !topped_out && solvency >= 0.0;
     let ranked_input = RankedCandidate {
         cc2_rank: accepted.cc2_rank,
         identity: accepted.identity.clone(),
         s2_score,
         conversion: facts.conversion,
-        solvency: facts.solvency,
+        solvency,
         solvent,
-        amount_topped_out: facts.actual.amount_topped_out,
+        amount_topped_out: topped_out,
         selection_score: 0.0,
     };
     Ok(CandidateEvaluation {
@@ -4376,5 +4431,194 @@ mod danger_preference_tests {
         assert_eq!(danger_preferred_index(&ranked(&[1.0, 8.0]), 0, DANGER), 0);
         assert_eq!(danger_preferred_index(&ranked(&[5.0, 6.0, 4.0]), 0, DANGER), 0);
         assert_eq!(danger_preferred_index(&ranked(&[5.0]), 0, DANGER), 0);
+    }
+}
+
+#[cfg(test)]
+mod root_spawn_blockout_tests {
+    use super::*;
+
+    /// The spawn cells of the game, written out by hand (rows from 0).
+    fn cells_by_hand(piece: &str) -> [(usize, i32); 4] {
+        match piece {
+            "I" => [(3, 21), (4, 21), (5, 21), (6, 21)],
+            "O" => [(4, 21), (5, 21), (4, 22), (5, 22)],
+            "T" => [(3, 21), (4, 21), (5, 21), (4, 22)],
+            "L" => [(3, 21), (4, 21), (5, 21), (5, 22)],
+            "J" => [(3, 21), (4, 21), (5, 21), (3, 22)],
+            "S" => [(3, 21), (4, 21), (4, 22), (5, 22)],
+            "Z" => [(3, 22), (4, 22), (4, 21), (5, 21)],
+            other => panic!("piece {other}"),
+        }
+    }
+
+    /// Columns filled from the floor to these heights, then the cells `open` emptied.
+    fn state_of(heights: [usize; 10], open: &[(usize, usize)], pieces: (&str, Option<&str>, &[&str]), incoming: (u32, u32)) -> F14PublicState {
+        let cell = |i: usize| if i / 10 < heights[i % 10] && !open.contains(&(i % 10, i / 10)) { 'G' } else { '_' };
+        F14PublicState {
+            board_cells: (0..400).map(cell).collect(),
+            width: 10,
+            height: 40,
+            visible_height: 20,
+            pieces: F14Pieces {
+                current: Some(pieces.0.to_string()),
+                hold: pieces.1.map(str::to_string),
+                known: pieces.2.iter().map(|piece| piece.to_string()).collect(),
+                hold_available: true,
+            },
+            combo: 0,
+            b2b: 0,
+            time: F14SelectorTime { logical_frame: 0, fidelity: "exact".into(), frame_semantics: "engine-frame".into() },
+            incoming: F14Incoming { pending_rows: incoming.0, due_this_lock_rows: incoming.1 },
+        }
+    }
+
+    fn options(spawn_blockout: Option<RootSpawnBlockout>) -> F14SelectOptions {
+        F14SelectOptions {
+            candidate_limit: 64,
+            final_order_policy: FinalOrderPolicy::Cc2RankOrder,
+            topout_fallback: true,
+            spawn_blockout,
+            ..F14SelectOptions::default()
+        }
+    }
+
+    fn context_of(state: &F14PublicState) -> PublicRootLockContext {
+        let limits = F14RuntimeLimits { deadline: Instant::now() + std::time::Duration::from_secs(30), cancel: Arc::new(AtomicBool::new(false)) };
+        PublicRootLockContext::for_profile(state, &limits, true).unwrap()
+    }
+
+    /// Every search move of the current piece and of the HOLD side, from the real spawn.
+    fn moves_of(state: &F14PublicState) -> Vec<Value> {
+        let (board, _) = occupancy_from_lock_board(LockBoardView { fidelity: "exact", width: 10, height: 40, cells: &state.board_cells }).unwrap();
+        let held = state.pieces.hold.clone().or_else(|| state.pieces.known.first().cloned());
+        [state.pieces.current.clone(), held].into_iter().flatten()
+            .map(|piece| serde_json::from_value::<Piece>(Value::from(piece)).unwrap())
+            .flat_map(|piece| crate::movegen::find_moves_complete_with_entry(&board, piece, true, crate::movegen::RootEntry::RealSpawn).moves)
+            .map(|(placement, _)| serde_json::to_value(placement).unwrap())
+            .collect()
+    }
+
+    /// (blocked, margin) read from the text of the board after the lock, one cell at a time.
+    fn by_hand(cells: &str, next: Option<&str>, tank: i32) -> (bool, Option<i32>) {
+        let filled = |x: usize, y: i32| (0..40).contains(&y) && cells.as_bytes()[y as usize * 10 + x] != b'_';
+        let Some(next) = next else { return (false, None) };
+        let spawn = cells_by_hand(next);
+        let room = |&(x, y): &(usize, i32)| y - (0..40).rev().find(|&row| filled(x, row)).map_or(0, |row| row + 1);
+        (spawn.iter().any(|&(x, y)| filled(x, y - tank)), spawn.iter().map(room).min())
+    }
+
+    #[test]
+    fn only_the_flag_and_the_solvency_of_the_root_rules_change() {
+        let scenarios = [
+            // 13 rows and eight due: 21 rows after a dry lock, over the 20-row line and mostly under the spawn cells.
+            state_of([13, 13, 13, 13, 13, 13, 13, 13, 13, 0], &[], ("S", Some("J"), &["Z", "T", "O"]), (12, 8)),
+            // One edge column above row 20, a low middle: over the line, wide open spawn.
+            state_of([22, 9, 9, 9, 9, 9, 9, 9, 9, 0], &[], ("T", None, &["L", "I", "O"]), (0, 0)),
+            // A column under the spawn with a hole on row 21 - 4: the shift puts the hole on a spawn cell.
+            state_of([12, 12, 12, 12, 19, 12, 12, 12, 12, 0], &[(4, 17), (4, 18)], ("O", Some("I"), &["T", "T", "S"]), (4, 4)),
+            // The known queue ends with this lock.
+            state_of([18, 18, 18, 18, 18, 18, 18, 18, 18, 0], &[], ("L", Some("J"), &[]), (6, 2)),
+        ];
+        let (mut looser, mut stricter, mut unknown, mut roomier, mut covered) = (0, 0, 0, 0, 0);
+        for state in &scenarios {
+            let (context, moves) = (context_of(state), moves_of(state));
+            let ranking = |criterion| context.compose_ranking(&moves, &options(criterion)).unwrap();
+            let before = ranking(None);
+            let flag = ranking(Some(RootSpawnBlockout::Flag));
+            let both = ranking(Some(RootSpawnBlockout::FlagAndSolvency));
+            assert!(before.ranked.len() > 10);
+            for ((old, flag), both) in before.ranked.iter().zip(&flag.ranked).zip(&both.ranked) {
+                let meta = before.selected_meta.iter().find(|meta| meta.cc2_rank == old.cc2_rank).unwrap();
+                let (lock, after) = evaluate_lock_once(state, &meta.placement, meta.last_rotation, meta.kick_id.as_deref(), meta.kick_offset).unwrap();
+                let tank = if meta.lines > 0 { 0 } else { state.incoming.due_this_lock_rows as i32 };
+                let remaining = state.incoming.pending_rows as i32 - meta.cancelled as i32 - tank;
+                let (blocked, margin) = by_hand(&lock.cells, after.current.as_deref(), tank);
+                assert_eq!((flag.amount_topped_out, both.amount_topped_out), (blocked, blocked), "{}", old.identity);
+                assert_eq!(flag.solvency, old.solvency);
+                assert_eq!(both.solvency, margin.map_or(old.solvency, |margin| f64::from(margin - tank - remaining)), "{}", old.identity);
+                for row in [flag, both] {
+                    assert_eq!(row.solvent, !row.amount_topped_out && row.solvency >= 0.0);
+                    // Room for every coming row means an open spawn; the score never moves.
+                    assert!(row.solvency < 0.0 || !row.amount_topped_out);
+                    assert_eq!((row.s2_score, row.selection_score, &row.conversion, &row.identity),
+                        (old.s2_score, old.selection_score, &old.conversion, &old.identity));
+                }
+                looser += usize::from(old.amount_topped_out && !blocked);
+                stricter += usize::from(!old.amount_topped_out && blocked);
+                unknown += usize::from(after.current.is_none());
+                roomier += usize::from(old.solvency < 0.0 && both.solvency >= 0.0);
+                covered += usize::from(!blocked && margin.is_some_and(|margin| margin < tank));
+            }
+        }
+        // Each case above is reached; a board of at most 20 rows cannot block a spawn on row 21.
+        assert!(looser > 0 && unknown > 0 && roomier > 0 && covered > 0, "{looser} {unknown} {roomier} {covered}");
+        assert_eq!(stricter, 0);
+    }
+
+    #[test]
+    fn the_next_piece_after_the_hold_swap_decides_the_block() {
+        // Row 21 filled at column 6 only: the I cannot spawn, every other piece can.
+        let mut cols = [0u64; 10];
+        cols[6] = 1 << 21;
+        let board = Board { cols };
+        for piece in [Piece::I, Piece::O, Piece::T, Piece::L, Piece::J, Piece::S, Piece::Z] {
+            assert_eq!(spawn_blocked_after_lock(&board, Some(piece), 0), piece == Piece::I);
+            assert!(!spawn_blocked_after_lock(&board, Some(piece), 1), "row 22 at column 6 is no spawn cell");
+        }
+        assert!(!spawn_blocked_after_lock(&board, None, 0));
+        assert_eq!(spawn_margin_after_lock(&board, None), None);
+        assert_eq!(spawn_margin_after_lock(&board, Some(Piece::I)), Some(-1.0));
+        assert_eq!(spawn_margin_after_lock(&board, Some(Piece::T)), Some(21.0));
+        assert!(!spawn_blocked_after_lock(&board, Some(Piece::I), 64), "rows past the 64 bits of a column leave it");
+    }
+
+    /// The match rule plays on here: after the T's clear only clutch spawns the I. The core cannot play clutch, so
+    /// the root rules read the lock as blocked.
+    #[test]
+    fn a_spawn_that_only_clutch_opens_is_blocked() {
+        let mut state = state_of([1, 1, 1, 0, 0, 0, 23, 1, 1, 1], &[], ("T", None, &["I", "O", "S"]), (0, 0));
+        let (context, moves) = (context_of(&state), moves_of(&state));
+        let flat = serde_json::json!({"location": {"type": "T", "orientation": "north", "x": 4, "y": 0}, "spin": "none"});
+        let lock = [moves.iter().find(|value| **value == flat).expect("the T that clears row 0").clone()];
+        for criterion in [RootSpawnBlockout::Flag, RootSpawnBlockout::FlagAndSolvency] {
+            let ranking = context.compose_ranking(&lock, &options(Some(criterion))).unwrap();
+            assert_eq!((ranking.selected_meta[0].lines, ranking.ranked[0].amount_topped_out), (1, true));
+        }
+        // With the O next, the same lock leaves the spawn open.
+        state.pieces.known.swap(0, 1);
+        let ranking = context_of(&state).compose_ranking(&lock, &options(Some(RootSpawnBlockout::Flag))).unwrap();
+        assert!(!ranking.ranked[0].amount_topped_out);
+    }
+
+    #[test]
+    fn the_fallback_reads_the_flag_and_the_rescue_reads_the_solvency() {
+        // Over the 20-row line after every dry lock, and the spawn stays open for most of them.
+        let state = state_of([13, 13, 13, 13, 13, 13, 13, 13, 13, 0], &[], ("S", Some("J"), &["Z", "T", "O"]), (12, 8));
+        let (context, all) = (context_of(&state), moves_of(&state));
+        // Dry locks only: with the 20-row line every one of them tops out.
+        let full = context.compose_ranking(&all, &options(None)).unwrap();
+        let dry: Vec<Value> = full.selected_meta.iter().filter(|meta| meta.lines == 0).map(|meta| all[meta.cc2_rank as usize].clone()).collect();
+        let decide = |moves: &[Value], criterion| {
+            RootDecisionStage::new(options(criterion)).decide(&context, moves).unwrap().0
+        };
+        let rows = context.compose_ranking(&dry, &options(Some(RootSpawnBlockout::Flag))).unwrap().ranked;
+        let blocked = rows.iter().position(|row| row.amount_topped_out).expect("a dry lock that blocks the spawn");
+        let open = rows.iter().position(|row| !row.amount_topped_out).expect("a dry lock that leaves it open");
+        let pair = [dry[blocked].clone(), dry[open].clone()];
+        // The old line sees two dead locks and keeps rank 0; the new flag falls back to the open one.
+        let old = decide(&pair, None);
+        assert_eq!((old.rescued, old.selected.cc2_rank), (false, 0));
+        let flag = decide(&pair, Some(RootSpawnBlockout::Flag));
+        assert_eq!((flag.rescued, flag.selected.cc2_rank), (true, 1));
+        // Reversed, rank 0 is open and stands although it is over the 20-row line.
+        let kept = decide(&[dry[open].clone(), dry[blocked].clone()], Some(RootSpawnBlockout::Flag));
+        assert_eq!((kept.rescued, kept.selected.cc2_rank), (false, 0));
+        // Rescue: an edge column over row 20 is insolvent by "20 - height" and solvent by the room under the spawn.
+        let edge = state_of([24, 9, 9, 9, 9, 9, 9, 9, 9, 0], &[], ("T", None, &["L", "I", "O"]), (0, 0));
+        let (context, moves) = (context_of(&edge), moves_of(&edge));
+        let rows = |criterion| context.compose_ranking(&moves, &options(criterion)).unwrap().ranked;
+        assert!(rows(Some(RootSpawnBlockout::Flag)).iter().all(|row| row.solvency < 0.0 && !row.solvent));
+        assert!(rows(Some(RootSpawnBlockout::FlagAndSolvency)).iter().any(|row| row.solvent));
     }
 }

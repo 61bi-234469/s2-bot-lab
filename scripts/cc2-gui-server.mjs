@@ -17,8 +17,12 @@ import { isInputBotType } from '../src-js/input-bot-contract.mjs';
 import { createNativeInputRuntime } from '../src-js/native-input-runtime.mjs';
 import { createNodeSpikePool } from './rg-wasm/node-spike-pool.mjs';
 import {
+  classifyGuiProposalError,
+  noPlacementError,
   suggestionFailureOutcome,
+  unansweredProposal,
 } from "../src-js/cc2-suggestion-failure.mjs";
+import { assertHumanTopOut, commitHumanTopOut, commitMatchLocks, penaltyRowsOf } from "../src-js/gui-match-locks.mjs";
 import {
   classifyProposalError,
   successfulProposal,
@@ -33,7 +37,6 @@ import {
 } from "../src-js/comparison-contract.mjs";
 import { analyzeSimpleS2FinalPlacements } from "../src-js/simple-s2-bot.mjs";
 import {
-  advanceBotMatch,
   botMatchNextStep,
   botMatchToGuiState,
   createBotMatch,
@@ -71,7 +74,6 @@ import {
 import { runBotProposals } from "../src-js/bot-proposal-runner.mjs";
 import { createLiveMatchMutationQueue } from "../src-js/live-match-mutation.mjs";
 import { realtimeDeadlineDelayMs, realtimeScheduledLockFrame } from "../src-js/realtime-match-pacing.mjs";
-import { stallPenaltyProjectionTopsOut } from "../src-js/stall-penalty-topout.mjs";
 import { calculatePlayerMetrics } from "../cc2-gui/player-metrics.mjs";
 import { botParameterCapability, fairComparisonBotParameters, normalizeBotParameters } from "../src-js/bot-parameters.mjs";
 import { loadS2Config, s2ConfigArguments } from "../src-js/cc2-s2-config.mjs";
@@ -81,7 +83,6 @@ import { guiStateToCc2NativeStart } from "../src-js/cc2-s2-native-start.mjs";
 import { MAX_TTRM_TEXT_LENGTH, TtrmError, parseTtrm } from "../src-js/replay/ttrm-parser.mjs";
 import { buildReplayIR, nowMs } from "../src-js/replay/ttrm-simulator.mjs";
 import {
-  appendMatchLocks,
   createMatchRecording,
   finishMatchRecording,
 } from "../src-js/replay/bot-match-recorder.mjs";
@@ -290,13 +291,28 @@ const cc2Engines = Object.freeze({
   }),
   "cc2-s2-champion-clear-speculation": Object.freeze({
     botType: "cc2-s2-champion-clear-speculation",
-    // Sold Slear 1.4, 1.5 and the current champion share one base profile (they differ only in TTRM INPUT), so the
-    // role names them apart.
+    // Sold Slear 1.4, 1.5, 1.6 and the current champion share one base profile (they differ in TTRM INPUT and by the
+    // keys of REAL SPAWN), so the role names them apart.
     engineId: f14CoreEngineId("cold-clear-2-s2-former-champion-clear-speculation", "cc2-s2-champion-clear-speculation"),
     label: BOT_PARAMETER_DEFINITIONS["cc2-s2-champion-clear-speculation"].label,
     repository: "https://github.com/61bi-234469/s2-bot-lab",
     commit: "local-former-champion-f14-leaf-conversion-gated-b-clear-speculation",
     comparisonSource: "cold-clear-2-s2-clear-speculation-champion-gated-final-placement",
+    protocolName: "Cold Clear 2 S2",
+    binary: options.f14ChampionBinary,
+    wasm: options.f14Wasm,
+    f14Compat: options.f14ChampionBinary !== null,
+    f14WasmCompat: options.f14ChampionBinary === null && options.f14Wasm !== null,
+    wasmSha256: fileSha256IfPresent(options.f14Wasm),
+    config: loadS2Config("fixtures/tuning/cc2-s2-spawn-integrity-substrate-v2.json"),
+  }),
+  "cc2-s2-champion-pps-band-auto": Object.freeze({
+    botType: "cc2-s2-champion-pps-band-auto",
+    engineId: f14CoreEngineId("cold-clear-2-s2-former-champion-pps-band-auto", "cc2-s2-champion-pps-band-auto"),
+    label: BOT_PARAMETER_DEFINITIONS["cc2-s2-champion-pps-band-auto"].label,
+    repository: "https://github.com/61bi-234469/s2-bot-lab",
+    commit: "local-former-champion-f14-leaf-conversion-gated-b-pps-band-auto",
+    comparisonSource: "cold-clear-2-s2-pps-band-auto-champion-gated-final-placement",
     protocolName: "Cold Clear 2 S2",
     binary: options.f14ChampionBinary,
     wasm: options.f14Wasm,
@@ -328,7 +344,6 @@ const SHARED_MODULES = new Map([
   ["/shared/input-bot-contract.mjs", "../src-js/input-bot-contract.mjs"],
   ["/shared/bot-parameters.mjs", "../src-js/bot-parameters.mjs"],
   ["/shared/bot-match-options.mjs", "../src-js/bot-match-options.mjs"],
-  ["/shared/stall-penalty-topout.mjs", "../src-js/stall-penalty-topout.mjs"],
   ["/shared/pieces.mjs", "../src-js/replay/pieces.mjs"],
   ["/shared/replay-garbage.mjs", "../src-js/replay/replay-garbage.mjs"],
   ["/shared/replay-timeline.mjs", "../src-js/replay/replay-timeline.mjs"],
@@ -426,7 +441,8 @@ const server = createServer(async (request, response) => {
         return sendJson(response, 200, { engine: { botType: body.engine, engineId: body.engine }, info,
           suggestion: { moves: [verified.body.move] }, verification: verified.body });
       }
-      const engine = requireCc2Engine(body.engine ?? "cc2-raw");
+      const configured = requireCc2Engine(body.engine ?? "cc2-raw");
+      const engine = configured.f14Compat ? engineForParameters(configured, normalizeBotParameters(configured.botType, body.parameters)) : configured;
       if (engine.f14Compat) {
         const parameters = nativeChampionParameters(normalizeBotParameters(engine.botType, body.parameters));
         const state = guiStateToCanonical(body.state);
@@ -586,7 +602,7 @@ const server = createServer(async (request, response) => {
         };
         for (const [side, type] of [["left", leftType], ["right", rightType]]) {
           if (isF14CoreType(type)) {
-            if (cc2Engines[type].f14Compat) nativeChampionParameters(botParameters[side]);
+            if (engineForParameters(cc2Engines[type], botParameters[side]).f14Compat) nativeChampionParameters(botParameters[side]);
             else assertChampionParameters(botParameters[side]);
           }
         }
@@ -637,6 +653,7 @@ const server = createServer(async (request, response) => {
         inFlightStep: null,
         queueSeeds: { left: scenario.bagSeed, right: scenario.bagSeed },
         match,
+        toppedOut: [],
         handicap: handicapStart?.record ?? { id: HANDICAP_GARBAGE_ID, enabled: false },
         recording: createMatchRecording({ match, handicap: handicapStart?.record ?? null, meta: matchReplayMeta({
           match,
@@ -683,9 +700,10 @@ const server = createServer(async (request, response) => {
           return sendJson(response, 409, { error: "turn-in-progress" });
         }
         try {
+          const penalty = penaltyRowsOf(body);
           const view = dueBotIds.length > 1
-            ? await stepScheduledBots(session, { turnPlacement: body.placement })
-            : await withMatchMutation(() => commitTurnHumanLock(session, body.placement));
+            ? await stepScheduledBots(session, { humanTurn: { placement: body.placement, penalty } })
+            : await withMatchMutation(() => commitTurnHumanLock(session, body.placement, penalty));
           if (view.outcome.complete) await closeCc2MatchSessions(session);
           return sendJson(response, 200, view);
         } catch (error) {
@@ -698,16 +716,30 @@ const server = createServer(async (request, response) => {
       }
       const outcome = matchView(session).outcome;
       if (outcome.complete) return sendJson(response, 409, { error: "match-complete", outcome });
-      const view = await withMatchMutation(() => commitHumanLock(session, body.placement, requestedFrame));
+      const view = await withMatchMutation(() => commitHumanLock(session, body.placement, requestedFrame, penaltyRowsOf(body)));
       return sendJson(response, 200, view);
     }
-    if (request.method === "POST" && request.url === "/api/match/human-penalty-topout") {
+    // The 1P side says that it cannot play on (src-js/gui-match-locks.mjs `assertHumanTopOut`).
+    if (request.method === "POST" && request.url === "/api/match/human-topout") {
       if (matchSession === null) return sendJson(response, 409, { error: "match-not-started" });
       const session = matchSession;
       if (session.humanSide === null) return sendJson(response, 409, { error: "no-human-player" });
       const body = await readJson(request);
       try {
-        const view = await withMatchMutation(() => commitHumanPenaltyTopOut(session, body.penaltyRows));
+        const claim = { rows: penaltyRowsOf(body).rows, usedHold: body.usedHold === true };
+        const dueBotIds = session.turnMatch.enabled && !matchView(session).outcome.complete
+          ? botMatchNextStep(session.match).botIds
+          : [session.humanSide];
+        if (!dueBotIds.includes(session.humanSide)) return sendJson(response, 409, { error: "not-your-turn" });
+        let view;
+        // The HOLD of a simultaneous turn is weighed with the opponent's half of it.
+        if (claim.usedHold && dueBotIds.length > 1) {
+          if (session.inFlightStep !== null) return sendJson(response, 409, { error: "turn-in-progress" });
+          assertHumanTopOut(session, claim);
+          view = await stepScheduledBots(session, { humanTurn: { heldOut: true } });
+        } else {
+          view = await withMatchMutation(() => endByHumanTopOut(session, claim));
+        }
         await closeCc2MatchSessions(session);
         return sendJson(response, 200, view);
       } catch (error) {
@@ -862,7 +894,9 @@ async function stepScheduledBots(session, options = {}) {
   return work;
 }
 
-async function runScheduledBots(session, { requestedWallFrame = null, turnPlacement = null } = {}) {
+/** `humanTurn` is the person's half of a simultaneous turn: `{ placement, penalty }`, or `{ heldOut: true }` when the piece
+ * of their HOLD cannot spawn. */
+async function runScheduledBots(session, { requestedWallFrame = null, humanTurn = null } = {}) {
   // A turn match has no wall clock to be late against: every lock frame comes
   // from the controller's own turn schedule.
   const realtime = session.humanSide !== null && !session.turnMatch.enabled;
@@ -874,7 +908,7 @@ async function runScheduledBots(session, { requestedWallFrame = null, turnPlacem
     refillMatchQueues(session);
     const nextStep = botMatchNextStep(session.match);
     // A simultaneous turn schedules the 1P side too. Their half arrives as
-    // `turnPlacement` rather than from a search, so only bots are proposed for.
+    // `humanTurn` rather than from a search, so only bots are proposed for.
     return { nextStep, dueBots: session.match.bots.filter((bot) =>
       nextStep.botIds.includes(bot.id) && session.types[bot.id] !== "human") };
   });
@@ -907,37 +941,24 @@ async function runScheduledBots(session, { requestedWallFrame = null, turnPlacem
       return view;
     }
     const forfeited = proposals.find((proposal) => proposal.type === "forfeit");
-    if (forfeited !== undefined) {
-      session.forcedOutcome = {
-        ...suggestionFailureOutcome(
-        session.match.bots,
-        forfeited.botId,
-        forfeited.reason,
-        ),
-        proposalResult: structuredClone(forfeited.proposalResult),
-      };
-      const view = matchView(session);
-      finalizeMatchRecording(session, view.outcome);
-      return view;
-    }
+    if (forfeited !== undefined) return forfeit(session, forfeited);
     let submissions = proposals.map((proposal) => resolveProposal(session, proposal));
+    const unanswered = submissions.find((submission) => submission.type === "forfeit");
+    if (unanswered !== undefined) return forfeit(session, unanswered);
     const before = session.match;
     // The person's half of a simultaneous turn is evaluated against the same
     // snapshot the bot searched from, inside the boundary that commits both,
     // so neither side saw the other's placement.
-    if (turnPlacement !== null) submissions = [...submissions, humanTurnSubmission(session, before, turnPlacement)];
+    if (humanTurn?.placement !== undefined) submissions = [...submissions, humanTurnSubmission(session, before, humanTurn.placement)];
     const scheduledLockFrame = realtime ? realtimeScheduledLockFrame({
       scheduledFrame: botMatchNextStep(before).logicalFrame,
       requestWallFrame: requestFrame,
       elapsedMs: performance.now() - startedAt,
       currentLogicalFrame: before.clock.logicalFrame,
     }) : null;
-    const after = advanceBotMatch(before, submissions, { scheduledLockFrame });
-    // This live session owns its recorder. Publish the match only after the
-    // append has staged every lock and delivery without error.
-    appendMatchLocks(session.recording, before, after, submissions);
-    session.match = after;
-    const view = matchView(session, submissions, before);
+    commitMatchLocks(session, submissions, { advance: { scheduledLockFrame },
+      penalty: humanTurn?.penalty ?? null, heldOut: humanTurn?.heldOut === true ? session.humanSide : null });
+    const view = session.match === before ? matchView(session) : matchView(session, submissions, before);
     finalizeMatchRecording(session, view.outcome);
     return view;
   });
@@ -946,6 +967,17 @@ async function runScheduledBots(session, { requestedWallFrame = null, turnPlacem
   // engine processes here keeps a finished tab from holding two of them.
   if (stepped.outcome.complete) await closeCc2MatchSessions(session);
   return stepped;
+}
+
+/** Ends the match as the loss of a bot that has no move. */
+function forfeit(session, { botId, reason, proposalResult }) {
+  session.forcedOutcome = {
+    ...suggestionFailureOutcome(session.match.bots, botId, reason),
+    proposalResult: structuredClone(proposalResult),
+  };
+  const view = matchView(session);
+  finalizeMatchRecording(session, view.outcome);
+  return view;
 }
 
 /**
@@ -980,7 +1012,7 @@ async function searchForBot(session, bot, dueCount) {
       proposalResult: successfulProposal({ diagnostics: { engineType: type } }),
     };
   }
-  const engine = requireCc2Engine(type);
+  const engine = engineForParameters(requireCc2Engine(type), parameters);
   let cc2Session = session.cc2Sessions.get(bot.id);
   if (cc2Session === undefined) {
     if (engine.f14WasmCompat) {
@@ -1037,7 +1069,9 @@ async function searchForBot(session, bot, dueCount) {
       locksPlayed: bot.stats.turns,
       elapsedMs: performance.now() - searchStartedAt,
     };
-    const classification = classifyProposalError({
+    // The F14 core proves that its search found nothing; an empty answer of the CC2 process keeps the latency guard.
+    const classify = isF14CoreType(type) ? classifyGuiProposalError : classifyProposalError;
+    const classification = classify({
       error,
       locksPlayed: failure.locksPlayed,
       latencyMs: failure.elapsedMs,
@@ -1054,15 +1088,7 @@ async function searchForBot(session, bot, dueCount) {
     // game, not an infrastructure error that abandons the remaining series.
     // An empty answer that no search could have produced is the opposite: it
     // must stop the series rather than score a win for the opponent.
-    if (classification.status === "terminal") {
-      return {
-        botId: bot.id,
-        type: "forfeit",
-        reason: "no-suggested-move",
-        proposalResult: classification,
-      };
-    }
-    return { botId: bot.id, type: "failure", proposalResult: classification };
+    return unansweredProposal(bot.id, classification);
   }
   const latencyMs = Number.isFinite(cc2.requestToSuggestionMs)
     ? cc2.requestToSuggestionMs
@@ -1076,7 +1102,7 @@ async function searchForBot(session, bot, dueCount) {
   };
 }
 
-/** Turns a searched proposal into a submission against the current position. */
+/** Turns a searched proposal into a submission against the current position, or into the forfeit of `s2-simple` without a placement. */
 function resolveProposal(session, proposal) {
   const bot = session.match.bots.find((candidate) => candidate.id === proposal.botId);
   const parameters = session.botParameters[bot.id];
@@ -1106,7 +1132,14 @@ function resolveProposal(session, proposal) {
       allowHold: parameters.allowHold,
     });
     const best = analysis.moves[0];
-    if (!best) throw new Error(`${bot.id} has no legal final placement`);
+    if (!best) {
+      const error = noPlacementError(bot.id);
+      const classification = classifyGuiProposalError({
+        error, locksPlayed: bot.stats.turns, diagnostics: { botId: bot.id, engineType: proposal.type },
+      });
+      if (classification.status !== "terminal") throw error;
+      return unansweredProposal(bot.id, classification);
+    }
     return {
       botId: bot.id,
       result: {
@@ -1144,24 +1177,12 @@ function resolveProposal(session, proposal) {
  * an overdue scheduled bot; the controller rebases every missed bot deadline
  * in this same immutable update so no invalid snapshot escapes.
  */
-function commitHumanLock(session, placement, requestedFrame) {
+function commitHumanLock(session, placement, requestedFrame, penalty) {
   if (matchView(session).outcome.complete) throw new Error("match-complete");
   refillMatchQueues(session);
   const window = externalLockFrameWindow(session.match, session.humanSide, { allowScheduledOverrun: true });
   const lockFrame = Math.max(requestedFrame, window.earliest);
-  const before = session.match;
-  const submission = humanTurnSubmission(session, before, placement);
-  const after = advanceBotMatch(before, [submission], {
-    externalLockFrame: lockFrame,
-    allowScheduledOverrun: true,
-  });
-  // The live session owns this recorder; a failed append leaves the prior
-  // match and recording snapshot available to the caller.
-  appendMatchLocks(session.recording, before, after, [submission]);
-  session.match = after;
-  const view = matchView(session, [submission]);
-  finalizeMatchRecording(session, view.outcome);
-  return view;
+  return commitHumanSubmission(session, placement, penalty, { externalLockFrame: lockFrame, allowScheduledOverrun: true });
 }
 
 /**
@@ -1169,15 +1190,17 @@ function commitHumanLock(session, placement, requestedFrame) {
  * frame: the controller's own turn schedule owns every lock frame, and a
  * placement offered outside the person's turn is refused before reaching here.
  */
-function commitTurnHumanLock(session, placement) {
+function commitTurnHumanLock(session, placement, penalty) {
   if (matchView(session).outcome.complete) throw new Error("match-complete");
   refillMatchQueues(session);
+  return commitHumanSubmission(session, placement, penalty);
+}
+
+function commitHumanSubmission(session, placement, penalty, advance = {}) {
   const before = session.match;
   const submission = humanTurnSubmission(session, before, placement);
-  const after = advanceBotMatch(before, [submission]);
-  appendMatchLocks(session.recording, before, after, [submission]);
-  session.match = after;
-  const view = matchView(session, [submission]);
+  commitMatchLocks(session, [submission], { advance, penalty });
+  const view = matchView(session, session.match === before ? [] : [submission]);
   finalizeMatchRecording(session, view.outcome);
   return view;
 }
@@ -1199,18 +1222,9 @@ function humanTurnSubmission(session, match, placement) {
   };
 }
 
-function commitHumanPenaltyTopOut(session, penaltyRows) {
-  const currentView = matchView(session);
-  if (currentView.outcome.complete) throw new Error("match-complete");
-  const player = currentView.bots.find((bot) => bot.id === session.humanSide);
-  if (!stallPenaltyProjectionTopsOut(player.board, penaltyRows)) {
-    throw new Error("stall penalty rows do not top out the player");
-  }
-  session.forcedOutcome = matchOutcome(
-    currentView.bots.map((bot) => bot.id === session.humanSide ? { ...bot, toppedOut: true } : bot),
-    session.match.turnNumber,
-    session.config.maxTurns,
-  );
+function endByHumanTopOut(session, claim) {
+  if (matchView(session).outcome.complete) throw new Error("match-complete");
+  commitHumanTopOut(session, claim);
   const view = matchView(session);
   finalizeMatchRecording(session, view.outcome);
   return view;
@@ -1315,7 +1329,7 @@ async function loadAnalysisExtension(file) {
 }
 
 function assertBotType(value) {
-  if (!["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion", "s2-simple", "human"].includes(value)) throw new Error(`unsupported match bot ${value}`);
+  if (!["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion-pps-band-auto", "cc2-s2-champion", "s2-simple", "human"].includes(value)) throw new Error(`unsupported match bot ${value}`);
   if (value in cc2Engines) requireCc2Engine(value);
   if (value in cc2Engines && !isPublicInputQualifiedType(value)) throw new Error("public-input-qualified resolver required");
   return value;
@@ -1328,7 +1342,18 @@ function nativeChampionParameters(parameters) {
   if (parameters.thinkTimeEnabled) throw new Error("CC2 S2 champion THINK TIME needs the WASM core (omit --f14-champion)");
   // The pinned binary predates the per-move budget keys and refuses them.
   if (parameters.perMoveBudgetEnabled === true) throw new Error("CC2 S2 champion PER-MOVE BUDGET needs the WASM core (omit --f14-champion)");
+  // It predates the spawn keys as well; `engineForParameters` has sent such a side to the WASM core.
+  if (parameters.realSpawnEnabled === true) throw new Error("CC2 S2 champion REAL SPAWN needs the WASM core (omit --f14-champion)");
   return parameters;
+}
+
+/* The engine a side runs on. The pinned native `--f14-champion` binary refuses the two keys of REAL SPAWN, so a side with
+   the setting ON runs on the WASM core of the INPUT route instead; without that file it fails here and the binary is
+   never asked. Every other side keeps the configured engine. */
+function engineForParameters(engine, parameters) {
+  if (!engine.f14Compat || parameters.realSpawnEnabled !== true) return engine;
+  if (inputChampionWasm.wasmSha256 === null) throw new Error(`REAL SPAWN needs the WASM core; ${engine.label} WASM artifact not found: ${inputChampionWasm.wasm}`);
+  return { ...engine, wasm: inputChampionWasm.wasm, wasmSha256: inputChampionWasm.wasmSha256, f14Compat: false, f14WasmCompat: true };
 }
 
 function requireCc2Engine(botType) {
@@ -1486,7 +1511,8 @@ function matchView(session, submissions = [], preLockMatch = null) {
         garbageCleared: bot.stats.garbageCleared,
         elapsedFrames: session.match.clock.logicalFrame,
       }),
-      toppedOut: gui.board.slice(20).some((row) => row.some((cell) => cell !== null)),
+      lastWasClear: bot.state.movement.lastWasClear,
+      toppedOut: session.toppedOut.includes(bot.id),
     };
   });
   const outcome = session.forcedOutcome ?? matchOutcome(bots, session.match.turnNumber, session.config.maxTurns);
@@ -1559,6 +1585,7 @@ function matchReplayMeta({ match, config, types, botParameters, firstTo, ttrmCom
     match: {
       seed: config.seed,
       fairComparison: config.fairComparison,
+      terminalRule: config.terminalRule,
       maxTurns: config.maxTurns,
       firstTo,
       ttrmCompatible: ttrmCompatible === true,

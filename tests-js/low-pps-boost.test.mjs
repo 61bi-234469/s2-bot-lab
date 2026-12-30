@@ -6,7 +6,7 @@ import { PRODUCT_LOW_PPS_BOOST, lowPpsBoostedParameters } from "../src-js/gui-in
 
 const champion = (input = {}) => normalizeBotParameters("cc2-s2-champion", { lowPpsBoostEnabled: true, ppsEnabled: true, pps: 3, ...input });
 
-test("LOW PPS BOOST is a default-off setting of the current champion alone", () => {
+test("LOW PPS BOOST is a default-off setting of the current champion and Sold Slear 1.6 alone", () => {
   assert.equal(Object.hasOwn(defaultBotParameters("cc2-s2-champion"), "lowPpsBoostEnabled"), false);
   assert.equal(Object.hasOwn(normalizeBotParameters("cc2-s2-champion", { lowPpsBoostEnabled: false }), "lowPpsBoostEnabled"), false);
   assert.equal(normalizeBotParameters("cc2-s2-champion", { lowPpsBoostEnabled: true }).lowPpsBoostEnabled, true);

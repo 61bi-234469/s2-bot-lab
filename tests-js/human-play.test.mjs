@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  VISIBLE_ROWS,
+  BOARD_HEIGHT,
+  SPAWN_ROW,
   createPieceRepeat,
   dropped,
   isPlaceable,
@@ -25,6 +26,8 @@ function emptyBoard() {
   return Array.from({ length: 40 }, () => Array(10).fill(null));
 }
 
+const lowestRow = (placement) => Math.min(...pieceCells(geometry, placement).map(([, y]) => y));
+
 // The T-spin slot the human placement adapter is qualified against.
 function spinSlotBoard() {
   const board = emptyBoard();
@@ -40,29 +43,47 @@ function spinSlotBoard() {
   return board;
 }
 
-test("a spawned piece is centred and fully inside the visible field", () => {
+test("a spawned piece is centred on the engine's spawn row, above the visible field", () => {
   const board = emptyBoard();
   for (const piece of ["I", "O", "T", "L", "J", "S", "Z"]) {
     const placement = spawnPlacement(geometry, board, piece);
     const cells = pieceCells(geometry, placement);
     const columns = cells.map(([x]) => x);
     const rows = cells.map(([, y]) => y);
-    assert.equal(Math.max(...rows), VISIBLE_ROWS - 1, `${piece} spawns against the top visible row`);
+    assert.equal(Math.min(...rows), SPAWN_ROW, `${piece} spawns on row 21`);
     assert.ok(Math.min(...columns) >= 3 && Math.max(...columns) <= 6, `${piece} spawns centred`);
     assert.equal(placement.usedHold, false);
     assert.deepEqual(placement.rotationEvidence, { lastInputWasRotation: false, kickIndex: null });
   }
 });
 
-test("a piece handed over onto a full stack stays where the queue put it", () => {
+test("cells on row 20 leave a piece playable; only blocked spawn cells take it away", () => {
   const board = emptyBoard();
-  // Filled to the top of the visible field, so nothing can settle into view.
-  for (let y = 0; y < VISIBLE_ROWS; y += 1) board[y] = Array(10).fill("G");
+  for (let y = 0; y < SPAWN_ROW; y += 1) board[y] = Array(10).fill("G");
   const placement = spawnPlacement(geometry, board, "T");
-  assert.ok(pieceCells(geometry, placement).every(([, y]) => y >= VISIBLE_ROWS));
+  assert.equal(lowestRow(placement), SPAWN_ROW);
+  assert.notEqual(shifted(geometry, board, placement, -1, 0), null);
+  assert.equal(shifted(geometry, board, placement, 0, -1), null);
 
-  for (let y = VISIBLE_ROWS; y < 40; y += 1) board[y] = Array(10).fill("G");
+  board[SPAWN_ROW][4] = "G";
   assert.equal(spawnPlacement(geometry, board, "T"), null);
+  // Row 21 is all an I takes; the others also need the cells above it.
+  board[SPAWN_ROW][4] = null;
+  board[SPAWN_ROW + 1][4] = "G";
+  assert.equal(spawnPlacement(geometry, board, "T"), null);
+  assert.notEqual(spawnPlacement(geometry, board, "I"), null);
+});
+
+test("right after a clear a blocked piece rises to the first row that takes it", () => {
+  const board = emptyBoard();
+  board[SPAWN_ROW][4] = board[SPAWN_ROW + 2][4] = "G";
+  assert.equal(spawnPlacement(geometry, board, "T"), null);
+  assert.equal(lowestRow(spawnPlacement(geometry, board, "T", false, true)), SPAWN_ROW + 3);
+  assert.equal(lowestRow(spawnPlacement(geometry, emptyBoard(), "T", false, true)), SPAWN_ROW, "a free spawn does not rise");
+  assert.equal(stallLockPlacement(geometry, board, spawnPlacement(geometry, board, "T", false, true)), null);
+  assert.equal(lowestRow(stallLockPlacement(geometry, board, spawnPlacement(geometry, board, "T", false, true), true)), SPAWN_ROW + 3);
+  for (let y = 0; y < BOARD_HEIGHT; y += 1) board[y] = Array(10).fill("G");
+  assert.equal(spawnPlacement(geometry, board, "T", false, true), null);
 });
 
 test("movement stops at the walls, the floor and the stack", () => {
@@ -286,7 +307,7 @@ test("a forced lock after HOLD keeps the swap evidence of the piece it locks", (
 test("the forced-lock penalty reports no placement once the piece has no spawn placement left", () => {
   const board = emptyBoard();
   const spawned = spawnPlacement(geometry, board, "T");
-  for (let y = VISIBLE_ROWS; y < VISIBLE_ROWS + 4; y += 1) board[y] = Array(10).fill("G");
+  for (let y = SPAWN_ROW; y < SPAWN_ROW + 4; y += 1) board[y] = Array(10).fill("G");
   assert.equal(stallLockPlacement(geometry, board, spawned), null);
 });
 
@@ -299,4 +320,8 @@ test("stall penalty rows form a separate indestructible floor and placements rou
   assert.equal(projected[2][4], "T");
   assert.equal(board[0][4], "T", "the referee board is not mutated");
   assert.equal(unprojectStallPenaltyPlacement({ piece: "I", y: 7 }, 2).y, 5);
+  // No room for the rows: the settled cells would leave the 40 rows.
+  assert.equal(projectStallPenaltyRows(board, BOARD_HEIGHT), null);
+  board[38][4] = "T";
+  assert.equal(projectStallPenaltyRows(board, 2), null);
 });

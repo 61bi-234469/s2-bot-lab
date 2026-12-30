@@ -17,7 +17,7 @@ test("bot match options accept independent budgets, seed, and turn cap", () => {
     fairComparison: false,
     seed: 0xffff_ffff,
     maxTurns: 42,
-  }), { leftThinkMs: 100, rightThinkMs: 750, fairComparison: false, seed: 0xffff_ffff, maxTurns: 42 });
+  }), { leftThinkMs: 100, rightThinkMs: 750, fairComparison: false, seed: 0xffff_ffff, maxTurns: 42, terminalRule: "spawn-blockout-clutch/2" });
 });
 
 test("bot match options reject unsafe or out-of-range values", () => {

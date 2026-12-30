@@ -485,6 +485,8 @@ export function formatInputExecutionTooltip(inputExecution) {
   if (perMove && typeof perMove === "object" && Number.isFinite(perMove.half)) {
     lines.push(`PER-MOVE BUDGET: 探索 ${perMove.half + perMove.same + perMove.double}回 / 半分 ${perMove.half} / そのまま ${perMove.same} / 2倍 ${perMove.double}`);
   }
+  // REAL SPAWN: present only while ON.
+  if (inputExecution.realSpawn === true) lines.push("REAL SPAWN: 実際の出現位置から探索しています");
   // RG / RG-CB (EXPERIMENTAL): how often the spike re-rank changed the core's move, and the time it added.
   const rg = inputExecution.rg;
   if (rg && typeof rg === "object" && Number.isFinite(rg.decisions)) {

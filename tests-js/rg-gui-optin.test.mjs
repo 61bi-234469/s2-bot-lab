@@ -13,7 +13,7 @@ const startBody = (left, right, extra = {}) => ({ left: "cc2-s2-champion", right
 const start = (handlers, body) => handlers.handle({ method: "POST", path: "/api/input-match/start", body });
 const fakePool = (id, closed) => ({ id, request: async () => assert.fail("not searched"), close: async () => { closed.push(id); } });
 
-test("RG (EXPERIMENTAL): only the current champion offers it, off by default and left out while off; FAIR turns it off", async () => {
+test("RG (EXPERIMENTAL): only the current champion and Sold Slear 1.6 offer it, off by default and left out while off; FAIR turns it off", async () => {
   const { RG_PARAMETER, defaultBotParameters, normalizeBotParameters, fairComparisonBotParameters, botParameterCapability } = await import("../src-js/bot-parameters.mjs");
   assert.equal(RG_PARAMETER.defaultValue, false);
   assert.equal(Object.hasOwn(defaultBotParameters("cc2-s2-champion"), "rgEnabled"), false);
@@ -98,7 +98,7 @@ test("RG (EXPERIMENTAL): a start that fails after its pools started closes them"
 });
 
 // FRESH INCOMING: the same placement as RG (EXPERIMENTAL).
-test("FRESH INCOMING: only the current champion offers it, off by default and left out while off; FAIR turns it off", async () => {
+test("FRESH INCOMING: only the current champion and Sold Slear 1.6 offer it, off by default and left out while off; FAIR turns it off", async () => {
   const { FRESH_INCOMING_PARAMETER, defaultBotParameters, normalizeBotParameters, fairComparisonBotParameters, botParameterCapability } = await import("../src-js/bot-parameters.mjs");
   const { PRODUCT_FRESH_INCOMING } = await import("../src-js/gui-input-match.mjs");
   assert.deepEqual(PRODUCT_FRESH_INCOMING, { leadFrames: 8, maxPerPiece: 8 });
@@ -113,7 +113,7 @@ test("FRESH INCOMING: only the current champion offers it, off by default and le
   }
 });
 
-test("RG-CB (EXPERIMENTAL): only the current champion offers it, off by default, mutually exclusive with RG, and FAIR turns it off", async () => {
+test("RG-CB (EXPERIMENTAL): only the current champion and Sold Slear 1.6 offer it, off by default, mutually exclusive with RG, and FAIR turns it off", async () => {
   const { RG_CB_PARAMETER, defaultBotParameters, normalizeBotParameters, fairComparisonBotParameters, botParameterCapability } = await import("../src-js/bot-parameters.mjs");
   const { lowPpsBoostedParameters, ppsBandAutoParameters } = await import("../src-js/gui-input-match.mjs");
   assert.equal(RG_CB_PARAMETER.defaultValue, false);

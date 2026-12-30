@@ -23,9 +23,30 @@ use crate::f14_compat::{
 };
 #[cfg(test)]
 use crate::f14_compat::{advance_f14_amount_only, F14LockPublic};
-use crate::movegen::{find_moves, find_moves_complete_with_entry, RootEntry};
+use crate::movegen::{find_moves_complete_with_entry, RootEntry};
 
 type ComputedChildren = Result<(EnumMap<Piece, Vec<ChildData<Eval>>>, Statistics), CompatError>;
+
+/// The two move lists behind the children of `next`, in expansion order: `next`'s own, then the reserve's
+/// (nothing twice when both are the same piece).
+///
+/// Under `enable_real_spawn_entry` the list of a piece that cannot spawn is empty, so one rule is left to apply:
+/// the controlled piece spawns before HOLD can swap it out, so when it is blocked neither list may be played. The
+/// controlled piece is `next`, except at a root whose HOLD is empty (`BotOptions::root_hold_empty`).
+fn child_moves<'m>(
+    options: &BotOptions, input: &ExpansionInput, next: Piece, moves: &'m EnumMap<Piece, Vec<(Placement, u32)>>,
+) -> (&'m [(Placement, u32)], &'m [(Placement, u32)]) {
+    let reserve = input.state.reserve;
+    let own = &moves[next][..];
+    let reserved = if next == reserve { &[][..] } else { &moves[reserve][..] };
+    if options.config.enable_real_spawn_entry {
+        let controlled = if input.root_edge && options.root_hold_empty { reserve } else { next };
+        if moves[controlled].is_empty() {
+            return (&[], &[]);
+        }
+    }
+    (own, reserved)
+}
 
 /// The inputs of one leaf expansion (see `Freestyle::compute_children`).
 #[derive(Clone, Copy)]
@@ -362,12 +383,15 @@ impl Freestyle {
         let mut moves = EnumMap::default();
         {
             puffin::profile_scope!("movegen");
+            let entry = options.config.movegen_entry();
             for piece in next_possibilities | state.reserve {
                 moves[piece] =
-                    find_moves(&state.board, piece, options.config.enable_direct_180);
+                    find_moves_complete_with_entry(&state.board, piece, options.config.enable_direct_180, entry).moves;
             }
+            // The real spawn has no 20-row fallback.
             if options.config.enable_spawn_buffer_entry
                 && root_edge
+                && entry == RootEntry::Normal
                 && (next_possibilities | state.reserve)
                     .iter()
                     .all(|p| moves[p].is_empty())
@@ -389,15 +413,10 @@ impl Freestyle {
         {
             puffin::profile_scope!("eval");
             for next in next_possibilities {
+                let (own, reserved) = child_moves(options, input, next, &moves);
                 // Capacity only: at most one child per listed move.
-                children[next].reserve(moves[next].len()
-                    + if next == state.reserve { 0 } else { moves[state.reserve].len() });
-                let moves = moves[next].iter().chain(if next == state.reserve {
-                    [].iter()
-                } else {
-                    moves[state.reserve].iter()
-                });
-                for &(mv, sd_distance) in moves {
+                children[next].reserve(own.len() + reserved.len());
+                for &(mv, sd_distance) in own.iter().chain(reserved) {
                     let combo_before = state.combo;
                     let b2b_before = state.b2b;
                     let pending_rows_before_lock = state.pending_incoming_rows;
@@ -1844,7 +1863,7 @@ mod amount_exchange_tests {
         config.freestyle_weights.s2_amount_top_out = -1.0;
         config.search_seed = 7;
         config.suggestion_count = 16;
-        let options = BotOptions { speculate: false, config: Arc::new(config),
+        let options = BotOptions { speculate: false, config: Arc::new(config), root_hold_empty: false,
         };
         let root = GameState {
             board: board_with_height(20),
@@ -1868,7 +1887,7 @@ mod amount_exchange_tests {
         config.freestyle_weights.s2_amount_top_out = -1.0;
         config.search_seed = 7;
         config.suggestion_count = 16;
-        let options = BotOptions { speculate: false, config: Arc::new(config),
+        let options = BotOptions { speculate: false, config: Arc::new(config), root_hold_empty: false,
         };
         let root = GameState {
             board: board_with_height(20),
@@ -2347,6 +2366,145 @@ mod order_key_tests {
             for b in &evals {
                 assert_eq!(a.order_key().unwrap().cmp(&b.order_key().unwrap()), a.cmp(b), "{:?} {:?}", a, b);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod real_spawn_tests {
+    use super::*;
+    use crate::bot::{Bot, BotConfig, ModeEnum};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// 16 full rows but column 9 (no fast mode), plus single cells on the spawn rows 21 and 22.
+    fn board(cells: &[(usize, i8)]) -> Board {
+        let mut board = Board::default();
+        for col in &mut board.cols[..9] { *col = 0xffff; }
+        for &(x, y) in cells { board.cols[x] |= 1 << y; }
+        board
+    }
+
+    fn bot(board: &Board, hold: Option<Piece>, queue: &[Piece], edit: impl FnOnce(&mut BotConfig)) -> Bot {
+        let mut config = BotConfig::default();
+        config.enable_direct_180 = true;
+        config.enable_spawn_buffer_entry = true;
+        config.enable_real_spawn_entry = true;
+        edit(&mut config);
+        let rows: Vec<Vec<Option<char>>> =
+            (0..40).map(|y| (0..10).map(|x| board.occupied((x, y)).then_some('G')).collect()).collect();
+        let start = json!({ "board": rows, "queue": queue, "hold": hold, "combo": 0, "back_to_back": false,
+            "randomizer": { "type": "seven_bag", "bag_state": [] } });
+        crate::create_bot(serde_json::from_value(start).unwrap(), Arc::new(config)).unwrap()
+    }
+
+    /// The pieces of the expanded root's moves; `None` before the first expansion.
+    fn root_pieces(bot: &Bot) -> Option<EnumSet<Piece>> {
+        let ModeEnum::Freestyle(mode) = &bot.mode;
+        mode.reuse_root_actions().map(|actions| actions.iter().map(|mv| mv.location.piece).collect())
+    }
+
+    fn expanded(bot: Bot) -> EnumSet<Piece> {
+        bot.do_work().unwrap();
+        root_pieces(&bot).unwrap()
+    }
+
+    /// (6, 21) blocks the I alone, (4, 22) every piece but the I, L and J.
+    const I_BLOCKED: &[(usize, i8)] = &[(6, 21)];
+    const ONLY_ILJ_OPEN: &[(usize, i8)] = &[(4, 22)];
+
+    #[test]
+    fn hold_moves_need_the_controlled_and_the_swapped_in_piece_to_spawn() {
+        let none = EnumSet::empty();
+        for (cells, controlled, swapped, expected) in [
+            (&[][..], Piece::T, Piece::I, Piece::T | Piece::I),
+            (I_BLOCKED, Piece::T, Piece::I, EnumSet::only(Piece::T)),
+            (I_BLOCKED, Piece::I, Piece::T, none),
+            (I_BLOCKED, Piece::T, Piece::O, Piece::T | Piece::O),
+            (I_BLOCKED, Piece::I, Piece::I, none),
+            (ONLY_ILJ_OPEN, Piece::I, Piece::T, EnumSet::only(Piece::I)),
+            (ONLY_ILJ_OPEN, Piece::T, Piece::I, none),
+            (ONLY_ILJ_OPEN, Piece::T, Piece::O, none),
+            (ONLY_ILJ_OPEN, Piece::L, Piece::L, EnumSet::only(Piece::L)),
+        ] {
+            let board = board(cells);
+            let full = bot(&board, Some(swapped), &[controlled, Piece::S, Piece::Z], |_| {});
+            assert_eq!(expanded(full), expected, "HOLD full: {controlled:?} {swapped:?} {cells:?}");
+            // HOLD empty: the first queue piece is the search's reserve and the second one is what HOLD swaps in.
+            let empty = bot(&board, None, &[controlled, swapped, Piece::S, Piece::Z], |_| {});
+            assert_eq!(expanded(empty), expected, "HOLD empty: {controlled:?} {swapped:?} {cells:?}");
+        }
+    }
+
+    #[test]
+    fn hold_rule_counts_every_node_below_the_root_as_hold_full() {
+        let config = BotConfig { enable_real_spawn_entry: true, ..BotConfig::default() };
+        let options = BotOptions { speculate: false, config: Arc::new(config), root_hold_empty: true };
+        let state = GameState { board: board(I_BLOCKED), bag: EnumSet::all(), reserve: Piece::I,
+            b2b: 0, combo: 0, pending_incoming_rows: 0, due_this_lock_rows: 0 };
+        let mut moves: EnumMap<Piece, Vec<(Placement, u32)>> = EnumMap::default();
+        for piece in [Piece::T, Piece::I] {
+            moves[piece] = find_moves_complete_with_entry(&state.board, piece, true, RootEntry::RealSpawn).moves;
+        }
+        let input = |root_edge| ExpansionInput { state, next: Some(Piece::T), root_edge };
+        let count = |options: &BotOptions, root_edge| {
+            let input = input(root_edge);
+            let (own, reserved) = child_moves(options, &input, Piece::T, &moves);
+            own.len() + reserved.len()
+        };
+        assert_eq!(count(&options, true), 0, "the root controls the blocked reserve");
+        assert_eq!(count(&options, false), moves[Piece::T].len(), "a deeper node controls the next piece");
+        let off = BotOptions { config: Arc::new(BotConfig::default()), ..options };
+        assert_eq!(count(&off, true), moves[Piece::T].len(), "without the key nothing is dropped");
+    }
+
+    #[test]
+    fn advancing_keeps_the_hold_empty_until_a_swap() {
+        let board = board(&[]);
+        let empty = || bot(&board, None, &[Piece::T, Piece::I, Piece::O, Piece::S], |_| {});
+        let first = |bot: &Bot, piece| find_moves_complete_with_entry(&bot.current.board, piece, true, RootEntry::RealSpawn).moves[0].0;
+        let mut placed = empty();
+        placed.do_work().unwrap();
+        placed.advance(first(&placed, Piece::T));
+        assert!(placed.options.root_hold_empty);
+        let mut swapped = empty();
+        swapped.do_work().unwrap();
+        swapped.advance(first(&swapped, Piece::I));
+        assert!(!swapped.options.root_hold_empty);
+        assert!(!bot(&board, Some(Piece::T), &[Piece::I, Piece::O], |_| {}).options.root_hold_empty);
+    }
+
+    #[test]
+    fn real_spawn_root_uses_no_twenty_row_fallback() {
+        // The raised legacy entry still finds the L, the game's spawn is blocked for both.
+        let mut board = Board { cols: [524287, 1048448, 1048191, 1048575, 1048575, 1048575, 262143, 196607, 511, 65535] };
+        board.cols[3] |= 1 << 21;
+        board.cols[4] |= 1 << 22;
+        let queue = [Piece::L, Piece::S, Piece::T];
+        let legacy = bot(&board, Some(Piece::Z), &queue, |config| config.enable_real_spawn_entry = false);
+        assert!(!expanded(legacy).is_empty());
+        let real = bot(&board, Some(Piece::Z), &queue, |_| {});
+        assert!(expanded(real).is_empty());
+    }
+
+    #[test]
+    fn real_spawn_searches_boards_near_the_top_of_the_forty_rows() {
+        // Debug builds check every cell index.
+        for (rows, cells) in [(20u32, &[][..]), (20, I_BLOCKED), (21, &[(8, 37), (0, 38)][..])] {
+            let mut board = board(cells);
+            for (x, col) in board.cols.iter_mut().enumerate().filter(|&(x, _)| x != 9) {
+                *col |= ((1u64 << rows) - 1) & !(1 << (x + 3));
+            }
+            let search = |hold, queue: &[Piece]| {
+                let bot = bot(&board, hold, queue, |_| {});
+                for _ in 0..200 { bot.do_work().unwrap(); }
+                let moves = bot.suggest();
+                assert!(!moves.is_empty() && moves.iter().all(|(mv, value)| !mv.location.obstructed(&board) && value.is_finite()));
+                serde_json::to_value(moves).unwrap()
+            };
+            let queue = [Piece::T, Piece::O, Piece::S, Piece::Z, Piece::J, Piece::L];
+            assert_eq!(search(Some(Piece::I), &queue), search(Some(Piece::I), &queue), "deterministic");
+            search(None, &queue);
         }
     }
 }

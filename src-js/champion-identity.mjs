@@ -166,14 +166,26 @@ export const BUDGET_GAP_CHAMPION_KEYS = Object.freeze({
 // bot cc2-s2-champion-clear-speculation since 2026-12-19.
 export const CLEAR_SPECULATION_CHAMPION_PROFILE_ARGS = SPSA_V11_CHAMPION_PROFILE_ARGS;
 
-// The current champion (Sold Slear 1.6, 2026-12-19): Sold Slear 1.5 with PPS BAND
-// AUTO on by default. In TTRM INPUT a paced side inside the band plays the form its
-// PPS LIMIT picks (src-js/gui-input-match.mjs `ppsBandAutoParameters`); outside the
-// band, with PPS OFF, in a turn match and under FAIR COMPARISON it plays as Sold
-// Slear 1.5. The base profile is still the SPSA v11 champion's.
-export const CHAMPION_PROFILE_ARGS = CLEAR_SPECULATION_CHAMPION_PROFILE_ARGS;
+// Sold Slear 1.6 (GUI / INPUT champion 2026-12-19..12-30): Sold Slear 1.5 with PPS
+// BAND AUTO on by default. In TTRM INPUT a paced side inside the band plays the form
+// its PPS LIMIT picks (src-js/gui-input-match.mjs `ppsBandAutoParameters`); outside
+// the band, with PPS OFF, in a turn match and under FAIR COMPARISON it plays as Sold
+// Slear 1.5. The base profile is still the SPSA v11 champion's. The former-champion
+// GUI bot cc2-s2-champion-pps-band-auto since 2026-12-30.
+export const PPS_BAND_AUTO_CHAMPION_PROFILE_ARGS = CLEAR_SPECULATION_CHAMPION_PROFILE_ARGS;
+
+// The current champion (Sold Slear 1.7, 2026-12-30): Sold Slear 1.6 with REAL SPAWN
+// on by default, which adds SPAWN_RULE_CHAMPION_KEYS to the side's requests
+// (src-js/champion-parameters.mjs `createChampionProfile`). The base profile here
+// stays the SPSA v11 champion's, without those keys. With REAL SPAWN off it plays as
+// Sold Slear 1.6. FAIR COMPARISON keeps REAL SPAWN on and is otherwise the same for
+// the two.
+export const CHAMPION_PROFILE_ARGS = PPS_BAND_AUTO_CHAMPION_PROFILE_ARGS;
 
 /** The champion's gated profile at its default budget (the SPSA v11 champion's profile: 2,048 selections, tree reuse). */
 export function createChampionBaseProfile() {
   return createF14LeafConversionGatedProfile(CHAMPION_PROFILE_ARGS);
 }
+
+/** The two spawn-rule keys (REAL SPAWN in the GUI). */
+export const SPAWN_RULE_CHAMPION_KEYS = Object.freeze({ real_spawn_entry: "1", root_spawn_blockout: "2" });

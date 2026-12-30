@@ -7,8 +7,8 @@ import { guiStateToCanonical } from "../src-js/gui-state.mjs";
 import { analyzeSimpleS2FinalPlacements } from "../src-js/simple-s2-bot.mjs";
 import { applyHumanFinalPlacementUnderObservedS2 } from "../src-js/human-s2-adapter.mjs";
 import { resolveGuiStaticSubmission as resolveQualifiedStaticCc2Submission } from "../src-js/gui-static-public-resolver.mjs";
-import { cc2MoveToCanonicalPlacement } from "../src-js/cc2-s2-adapter.mjs";
 import { canonicalize } from "../scripts/cs1.mjs";
+import { fakeF14Decision } from "./helpers/fake-f14-decision.mjs";
 import { INPUT_BOT_PROFILES } from "../src-js/input-bot-contract.mjs";
 import { BOT_PARAMETER_DEFINITIONS } from "../src-js/bot-parameters.mjs";
 import { assertF14CoreResponse, f14CoreBaseProfile } from "../src-js/champion-parameters.mjs";
@@ -18,30 +18,6 @@ import { createPublicCompatProfile } from "../src-js/public-compat-request.mjs";
 import { championInputMoves } from "../src-js/input-champion-decision.mjs";
 
 const LEGACY_STATIC_ENGINE = "cc2-raw";
-
-function fakeF14Decision({ request }) {
-  const piece = request.start.queue[0];
-  const selectedMove = { location: {
-    type: piece, orientation: "north", x: 4, y: piece === "I" ? 2 : 0,
-  }, spin: "none" };
-  const selectedPlacement = cc2MoveToCanonicalPlacement({ queue: [piece] }, selectedMove);
-  const selectedIdentity = canonicalize(selectedMove);
-  const gated = request.execution.profileId === "f14-leaf-conversion-gated-b/1";
-  return {
-    type: "f14_decision", schemaVersion: 1, requestId: request.requestId,
-    positionId: request.positionId, generation: request.generation,
-    profileId: request.execution.profileId, status: "move", reason: "selection-budget",
-    execution: structuredClone(request.execution),
-    boundaryAudit: { externalStrategicReselectCalls: 0, legacyF14RescueCalls: 0, legacyF14SelectionCalls: 0 },
-    search: { requestedSelections: request.execution.budget.selections, actualSelections: request.execution.budget.selections },
-    selectedMove, selectedIdentity, selectedPlacement,
-    ...(gated ? { diagnostics: { finalOrderPolicyId: "cc2-rank-order/1", postStageConversionComputeCalls: 0,
-      postStageConversionAddCalls: 0, postStageRerankCalls: 0 } } : {}),
-    ranking: { identities: [selectedIdentity], ...(gated ? { returnedIdentities: [selectedIdentity], selectedCc2Rank: 0, rescueApplied: false,
-      candidates: [{ cc2Rank: 0, s2Score: 0,
-      selectionScore: 0, solvency: 0, solvent: true, conversionBranch: "other", conversionUnits: 0 }] } : {}) },
-  };
-}
 
 async function request(handlers, method, path, body = null) {
   const result = await handlers.handle({ method, path, body });
@@ -114,15 +90,18 @@ async function exerciseStaleOnePlayerProposal(makeSecondError) {
 
 test("static handler lists exactly the INPUT bots and You, unavailable without WASM", async () => {
   const capabilities = await request(createGuiRequestHandlers(), "GET", "/api/bots");
-  assert.deepEqual(capabilities.bots.map((bot) => bot.id), ["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion", "human"]);
+  assert.deepEqual(capabilities.bots.map((bot) => bot.id), ["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion-pps-band-auto", "cc2-s2-champion", "human"]);
   assert.ok(capabilities.bots.filter((bot) => bot.id.startsWith("cc2-")).every((bot) => !bot.available));
   const available = await request(createGuiRequestHandlers({ cc2: { decideF14: async () => { throw new Error("must not run"); } } }), "GET", "/api/bots");
   const champion = available.bots.find((bot) => bot.id === "cc2-s2-champion");
   assert.equal(champion.parameters.some((parameter) => parameter.key === "engineProfile"), false);
   assert.equal(champion.execution.profileId, "f14-leaf-conversion-gated-b/1");
-  assert.match(champion.description, /Sold Slear 1\.5 を土台/);
-  // The SPSA v7 champion's twenty-four overrides plus rescue_topout_fallback (SPSA v10 and v11 only retune).
-  assert.equal(Object.keys(champion.execution.weightOverrides).length, 25);
+  assert.match(champion.description, /Sold Slear 1\.6 を土台/);
+  // The SPSA v7 champion's twenty-four overrides plus rescue_topout_fallback (SPSA v10 and v11 only retune), and the two keys
+  // of REAL SPAWN.
+  const { real_spawn_entry: entry, root_spawn_blockout: root, ...withoutSpawnKeys } = champion.execution.weightOverrides;
+  assert.deepEqual([entry, root], ["1", "2"]);
+  assert.equal(Object.keys(withoutSpawnKeys).length, 25);
   assert.equal(champion.execution.weightOverrides.leaf_ren_attack_gain, "1");
   assert.equal(champion.execution.weightOverrides.legacy_backup_consistency, "1");
   assert.equal(champion.execution.weightOverrides.tree_reuse_floor, "256");
@@ -130,14 +109,18 @@ test("static handler lists exactly the INPUT bots and You, unavailable without W
   assert.equal(champion.execution.weightOverrides["normal_clears.1"], "0.0451");
   assert.equal(champion.execution.weightOverrides.holes, "-0.7294");
   assert.equal(champion.execution.budget.selections, 2048);
-  // Sold Slear 1.4 (the SPSA v11 champion) runs exactly the current champion's profile.
+  // Sold Slear 1.4 (the SPSA v11 champion) runs the current champion's profile without the two keys.
   const spsaV11 = available.bots.find((bot) => bot.id === "cc2-s2-champion-spsa-v11");
   assert.match(spsaV11.description, /SPSA v11/);
-  assert.deepEqual(spsaV11.execution, champion.execution);
-  // So does Sold Slear 1.5: the champions since 1.4 differ only in TTRM INPUT.
+  const { configHash: _keyedHash, ...keyed } = champion.execution, { configHash: _plainHash, ...plain } = spsaV11.execution;
+  assert.deepEqual(plain, { ...keyed, weightOverrides: withoutSpawnKeys });
+  // So do Sold Slear 1.5 and 1.6: the champions from 1.4 to 1.6 differ only in TTRM INPUT.
   const clearSpeculation = available.bots.find((bot) => bot.id === "cc2-s2-champion-clear-speculation");
   assert.match(clearSpeculation.description, /Sold Slear 1\.4/);
-  assert.deepEqual(clearSpeculation.execution, champion.execution);
+  assert.deepEqual(clearSpeculation.execution, spsaV11.execution);
+  const ppsBandAuto = available.bots.find((bot) => bot.id === "cc2-s2-champion-pps-band-auto");
+  assert.match(ppsBandAuto.description, /Sold Slear 1\.5/);
+  assert.deepEqual(ppsBandAuto.execution, spsaV11.execution);
   // The SPSA v10 champion: the same keys with the v7 clear weights.
   const spsaV10 = available.bots.find((bot) => bot.id === "cc2-s2-champion-spsa-v10");
   assert.match(spsaV10.description, /SPSA v10/);
@@ -204,9 +187,8 @@ test("static match records a verified stall penalty top-out", async () => {
     seed: 42,
   });
 
-  const terminal = await request(handlers, "POST", "/api/match/human-penalty-topout", {
-    penaltyRows: 20,
-  });
+  // An empty board of 21 penalty rows still leaves the spawn cells free; at 22 the piece cannot come out.
+  const terminal = await request(handlers, "POST", "/api/match/human-topout", { penaltyRows: 22 });
   assert.equal(terminal.status, "complete");
   assert.deepEqual(terminal.outcome, {
     complete: true,
@@ -229,11 +211,11 @@ test("static match rejects an unverified stall penalty top-out", async () => {
 
   const result = await handlers.handle({
     method: "POST",
-    path: "/api/match/human-penalty-topout",
-    body: { penaltyRows: 1 },
+    path: "/api/match/human-topout",
+    body: { penaltyRows: 21 },
   });
   assert.equal(result.status, 422);
-  assert.equal(result.body.error, "stall penalty rows do not top out the player");
+  assert.equal(result.body.error, "the player's piece can still spawn");
 });
 
 test("retired static export directs users to input mode instead of claiming local-only support", async () => {
@@ -346,7 +328,7 @@ test("selectors offer the upstream bots, then the project bots oldest to newest"
   const html = await readFile(new URL("../cc2-gui/index.html", import.meta.url), "utf8");
   const optionsFor = (id) => [...(html.match(new RegExp(`<select id="${id}">([\\s\\S]*?)</select>`))?.[1] ?? "")
     .matchAll(/<option value="([^"]+)"/g)].map((match) => match[1]);
-  const orderedBots = ["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion"];
+  const orderedBots = ["cc2-raw", "cc2-chouhy", "cc2-s2-f14", "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion-pps-band-auto", "cc2-s2-champion"];
   assert.deepEqual(new Set(orderedBots), new Set(Object.keys(INPUT_BOT_PROFILES)));
   assert.deepEqual(optionsFor("analysis-bot"), orderedBots);
   assert.doesNotMatch(html, /analysis-engine-profile|analysis-engine-control/);
@@ -372,6 +354,7 @@ const CHAMPION_HISTORY = Object.freeze([
   { id: "cc2-s2-champion-spsa-v10", args: "SPSA_V10_CHAMPION_PROFILE_ARGS" },
   { id: "cc2-s2-champion-spsa-v11", args: "SPSA_V11_CHAMPION_PROFILE_ARGS" },
   { id: "cc2-s2-champion-clear-speculation", args: "CLEAR_SPECULATION_CHAMPION_PROFILE_ARGS" },
+  { id: "cc2-s2-champion-pps-band-auto", args: "PPS_BAND_AUTO_CHAMPION_PROFILE_ARGS" },
   { id: "cc2-s2-champion", args: "CHAMPION_PROFILE_ARGS" },
 ]);
 

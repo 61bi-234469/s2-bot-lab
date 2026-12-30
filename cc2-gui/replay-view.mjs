@@ -31,6 +31,7 @@ import { calculatePlayerMetrics } from "./player-metrics.mjs";
 import { replayAnalysisPosition, replayAnalysisTurn } from "/shared/replay-analysis-position.mjs";
 import { replayOpponentScreen } from "/shared/replay-opponent-screen.mjs";
 import { FIELD_HEIGHT, FIELD_WIDTH, pieceName } from "/shared/pieces.mjs";
+import { GUI_MATCH_TERMINAL_RULE, savedTerminalRule } from "/shared/bot-match-options.mjs";
 import { validateReplayIRDocument } from "/shared/replay-ir-validation.mjs";
 import { garbageViewAt, killerGarbageOf } from "/shared/replay-garbage.mjs";
 import {
@@ -692,7 +693,10 @@ function summaryText(round, self) {
     : origin === "s2-bot-match/1" ? "このサイトの対戦記録（固定探索）"
       : `TETR.IO の記録 · ${ir.meta.gamemode || "game"}`];
   parts.push(`${ir.rounds.length}ラウンド`);
-  if (origin === "s2-bot-match/1") parts.push("時刻は計算値・入力の記録なし・強さの根拠には使えません");
+  if (origin === "s2-bot-match/1") {
+    if (savedTerminalRule(ir.meta.match) === GUI_MATCH_TERMINAL_RULE) parts.push("ミノが出現できないと負けの規則");
+    parts.push("時刻は計算値・入力の記録なし・強さの根拠には使えません");
+  }
   if (self.verification?.scope === "pieces-lines-sent") parts.push("照合したのは手数・ライン・送った火力だけ");
   if (!round.players.some((player) => player.id === round.result.winnerId)) parts.push("勝者の記録なし");
   if (self.optionWarnings.length > 0) parts.push(`再現できない設定 ${self.optionWarnings.length}件`);
