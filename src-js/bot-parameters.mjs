@@ -161,19 +161,19 @@ export const REAL_SPAWN_PARAMETER = Object.freeze({
 // REAL SPAWN of Raw CC2 and the chouhy fork (user decision 2026-12-30): the opt-in start field `real_spawn_entry` of both forks
 // (bot/cold-clear-2-upstream/src/movegen.rs `find_moves`). It moves the entry of a piece alone, not how the bot judges a loss, and is
 // off by default, so both stay the original bots. Left out of the parameters while off, as MULTITHREAD.
-const upstreamRealSpawnParameter = (originalEntry) => Object.freeze({
+const upstreamRealSpawnParameter = (originalEntry, compared) => Object.freeze({
   key: "realSpawnEnabled",
   label: "REAL SPAWN",
   group: "search-opt-in",
   type: "boolean",
   defaultValue: false,
   omitDefault: true,
-  description: `既定は OFF で、対局と TTRM INPUT で動きます。ON にすると、探索がミノを TETR.IO の実際の出現位置（下から 22 段目）から動かすので、盤面が 20 段を越えても置ける手を探せます。OFF は元の bot のままで、ミノを ${originalEntry}から動かします。いまのミノも HOLD で出すミノもそこに出せないと、置ける手が見つからず、TTRM INPUT 以外の対局ではその bot の負けになります。変わるのはミノを動かし始める位置だけで、評価と探索の方法は元のままです。ラインを消した直後に、ふさがった出現位置より上へずれて出現できる場合（clutch）は探索できません。FAIR COMPARISON と SINGLE ANALYSIS では、ここの設定にかかわらず OFF で動きます。ON と OFF の強さの比較はしていません。`,
+  description: `既定は OFF で、対局と TTRM INPUT で動きます。ON にすると、探索がミノを TETR.IO の実際の出現位置（下から 22 段目）から動かすので、盤面が 20 段を越えても置ける手を探せます。OFF は元の bot のままで、ミノを ${originalEntry}から動かします。いまのミノも HOLD で出すミノもそこに出せないと、置ける手が見つからず、TTRM INPUT 以外の対局ではその bot の負けになります。変わるのはミノを動かし始める位置だけで、評価と探索の方法は元のままです。ラインを消した直後に、ふさがった出現位置より上へずれて出現できる場合（clutch）は探索できません。FAIR COMPARISON と SINGLE ANALYSIS では、ここの設定にかかわらず OFF で動きます。同じ探索量の自動対局（256 局）では、${compared}`,
 });
 const RAW_CC2_PARAMETERS = Object.freeze([...CC2_PARAMETERS,
-  upstreamRealSpawnParameter("20 段目（ふさがっていれば 21 段目）")]);
+  upstreamRealSpawnParameter("20 段目（ふさがっていれば 21 段目）", "ON は OFF に 136 勝 120 敗で、差があるとは言えません。")]);
 const CHOUHY_CC2_PARAMETERS = Object.freeze([...CC2_PARAMETERS,
-  upstreamRealSpawnParameter("20 段目")]);
+  upstreamRealSpawnParameter("20 段目", "ON が OFF に 169 勝 87 敗でした。")]);
 /** The start field of REAL SPAWN for a request to Raw CC2 or the chouhy fork: none while it is off, or for another bot. */
 export function upstreamSpawnStart(botType, parameters) {
   return (botType === "cc2-raw" || botType === "cc2-chouhy") && parameters?.realSpawnEnabled === true ? { real_spawn_entry: true } : {};

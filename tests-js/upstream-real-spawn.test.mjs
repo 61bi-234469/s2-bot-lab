@@ -51,6 +51,9 @@ test("REAL SPAWN is a default-off setting of the two upstream bots, left out of 
   const entry = (type) => botParameterCapability(type).parameters.find(({ key }) => key === "realSpawnEnabled").description;
   assert.match(entry("cc2-raw"), /ミノを 20 段目（ふさがっていれば 21 段目）から動かします。/);
   assert.match(entry("cc2-chouhy"), /ミノを 20 段目から動かします。/);
+  // Each says how its own ON did against its own OFF.
+  assert.match(entry("cc2-raw"), /同じ探索量の自動対局（256 局）では、ON は OFF に 136 勝 120 敗で、差があるとは言えません。$/);
+  assert.match(entry("cc2-chouhy"), /同じ探索量の自動対局（256 局）では、ON が OFF に 169 勝 87 敗でした。$/);
   for (const type of Object.keys(BOT_PARAMETER_DEFINITIONS).filter((other) => !TYPES.includes(other))) {
     assert.deepEqual(upstreamSpawnStart(type, ON), {}, type);
     if (type !== "cc2-s2-champion") assert.throws(() => normalizeBotParameters(type, ON), /unsupported .* parameter realSpawnEnabled/, type);
