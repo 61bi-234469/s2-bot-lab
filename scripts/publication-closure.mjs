@@ -44,6 +44,7 @@ const entryPoints = [
   // The threaded WASM with a job that traps, for the test of what the page does then.
   "tests-js/helpers/trapping-wasm.mjs",
   // Search states whose answers by the original Raw CC2 and chouhy are stored (the fixture below).
+  "tests-js/helpers/answering-runtime.mjs",
   "tests-js/helpers/upstream-spawn-positions.mjs",
   "scripts/cs1.mjs",
   "scripts/wasm-engine.mjs",

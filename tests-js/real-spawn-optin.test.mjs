@@ -21,6 +21,7 @@ import { createChampionInputRequest } from "../src-js/input-champion-decision.mj
 import { createNativeInputRuntime } from "../src-js/native-input-runtime.mjs";
 import { createS2AmountOnlyDecisionState } from "../src-js/s2-amount-only-decision-state.mjs";
 import { createSpikeWasmClient } from "../src-js/spike-wasm-client.mjs";
+import { STILL, answering } from "./helpers/answering-runtime.mjs";
 
 const TYPE = "cc2-s2-champion";
 const FORMER = "cc2-s2-champion-pps-band-auto"; // Sold Slear 1.6
@@ -32,7 +33,6 @@ const target = (path) => new URL(`../bot/${path}`, import.meta.url);
 const CORE_WASM = target("cold-clear-2-s2/target/wasm32-unknown-unknown/release/cold_clear_2_s2.wasm");
 const SPIKE_WASM = target("cc2-spike-wasm/target/wasm32-unknown-unknown/release/cc2_spike_wasm.wasm");
 const needs = (...files) => ({ skip: files.some((file) => !existsSync(file)) && "product WASM not built", timeout: 300_000 });
-const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 /** A profile without the two keys, with them: the keys in the order a profile writes them. */
 function withSpawnKeys(profile) {
   const weights = { ...profile.weightOverrides, ...SPAWN_RULE_CHAMPION_KEYS };
@@ -214,9 +214,10 @@ test("no other bot of the F14 core has the keys, in a FAIR COMPARISON or elsewhe
 /** Plays a short round of two champions and records every core request with its side. */
 async function playInput({ left = {}, right = {}, turns, spike = null, extra = {}, initialGarbageById = null }) {
   const wasmBytes = readFileSync(CORE_WASM), asked = [], decided = [];
-  const runtime = createNativeInputRuntime({ engineFor: () => assert.fail("the champion never starts a CC2 process"), f14SessionFor: () => createCc2WasmSession({ wasmBytes }) });
+  // A frame passes only when the bots have answered, so a busy computer does not let a piece lock before the answer.
+  const { runtime, idle } = answering(createNativeInputRuntime({ engineFor: () => assert.fail("the champion never starts a CC2 process"), f14SessionFor: () => createCc2WasmSession({ wasmBytes }) }));
   const recorded = (op) => (payload) => { asked.push({ op, id: payload.sessionKey.split("/")[1], request: payload.request, queuePrefix: payload.inputSpeculation === true }); return runtime[op](payload); };
-  const handlers = createGuiInputMatchHandlers({ runtime: { ...runtime, decideF14: recorded("decideF14"), speculateF14: recorded("speculateF14"), rerankF14: recorded("rerankF14") },
+  const handlers = createGuiInputMatchHandlers({ now: STILL, runtime: { ...runtime, decideF14: recorded("decideF14"), speculateF14: recorded("speculateF14"), rerankF14: recorded("rerankF14") },
     championRgSpikeFactory: spike, initialGarbageById,
     championDecisionAudit: (id, { response, source }) => decided.push({ id, source, status: response.status, reason: response.reason, queuePrefix: Object.hasOwn(response.search ?? {}, "searchedQueueLength") }) });
   const call = async (path, body) => {
@@ -229,7 +230,7 @@ async function playInput({ left = {}, right = {}, turns, spike = null, extra = {
     const { sessionId } = view;
     for (let frame = 1; frame < 4_000 && !view.outcome.complete && view.bots.some(({ id, stats }) => stats.turns < (turns[id] ?? 0)); frame += 1) {
       view = await call("step", { sessionId, frame });
-      await wait(1);
+      await idle();
     }
     await call("close", { sessionId });
     return { view, asked, decided, bots: Object.fromEntries(view.bots.map((bot) => [bot.id, bot])) };

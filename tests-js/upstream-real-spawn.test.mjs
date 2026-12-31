@@ -19,6 +19,7 @@ import { applyQualifiedCc2Suggestion, createGuiRequestHandlers } from "../src-js
 import { guiStateToCanonical } from "../src-js/gui-state.mjs";
 import { createNativeInputRuntime } from "../src-js/native-input-runtime.mjs";
 import { upstreamAnswers, upstreamSpawnPositions } from "./helpers/upstream-spawn-positions.mjs";
+import { STILL, answering } from "./helpers/answering-runtime.mjs";
 
 const TYPES = ["cc2-raw", "cc2-chouhy"], ON = { realSpawnEnabled: true }, OFF = { realSpawnEnabled: false };
 const CRATE = { "cc2-raw": "cold-clear-2-upstream", "cc2-chouhy": "cold-clear-2-chouhy" };
@@ -191,33 +192,13 @@ for (const type of TYPES) {
 const heights = [9, 10, 9, 21, 21, 21, 21, 10, 9, 10];
 const STACK = heights.flatMap((height, x) => Array.from({ length: height }, (_, y) => [x, y])).filter(([x, y]) => heights.filter((height) => height > y).length < 10 || x !== (y % 2 === 0 ? 9 : 0));
 
-/** The runtime with `idle()`, which waits until it has answered every call. */
-function answering(runtime) {
-  const open = new Set();
-  const call = (method) => (...args) => {
-    const answer = method.apply(runtime, args);
-    if (typeof answer?.then === "function") {
-      const settled = answer.then(() => {}, () => {}).then(() => open.delete(settled));
-      open.add(settled);
-    }
-    return answer;
-  };
-  return { runtime: Object.fromEntries(Object.entries(runtime).map(([name, value]) => [name, typeof value === "function" ? call(value) : value])),
-    idle: async () => {
-      do {
-        await Promise.all(open);
-        await new Promise((done) => setImmediate(done));
-      } while (open.size > 0);
-    } };
-}
-
 for (const type of TYPES) {
   test(`${type} in TTRM INPUT above row 20: the ON side plays planned moves, the OFF side has none`, needs(nativeOf(type)), async () => {
     const play = async (extra) => {
       const parameters = { ppsEnabled: false, selectionLimit: 128, ...extra };
       // A frame passes only when the bot has answered, so a busy computer does not let the piece lock before the answer.
       const { runtime, idle } = answering(createNativeInputRuntime({ engineFor: () => ({ binary: nativeOf(type), protocolName: "Cold Clear 2" }) }));
-      const handlers = createGuiInputMatchHandlers({ runtime, initialGarbageById: { left: STACK, right: STACK } });
+      const handlers = createGuiInputMatchHandlers({ now: STILL, runtime, initialGarbageById: { left: STACK, right: STACK } });
       const call = async (path, body) => {
         const { status, body: answer } = await handlers.handle({ method: "POST", path: `/api/input-match/${path}`, body });
         assert.equal(status, 200, JSON.stringify(answer));
