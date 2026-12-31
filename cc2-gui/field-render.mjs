@@ -2,14 +2,19 @@
  * The DOM builders every field on the page shares.
  *
  * Analysis, match, 1P, and replay fields are the same picture of the same 20
- * visible rows, so they are drawn by one set of functions rather than separate
- * implementations that could drift apart. The derived field specification is
+ * visible rows (a match and its replay with the three spawn rows above them), so
+ * they are drawn by one set of functions rather than separate implementations
+ * that could drift apart. The derived field specification is
  * pure; DOM builders keep only container-keyed caches and read no app state.
  */
 
 import { VISIBLE_ROWS, fits } from "./human-play.mjs";
 
 export { VISIBLE_ROWS };
+
+/* The engine spawns a piece in rows 21 and 22, and every match goes on above row 20, so the boards of a match and of its
+   replay show these rows too (`.input-spawn-field` in styles.css draws them above the 20-row field). */
+export const MATCH_FIELD_ROWS = 23;
 
 /** The gauge track and the board show the same 20 visible rows. */
 export const GAUGE_ROWS = VISIBLE_ROWS;

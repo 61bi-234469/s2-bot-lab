@@ -64,6 +64,7 @@ import {
   renderFieldRateStats,
   renderGarbageGauge,
   formatInputExecutionTooltip,
+  MATCH_FIELD_ROWS,
   RATE_LEFT,
   RATE_LEFT_WITH_PIECES,
   RATE_RIGHT,
@@ -125,9 +126,6 @@ const INPUT_SUPPORTED_TYPES = new Set(["human", ...Object.keys(INPUT_BOT_PROFILE
    a stopped match clock. Input execution enforces its deadline in the Engine
    step loop instead. Neither paused clock produces budget frames. */
 const STALL_LOCK_POLL_MS = 100;
-/* The engine spawns a piece in rows 21 and 22, and every match goes on above row 20, so both match boards show these
-   rows too. */
-const MATCH_FIELD_ROWS = 23;
 const STALL_LOCK_PPS_BOUNDS = Object.freeze({ minimum: 0.1, maximum: 20 });
 const STALL_LOCK_PENALTIES = new Set(["forced-lock", "penalty-line"]);
 // The 1P start countdown. Three labels hold the round back before GO, which is
@@ -1389,7 +1387,8 @@ function renderBotSettingsSummary(side) {
       case "visits": compact.push(`${value.toLocaleString("en-US")} VISITS`); break;
       case "queueDepth": compact.push(`Q${value}`); break;
       case "ppsBandAutoEnabled": if (!value) compact.push("AUTO OFF"); break;
-      case "realSpawnEnabled": if (!value) compact.push("REAL SPAWN OFF"); break;
+      // The current champion has it ON by default; for Raw CC2 and chouhy it is an opt-in, listed here only while it is ON.
+      case "realSpawnEnabled": if (parameter.omitDefault === true) compact.push(label); else if (!value) compact.push("REAL SPAWN OFF"); break;
       default: compact.push(parameter.omitDefault && type === "boolean" ? label : detail);
     }
   }
@@ -1491,13 +1490,16 @@ async function analyze(generation) {
     analyzing = false;
     emptyCandidateList();
     const message = error instanceof Error ? error.message : String(error);
-    // A search without REAL SPAWN brings the piece in at row 20, TETR.IO at row 22, so on a very high stack the bot can be
-    // without a move where the player still had one. The analysis plays every bot at its default settings.
+    // A search without REAL SPAWN brings the piece in around row 20 (from 1; Raw CC2 tries row 21 as well), TETR.IO at row 22, so on
+    // a very high stack the bot can be without a move where the player still had one. The analysis plays every bot with REAL
+    // SPAWN at its default: ON for the current champion alone.
     const noMove = isNoMoveAnswer(message);
     elements["suggestion-detail"].textContent = !noMove ? message
       : defaultBotParameters(engine).realSpawnEnabled === true
         ? "出現位置から動かして置ける手が見つかりません"
-        : "この bot の探索はミノを 20 段目から出すため、そこがふさがった局面では置ける手が見つかりません。対戦では、20 段目より上まで積み上がってこうなると、その bot の負けです";
+        : `この bot の探索はミノを 20 段目付近から出すため、いまのミノも HOLD で出すミノもそこに出せない局面では、置ける手が見つかりません。TTRM INPUT 以外の対戦では、20 段目より上まで積み上がってこうなると、その bot の負けです${
+          BOT_PARAMETER_DEFINITIONS[engine]?.parameters.some(({ key }) => key === "realSpawnEnabled")
+            ? "（対戦の設定で REAL SPAWN を ON にすると、実際の出現位置から探します）" : ""}`;
     if (noMove) elements["candidate-title"].textContent = "候補 0手";
     setCandidateStatus(noMove ? "この bot に置ける手はありません" : "計算できませんでした");
     setStatus("error", noMove ? "候補なし" : "エラー");

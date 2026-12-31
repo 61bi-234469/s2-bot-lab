@@ -158,6 +158,26 @@ export const REAL_SPAWN_PARAMETER = Object.freeze({
   defaultValue: true,
   description: "既定は ON で、解析・対局・TTRM INPUT のどれでも動きます。探索がミノを実際の出現位置から動かします（OFF のときは、それより低い 20 段目から動かします）。負けるかどうかも、20 段を越えたかではなく、次のミノが出現できるかで見積もります。このため、盤面が 20 段を越えても、置ける手を探せます。ラインを消した直後に、ふさがった出現位置より上へずれて出現できる場合（clutch）は、まだ探索できません。OFF にすると Sold Slear 1.6 と同じ動きになり、盤面が 20 段を越えると置ける手がほとんど見つかりません。FAIR COMPARISON では、ここの設定にかかわらず ON で動きます。SINGLE ANALYSIS は既定の設定で計算するので、OFF にしても変わりません（そこでの通常の場面は 20 段を越えると終わるため、場面を終わらせる手が選ばれることがあります）。時間を仮想的に進める TTRM INPUT の自己対戦では、1 PPS で OFF より強い結果でした。3 PPS でも、参考の計測で同じ向きの結果でした。最高速、10 PPS、TTRM INPUT 以外の対局での強さの比較はしていません。",
 });
+// REAL SPAWN of Raw CC2 and the chouhy fork (user decision 2026-12-30): the opt-in start field `real_spawn_entry` of both forks
+// (bot/cold-clear-2-upstream/src/movegen.rs `find_moves`). It moves the entry of a piece alone, not how the bot judges a loss, and is
+// off by default, so both stay the original bots. Left out of the parameters while off, as MULTITHREAD.
+const upstreamRealSpawnParameter = (originalEntry) => Object.freeze({
+  key: "realSpawnEnabled",
+  label: "REAL SPAWN",
+  group: "search-opt-in",
+  type: "boolean",
+  defaultValue: false,
+  omitDefault: true,
+  description: `既定は OFF で、対局と TTRM INPUT で動きます。ON にすると、探索がミノを TETR.IO の実際の出現位置（下から 22 段目）から動かすので、盤面が 20 段を越えても置ける手を探せます。OFF は元の bot のままで、ミノを ${originalEntry}から動かします。いまのミノも HOLD で出すミノもそこに出せないと、置ける手が見つからず、TTRM INPUT 以外の対局ではその bot の負けになります。変わるのはミノを動かし始める位置だけで、評価と探索の方法は元のままです。ラインを消した直後に、ふさがった出現位置より上へずれて出現できる場合（clutch）は探索できません。FAIR COMPARISON と SINGLE ANALYSIS では、ここの設定にかかわらず OFF で動きます。ON と OFF の強さの比較はしていません。`,
+});
+const RAW_CC2_PARAMETERS = Object.freeze([...CC2_PARAMETERS,
+  upstreamRealSpawnParameter("20 段目（ふさがっていれば 21 段目）")]);
+const CHOUHY_CC2_PARAMETERS = Object.freeze([...CC2_PARAMETERS,
+  upstreamRealSpawnParameter("20 段目")]);
+/** The start field of REAL SPAWN for a request to Raw CC2 or the chouhy fork: none while it is off, or for another bot. */
+export function upstreamSpawnStart(botType, parameters) {
+  return (botType === "cc2-raw" || botType === "cc2-chouhy") && parameters?.realSpawnEnabled === true ? { real_spawn_entry: true } : {};
+}
 const PPS_BAND_AUTO_CHAMPION_PARAMETERS = Object.freeze([...CHAMPION_PARAMETERS, FRESH_INCOMING_PARAMETER, LOW_PPS_BOOST_PARAMETER, PPS_BAND_AUTO_PARAMETER, RG_PARAMETER, RG_CB_PARAMETER, CRISIS_PACE_PARAMETER, PER_MOVE_BUDGET_PARAMETER]);
 const CURRENT_CHAMPION_PARAMETERS = Object.freeze([...PPS_BAND_AUTO_CHAMPION_PARAMETERS, REAL_SPAWN_PARAMETER]);
 
@@ -173,7 +193,7 @@ export const BOT_PARAMETER_DEFINITIONS = Object.freeze({
       "調整・意図：S2 向けの変更は加えていません。ほかの Bot と比べるときの出発点です。",
       "特徴：S2 以外の通常ルール向けの評価で探索し、S2 固有の火力・B2B チャージ・せり上がりの規則は考慮しません。",
     ].join("\n"),
-    parameters: CC2_PARAMETERS,
+    parameters: RAW_CC2_PARAMETERS,
   }),
   "cc2-chouhy": Object.freeze({
     label: "CC2 — chouhy fork b20a92b (deterministic port)",
@@ -182,7 +202,7 @@ export const BOT_PARAMETER_DEFINITIONS = Object.freeze({
       "調整・意図：作者が S2 向けに調整した外部の Bot です。このプロジェクトでは強さの目安にする対戦相手として使っています。",
       "特徴：このプロジェクトの S2 実装や開発 Bot とは独立に動きます。",
     ].join("\n"),
-    parameters: CC2_PARAMETERS,
+    parameters: CHOUHY_CC2_PARAMETERS,
   }),
   "cc2-s2-f14": Object.freeze({
     label: "CC2 S2 — F14 post-tank rescue",
@@ -466,9 +486,10 @@ export function fairComparisonBotParameters(botType, input = {}) {
   // FAIR keeps the plain 512-selection search: PER-MOVE BUDGET changes each move's selection count.
   const perMove = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === PER_MOVE_BUDGET_PARAMETER.key)
     ? { [PER_MOVE_BUDGET_PARAMETER.key]: false } : {};
-  // REAL SPAWN is the exception: always its default (ON), so that the search counts a loss as the match does; a saved OFF does not count here.
-  const realSpawn = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === REAL_SPAWN_PARAMETER.key)
-    ? { [REAL_SPAWN_PARAMETER.key]: REAL_SPAWN_PARAMETER.defaultValue } : {};
+  // REAL SPAWN is always the bot's default: ON for the current champion, so that its search counts a loss as the match does, and OFF
+  // for Raw CC2 and the chouhy fork, which play as the original bots here. A saved value does not count.
+  const realSpawnParameter = definitionFor(normalizedType).parameters.find((parameter) => parameter.key === REAL_SPAWN_PARAMETER.key);
+  const realSpawn = realSpawnParameter ? { [REAL_SPAWN_PARAMETER.key]: realSpawnParameter.defaultValue } : {};
   return normalizeBotParameters(botType, {
     ...input,
     ppsEnabled: false,

@@ -5,15 +5,28 @@ use ahash::AHashMap;
 
 use crate::data::*;
 
-pub fn find_moves(board: &Board, piece: Piece) -> Vec<(Placement, u32)> {
+/// The north origin row (from 0) where TETR.IO spawns a piece: its cells are on rows 21 and 22, the I on row 21.
+const REAL_SPAWN_Y: i8 = 21;
+
+/// `real_spawn_entry` (opt-in, not in the original): on a board too high for the fast mode the piece starts where
+/// TETR.IO spawns it, with no other row to fall back to, and may use every row of the 40-row board. A lower board
+/// gives the original list: every column is open above it. `false` is the original generator.
+pub fn find_moves(board: &Board, piece: Piece, real_spawn_entry: bool) -> Vec<(Placement, u32)> {
     puffin::profile_function!();
     let mut queue = BinaryHeap::new();
     let mut values = AHashMap::new();
     let mut underground_locks = AHashMap::new();
     let mut locks = Vec::with_capacity(64);
-    let collision_map = CollisionMaps::new(board, piece);
-
     let fast_mode = board.cols.iter().all(|&c| c.leading_zeros() > 64 - 16);
+    let real_spawn = real_spawn_entry && !fast_mode;
+    let collision_map = if real_spawn {
+        // Row 40 and above are walls.
+        let walled = Board { cols: board.cols.map(|c| c | !0u64 << 40) };
+        CollisionMaps::new(&walled, piece, 40)
+    } else {
+        CollisionMaps::new(board, piece, 20)
+    };
+
     if fast_mode {
         for &rotation in &[
             Rotation::North,
@@ -64,11 +77,11 @@ pub fn find_moves(board: &Board, piece: Piece) -> Vec<(Placement, u32)> {
             piece,
             rotation: Rotation::North,
             x: 4,
-            y: 19,
+            y: if real_spawn { REAL_SPAWN_Y } else { 19 },
         };
         if collision_map.obstructed(spawned) {
             spawned.y += 1;
-            if collision_map.obstructed(spawned) {
+            if real_spawn || collision_map.obstructed(spawned) {
                 return vec![];
             }
         }
@@ -345,10 +358,12 @@ impl PartialOrd for Intermediate {
 
 struct CollisionMaps {
     boards: [[u64; 10]; 4],
+    /// The first row that no piece may have its origin on: 20 in the original.
+    ceiling: i8,
 }
 
 impl CollisionMaps {
-    fn new(board: &Board, piece: Piece) -> Self {
+    fn new(board: &Board, piece: Piece, ceiling: i8) -> Self {
         let mut boards = [[0; 10]; 4];
         for rot in [
             Rotation::North,
@@ -367,11 +382,11 @@ impl CollisionMaps {
                 }
             }
         }
-        CollisionMaps { boards }
+        CollisionMaps { boards, ceiling }
     }
 
     fn obstructed(&self, piece: PieceLocation) -> bool {
-        if piece.y < 0 || piece.x < 0 || piece.x >= 10 || piece.y >= 20 {
+        if piece.y < 0 || piece.x < 0 || piece.x >= 10 || piece.y >= self.ceiling {
             return true;
         }
         let v = self.boards[piece.rotation as usize]
@@ -379,5 +394,144 @@ impl CollisionMaps {
                 .map(|&c| c & 1 << piece.y != 0)
                 .unwrap_or(true);
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    const PIECES: [Piece; 7] = [Piece::I, Piece::O, Piece::T, Piece::L, Piece::J, Piece::S, Piece::Z];
+
+    /// The final cells reachable from where TETR.IO spawns `piece`, by plain search with the cells themselves:
+    /// one step left or right, one turn, or a drop to the ground, which are the moves of the generator.
+    fn flood(board: &Board, piece: Piece) -> HashSet<PieceLocation> {
+        let spawn = PieceLocation { piece, rotation: Rotation::North, x: 4, y: 21 };
+        let mut locks = HashSet::new();
+        if spawn.obstructed(board) {
+            return locks;
+        }
+        let mut seen = HashSet::from([spawn]);
+        let mut stack = vec![spawn];
+        while let Some(at) = stack.pop() {
+            let mut next = vec![];
+            for dx in [-1, 1] {
+                next.push(PieceLocation { x: at.x + dx, ..at });
+            }
+            if piece != Piece::O {
+                for to in [at.rotation.cw(), at.rotation.ccw()] {
+                    let turned = kicks(piece, at.rotation, to).iter()
+                        .map(|&(dx, dy)| PieceLocation { rotation: to, x: at.x + dx, y: at.y + dy, ..at })
+                        .find(|to| !to.obstructed(board));
+                    next.extend(turned);
+                }
+            }
+            let mut ground = at;
+            while !(PieceLocation { y: ground.y - 1, ..ground }).obstructed(board) {
+                ground.y -= 1;
+            }
+            locks.insert(ground.canonical_form());
+            next.push(ground);
+            for to in next {
+                if !to.obstructed(board) && seen.insert(to) {
+                    stack.push(to);
+                }
+            }
+        }
+        locks
+    }
+
+    /// Boards with holes and overhangs, most of them higher than row 15 and many higher than row 20.
+    fn boards() -> Vec<Board> {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut random = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        (0..400)
+            .map(|_| {
+                let (base, spread) = (random(12) + 8, random(8) + 1);
+                let mut cols = [0u64; 10];
+                for col in &mut cols {
+                    let height = base + random(spread);
+                    *col = (1 << height) - 1;
+                    for _ in 0..random(4) {
+                        *col &= !(1 << random(height));
+                    }
+                }
+                Board { cols }
+            })
+            .collect()
+    }
+
+    fn high(board: &Board) -> bool {
+        board.cols.iter().any(|c| c >> 15 != 0)
+    }
+
+    #[test]
+    fn real_spawn_entry_reaches_what_a_plain_search_from_the_real_spawn_reaches() {
+        let (mut compared, mut above_row_20) = (0, 0);
+        for board in boards().iter().filter(|board| high(board)) {
+            for piece in PIECES {
+                let moves = find_moves(board, piece, true);
+                let found: HashSet<_> = moves.iter().map(|(mv, _)| mv.location).collect();
+                assert_eq!(found, flood(board, piece), "{:?} on {:?}", piece, board);
+                compared += 1;
+                above_row_20 += moves.iter().any(|(mv, _)| mv.location.cells().iter().any(|&(_, y)| y >= 20)) as usize;
+            }
+        }
+        assert!(compared > 1000 && above_row_20 > 200, "{} lists, {} with a cell above row 20", compared, above_row_20);
+    }
+
+    #[test]
+    fn a_low_board_gives_the_original_list_either_way() {
+        let low: Vec<_> = boards().into_iter().filter(|board| !high(board)).collect();
+        assert!(low.len() > 20, "{}", low.len());
+        for board in low {
+            for piece in PIECES {
+                assert_eq!(find_moves(&board, piece, true), find_moves(&board, piece, false));
+            }
+        }
+    }
+
+    #[test]
+    fn with_both_entries_free_the_lists_differ_in_the_soft_drop_distance_alone() {
+        // Nothing above row 16: from either entry a piece reaches every column and turn, so the same final placements with the
+        // same spins. A placement that needs a soft drop counts it from the entry, which is two rows higher.
+        let clear: Vec<_> = boards().into_iter().filter(|board| high(board) && board.cols.iter().all(|c| c >> 17 == 0)).collect();
+        assert!(clear.len() > 20, "{}", clear.len());
+        let (mut soft, mut spins) = (0, 0);
+        for board in clear {
+            for piece in PIECES {
+                let original = find_moves(&board, piece, false);
+                let higher: Vec<_> = original.iter().map(|&(mv, drops)| (mv, if drops == 0 { 0 } else { drops + 2 })).collect();
+                assert_eq!(find_moves(&board, piece, true), higher, "{:?} on {:?}", piece, board);
+                soft += original.iter().filter(|(_, drops)| *drops > 0).count();
+                spins += original.iter().filter(|(mv, _)| mv.spin != Spin::None).count();
+            }
+        }
+        assert!(soft > 100 && spins > 20, "{} soft drops, {} spins", soft, spins);
+    }
+
+    #[test]
+    fn the_entry_row_decides_whether_a_piece_has_a_move() {
+        // Full up to `height` in every column but the first.
+        let stack = |height: u32| {
+            let mut cols = [(1u64 << height) - 1; 10];
+            cols[0] = 0;
+            Board { cols }
+        };
+        for piece in PIECES {
+            // The original starts on row 19 only: no origin may be on row 20 or above.
+            assert!(!find_moves(&stack(19), piece, false).is_empty());
+            assert_eq!(find_moves(&stack(20), piece, false).is_empty(), true);
+            assert!(find_moves(&stack(21), piece, false).is_empty());
+            // The real spawn needs its own cells only: rows 21 and 22.
+            assert!(!find_moves(&stack(21), piece, true).is_empty());
+            assert!(find_moves(&stack(22), piece, true).is_empty());
+        }
     }
 }

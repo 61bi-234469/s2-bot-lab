@@ -40,7 +40,7 @@ pub async fn run(
             name: "Cold Clear 2",
             version: concat!(env!("CARGO_PKG_VERSION"), " ", env!("GIT_HASH")),
             author: "MinusKelvin",
-            features: &[],
+            features: &[tbp::REAL_SPAWN_ENTRY],
         })
         .await
         .unwrap();
@@ -132,7 +132,13 @@ fn create_bot(mut start: tbp::Start, config: Arc<BotConfig>) -> Bot {
         board: start.board.into(),
     };
 
-    Bot::new(BotOptions { speculate, config, input_candidates: start.input_candidates }, state, &start.queue)
+    let options = BotOptions {
+        speculate,
+        config,
+        input_candidates: start.input_candidates,
+        real_spawn_entry: start.real_spawn_entry,
+    };
+    Bot::new(options, state, &start.queue)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

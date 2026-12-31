@@ -4,7 +4,7 @@ import { decisionStateToSyntheticGui } from './s2-amount-only-decision-state.mjs
 import { INPUT_QUEUE_DEPTH_MAXIMUM, INPUT_QUEUE_DEPTH_MINIMUM, isExperimentalInputBotType, isInputBotType } from './input-bot-contract.mjs';
 import { INPUT_EXECUTION_PROFILE } from './replay/engine-config.mjs';
 import { INPUT_DECISION_REQUEST_ID } from './input-decision-request.mjs';
-import { normalizeBotParameters } from './bot-parameters.mjs';
+import { normalizeBotParameters, upstreamSpawnStart } from './bot-parameters.mjs';
 import { guiStateToCc2NativeStart } from './cc2-s2-native-start.mjs';
 import { realtimeCc2ThinkMs } from './bot-match-options.mjs';
 import { calculatePlayerMetrics } from '../cc2-gui/player-metrics.mjs';
@@ -150,6 +150,7 @@ const INPUT_CANDIDATE_TYPES = new Set(['cc2-raw', 'cc2-chouhy']);
 const nativeInputState = (decision, parameters, type) => ({
   ...guiStateToCc2NativeStart(decisionStateToSyntheticGui(decision), { queueLimit: parameters.queueDepth }),
   ...(INPUT_CANDIDATE_TYPES.has(type) ? { input_candidates: true } : {}),
+  ...upstreamSpawnStart(type, parameters),
   ...(F14_CORE_TYPES.has(type) ? { incoming: structuredClone(decision.incoming) } : {}),
 });
 const nativeInputStateWithoutIncoming = state => {

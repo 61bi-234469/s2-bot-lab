@@ -83,7 +83,7 @@ tuned and why, and how it plays.
 The champion's defaults (2,048 selections with tree reuse, THINK TIME off, queue 14, REAL SPAWN and
 PPS BAND AUTO on) are the champion itself; SELECTION, THINK TIME, QUEUE DEPTH and PPS can be changed like the other bots.
 THINK TIME runs without tree reuse.
-REAL SPAWN (on by default, on the current champion only, in analysis and in every match) moves each
+REAL SPAWN (on by default on the current champion, in analysis and in every match) moves each
 piece from the position where the game spawns it instead of row 20, and counts a loss when the next
 piece cannot spawn instead of when a cell is above row 20, so the search can still find moves on boards
 above row 20. It does not yet search the spawn that rises past a blocked position right after a line
@@ -91,6 +91,10 @@ clear (clutch). FAIR COMPARISON keeps it on. With it off the champion plays as S
 virtual-time TTRM INPUT self-play it did better than off at 1 PPS, and a reference measurement at 3 PPS
 pointed the same way; no strength comparison was run at max speed, at 10 PPS or in matches outside
 TTRM INPUT.
+Raw CC2 and the chouhy fork have a REAL SPAWN of their own, off by default, for matches and TTRM INPUT:
+with it on their search moves each piece from the position where the game spawns it instead of around
+row 20; evaluation and search stay as they are. Off is the original bot. FAIR COMPARISON and analysis
+keep it off, and no strength comparison was run.
 MULTITHREAD (off by default, on the champion and the 2,048-selection former champions) expands the
 search in batches of eight leaves on four threads. Batching changes how the search draws, so with
 MULTITHREAD on the bot can choose a different move than with it off at the same SELECTION.

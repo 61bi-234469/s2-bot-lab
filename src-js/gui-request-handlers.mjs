@@ -35,7 +35,7 @@ import {
 } from "./replay/bot-match-recorder.mjs";
 import { buildReplayIR, nowMs } from "./replay/ttrm-simulator.mjs";
 import { MAX_TTRM_TEXT_LENGTH, TtrmError, parseTtrm } from "./replay/ttrm-parser.mjs";
-import { BOT_PARAMETER_DEFINITIONS, botParameterCapability, defaultBotParameters, fairComparisonBotParameters, normalizeBotParameters } from "./bot-parameters.mjs";
+import { BOT_PARAMETER_DEFINITIONS, botParameterCapability, defaultBotParameters, fairComparisonBotParameters, normalizeBotParameters, upstreamSpawnStart } from "./bot-parameters.mjs";
 import { matchOutcome, normalizeBotMatchOptions, ppsForCc2Parameters } from "./bot-match-options.mjs";
 import { realtimeCc2ThinkMs } from "./bot-match-options.mjs";
 import { runBotProposals } from "./bot-proposal-runner.mjs";
@@ -120,7 +120,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
           return ok({ ...(await cc2Runtime.propose({
             sessionKey: "analysis",
             engine,
-            state: guiStateToCc2NativeStart(body.state, { queueLimit: parameters.queueDepth }),
+            state: { ...guiStateToCc2NativeStart(body.state, { queueLimit: parameters.queueDepth }), ...upstreamSpawnStart(engine, parameters) },
             ...cc2SearchBudget(parameters),
           })), info: { version: staticWasmVersion(parameters) }, engine: publicEngine(engine) });
         }
@@ -553,7 +553,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     if (cc2Runtime === null) throw new Error("CC2 WASM is unavailable");
     const parameters = activeSession.botParameters[bot.id];
     const gui = botMatchToGuiState(preparedMatch, bot.id);
-    const state = guiStateToCc2NativeStart(gui, { queueLimit: parameters.queueDepth });
+    const state = { ...guiStateToCc2NativeStart(gui, { queueLimit: parameters.queueDepth }), ...upstreamSpawnStart(type, parameters) };
     const canonicalState = guiStateToCanonical(gui);
     const startedAt = now();
     let proposal;

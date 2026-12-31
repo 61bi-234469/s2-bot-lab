@@ -13,7 +13,7 @@
 
 import { clearLabel } from "./game.mjs";
 import {
-  VISIBLE_ROWS,
+  MATCH_FIELD_ROWS,
   outerEdges,
   renderChainCounter,
   renderDetailMetrics,
@@ -345,13 +345,13 @@ function renderFileState() {
 /* Empties both boards and every readout that follows the cursor, for a closed
    file, a failed import and a round that cannot be played. */
 function clearSides() {
-  const board = Array.from({ length: VISIBLE_ROWS }, () => Array(FIELD_WIDTH).fill(null));
+  const board = Array.from({ length: MATCH_FIELD_ROWS }, () => Array(FIELD_WIDTH).fill(null));
   const metrics = calculatePlayerMetrics({ pieces: 0, attack: 0, garbageCleared: 0, elapsedFrames: 0 });
   for (const side of ["left", "right"]) {
     elements[`replay-${side}-stats`].textContent = "";
     elements[`replay-${side}-score`].textContent = "";
     elements[`replay-${side}-clear`].textContent = "";
-    renderMatchField(elements[`replay-${side}-field`], board, []);
+    renderMatchField(elements[`replay-${side}-field`], board, [], null, { rows: MATCH_FIELD_ROWS });
     renderMini(elements[`replay-${side}-hold`], null);
     renderNextList(elements[`replay-${side}-next`], []);
     renderGarbageGauge(elements[`replay-${side}-gauge`], [], `${side} player`);
@@ -751,6 +751,7 @@ function renderSide(side, player, visualOverride, confirmedIndex, frame) {
     boardFromField(visual.field),
     settledPlacement(player, index, visual.field),
     activeOverlay(visual.active),
+    { rows: MATCH_FIELD_ROWS },
   );
   renderMini(elements[`replay-${side}-hold`], pieceName(visual.hold));
   renderNextList(elements[`replay-${side}-next`], visual.next.slice(0, 5).map(pieceName));
@@ -809,10 +810,10 @@ function gaugePacketsAt(snapshotPoint, garbage, player, frame) {
   }));
 }
 
-/** ReplayIR keeps a flat 10x23 field with y=0 at the bottom; the board shows 20. */
+/** ReplayIR keeps a flat 10x23 field with y=0 at the bottom; the board shows all of it, as the match board does. */
 function boardFromField(field) {
   const rows = [];
-  for (let y = 0; y < VISIBLE_ROWS; y += 1) {
+  for (let y = 0; y < MATCH_FIELD_ROWS; y += 1) {
     const row = [];
     for (let x = 0; x < FIELD_WIDTH; x += 1) {
       const cell = field[y * FIELD_WIDTH + x];

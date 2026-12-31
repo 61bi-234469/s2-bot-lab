@@ -78,9 +78,10 @@ fn handle_request(request: Request) -> Result<Value, &'static str> {
             let mut config: crate::BotConfig = match config { Some(text) => serde_json::from_str(&text).map_err(|_| "config-json")?, None => Default::default() };
             config.search_selection_limit = limit;
             config.search_seed = seed;
+            let real_spawn_entry = state.real_spawn_entry;
             let bot = super::create_bot(state, Arc::new(config));
             DRIVER.with(|slot| *slot.borrow_mut() = Some(Driver { bot, stats: Statistics::default(), limit }));
-            Ok(Value::Null)
+            Ok(if real_spawn_entry { json!({ (crate::tbp::REAL_SPAWN_ENTRY): true }) } else { Value::Null })
         }
         Request::Work { selections } => DRIVER.with(|slot| {
             if selections == 0 || selections > 1024 { return Err("work-selections"); }

@@ -39,7 +39,7 @@ function withSpawnKeys(profile) {
   return { ...profile, weightOverrides: Object.fromEntries(Object.keys(weights).sort().map((key) => [key, weights[key]])) };
 }
 
-test("REAL SPAWN is a default-on setting of the current champion alone, always present in its parameters; FAIR always plays with it ON", () => {
+test("REAL SPAWN is a default-on setting of the current champion, always present in its parameters; FAIR always plays with it ON", () => {
   assert.equal(REAL_SPAWN_PARAMETER.defaultValue, true);
   assert.equal(defaultBotParameters(TYPE).realSpawnEnabled, true);
   for (const value of [true, false]) assert.equal(side({ realSpawnEnabled: value }).realSpawnEnabled, value);
@@ -48,7 +48,8 @@ test("REAL SPAWN is a default-on setting of the current champion alone, always p
   const group = botParameterCapability(TYPE).parameters.find(({ key }) => key === "realSpawnEnabled")?.group;
   // The settings dialog draws this group on its own, not inside the collapsed OPT-INS block of the settings that are off.
   assert.match(readFileSync(new URL("../cc2-gui/app.mjs", import.meta.url), "utf8"), new RegExp(`\\b${group}: Object\\.freeze\\(\\{ label: "SEARCH" \\}\\)`));
-  for (const other of Object.keys(BOT_PARAMETER_DEFINITIONS).filter((type) => type !== TYPE)) {
+  // Raw CC2 and the chouhy fork have a default-off setting of the same name (tests-js/upstream-real-spawn.test.mjs).
+  for (const other of Object.keys(BOT_PARAMETER_DEFINITIONS).filter((type) => ![TYPE, "cc2-raw", "cc2-chouhy"].includes(type))) {
     assert.throws(() => normalizeBotParameters(other, ON), /unsupported .* parameter realSpawnEnabled/, other);
   }
 });

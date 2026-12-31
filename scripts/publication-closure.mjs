@@ -43,6 +43,8 @@ const entryPoints = [
   "tests-js/helpers/human-match-player.mjs",
   // The threaded WASM with a job that traps, for the test of what the page does then.
   "tests-js/helpers/trapping-wasm.mjs",
+  // Search states whose answers by the original Raw CC2 and chouhy are stored (the fixture below).
+  "tests-js/helpers/upstream-spawn-positions.mjs",
   "scripts/cs1.mjs",
   "scripts/wasm-engine.mjs",
   "scripts/build-pages.mjs",
@@ -104,6 +106,7 @@ const fixedAssets = [
   "fixtures/diagnostics/f14-core-allspin-rescue-request.json",
   "fixtures/diagnostics/f14-public-rescue.json",
   "fixtures/diagnostics/f14-public-search-rescue-request.json",
+  "fixtures/diagnostics/upstream-original-entry.json",
   "fixtures/tuning/cc2-s2-spin-value-aligned.json",
   "fixtures/tuning/cc2-s2-spawn-integrity-substrate-v2.json",
   "package-lock.json",

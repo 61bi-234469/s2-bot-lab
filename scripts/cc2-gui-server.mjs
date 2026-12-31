@@ -75,7 +75,7 @@ import { runBotProposals } from "../src-js/bot-proposal-runner.mjs";
 import { createLiveMatchMutationQueue } from "../src-js/live-match-mutation.mjs";
 import { realtimeDeadlineDelayMs, realtimeScheduledLockFrame } from "../src-js/realtime-match-pacing.mjs";
 import { calculatePlayerMetrics } from "../cc2-gui/player-metrics.mjs";
-import { botParameterCapability, fairComparisonBotParameters, normalizeBotParameters } from "../src-js/bot-parameters.mjs";
+import { botParameterCapability, fairComparisonBotParameters, normalizeBotParameters, upstreamSpawnStart } from "../src-js/bot-parameters.mjs";
 import { loadS2Config, s2ConfigArguments } from "../src-js/cc2-s2-config.mjs";
 import { RULESET_IDS, resolvePlacementRules } from "../src-js/ruleset-profiles.mjs";
 import { canonicalTransitionHttpResponse } from "../src-js/canonical-transition-api.mjs";
@@ -516,7 +516,7 @@ const server = createServer(async (request, response) => {
       if (!isPublicInputQualifiedType(engine.botType)) throw new Error("public-input-qualified resolver required");
       const result = await requestCc2Suggestion({
         binary: engine.binary,
-        state: guiStateToCc2NativeStart(body.state),
+        state: { ...guiStateToCc2NativeStart(body.state), ...upstreamSpawnStart(engine.botType, body.parameters) },
         thinkMs: body.thinkMs,
         expectedName: engine.protocolName,
       });
@@ -1067,7 +1067,7 @@ async function searchForBot(session, match, bot, dueCount) {
     cc2 = await cc2Session.suggest({
       timeLimitEnabled: parameters.thinkTimeEnabled,
       thinkMs: thinkMsPerLock(session, bot.id, parameters, dueCount),
-      state: guiStateToCc2NativeStart(gui, { queueLimit: parameters.queueDepth }),
+      state: { ...guiStateToCc2NativeStart(gui, { queueLimit: parameters.queueDepth }), ...upstreamSpawnStart(type, parameters) },
     });
   } catch (error) {
     const failure = {

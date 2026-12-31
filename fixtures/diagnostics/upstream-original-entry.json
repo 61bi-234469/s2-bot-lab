@@ -1,0 +1,19 @@
+{
+  "id": "upstream-original-entry/1",
+  "builtFrom": "89462652",
+  "positions": 64,
+  "selections": 128,
+  "searchSeed": "5994928009864282113",
+  "bots": {
+    "cc2-raw": {
+      "wasmSha256": "c6c7efbd6f81c7bbe32e2aa5bb3db003678a7d341c808ec12a588da55c9afd79",
+      "withoutMove": 10,
+      "answersSha256": "9cc31f40a1cd354fac5971fd86f795d045953cd4a7836be31484caee29320e9e"
+    },
+    "cc2-chouhy": {
+      "wasmSha256": "31c88dfb5490b60b146c36b23fe4c05f6286fcf911d0321596ab5af96b6e1b3c",
+      "withoutMove": 16,
+      "answersSha256": "c19d54a616bff9f50c875c37f07c4a2b8a320b790b1aa4e5adbe1f69b65bc845"
+    }
+  }
+}
