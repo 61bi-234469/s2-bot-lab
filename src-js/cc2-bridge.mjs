@@ -6,6 +6,13 @@ import { createProcessMemorySampler } from "./process-memory-sampler.mjs";
 
 const execFileAsync = promisify(execFile);
 
+/** A Raw CC2 or chouhy build from before `Start.real_spawn_entry` would ignore the field and search as the original does. */
+function assertRealSpawnEntryKnown(state, info) {
+  if (state.real_spawn_entry === true && !info?.features?.includes("real_spawn_entry")) {
+    throw new Error("this Cold Clear 2 executable does not know REAL SPAWN (real_spawn_entry): build it again, or turn REAL SPAWN off");
+  }
+}
+
 export async function createCc2Session({
   binary,
   binaryArguments = [],
@@ -160,6 +167,7 @@ export async function createCc2Session({
     isClosed() { return closed; },
     async suggest({ state, thinkMs = 500, timeLimitEnabled = selectionLimit === null, signal = null }) {
       assertRequest(state, thinkMs, selectionLimit, searchSeed);
+      assertRealSpawnEntryKnown(state, info);
       if (typeof timeLimitEnabled !== "boolean") throw new Error("timeLimitEnabled must be a boolean");
       assertAbortSignal(signal);
       throwIfAborted(signal);
@@ -500,6 +508,7 @@ export async function requestCc2Suggestion({
     if (info?.name !== expectedName || ready === null) {
       throw new Error("CC2 did not complete the TBP handshake");
     }
+    assertRealSpawnEntryKnown(state, info);
 
     const start = { type: "start", ...state };
     traceSent(start);

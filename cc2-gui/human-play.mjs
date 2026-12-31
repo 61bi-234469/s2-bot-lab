@@ -14,9 +14,8 @@
 export const BOARD_WIDTH = 10;
 export const BOARD_HEIGHT = 40;
 export const VISIBLE_ROWS = 20;
-// Canonical spawn row for the lowest cell of a piece: the first row above the
-// visible field, matching where the queue hands a piece over.
-export const SPAWN_ROW = VISIBLE_ROWS;
+// Row of the lowest cell of a piece that comes out: the engine's own spawn, as in TTRM INPUT.
+export const SPAWN_ROW = 21;
 export const FRAME_DURATION_MS = 1000 / 60;
 export const STALL_PENALTY_CELL = "P";
 
@@ -42,22 +41,16 @@ export function isPlaceable(geometry, board, placement) {
 }
 
 /**
- * Spawns a piece where the queue hands it over, then lets it settle just far
- * enough to be visible.
+ * Where the engine spawns a piece on this board, or `null` when it cannot: the host's own verdict
+ * (src-js/match-terminal-rule.mjs) then calls the side out, which tests-js/human-spawn-parity.test.mjs holds to.
  *
- * A piece is handed over above the visible field, which with no natural gravity
- * would leave it permanently out of sight. Stepping down only until its highest
- * cell reaches the top visible row keeps it on screen without inventing a
- * falling speed: on a stack that already reaches the ceiling the piece simply
- * stays where the queue put it, and the lock that follows tops the board out
- * under exactly the same rule the bots are held to.
+ * With `clutch`, right after a lock that cleared lines, a blocked piece rises row by row until it fits.
  */
-export function spawnPlacement(geometry, board, piece, usedHold = false) {
+export function spawnPlacement(geometry, board, piece, usedHold = false, clutch = false) {
   const rotation = geometry.spawnRotation[piece] ?? "spawn";
   const blocks = geometry.blocks[piece]?.[rotation];
   if (blocks === undefined) throw new Error(`unsupported spawn piece ${piece}`);
   const lowest = Math.min(...blocks.map(([, dy]) => dy));
-  const highest = Math.max(...blocks.map(([, dy]) => dy));
   let placement = {
     piece,
     rotation,
@@ -66,13 +59,10 @@ export function spawnPlacement(geometry, board, piece, usedHold = false) {
     usedHold,
     rotationEvidence: NO_ROTATION,
   };
-  if (!isPlaceable(geometry, board, placement)) return null;
-  while (placement.y + highest > VISIBLE_ROWS - 1) {
-    const lower = { ...placement, y: placement.y - 1 };
-    if (!isPlaceable(geometry, board, lower)) break;
-    placement = lower;
+  while (clutch && !isPlaceable(geometry, board, placement) && placement.y < BOARD_HEIGHT) {
+    placement = { ...placement, y: placement.y + 1 };
   }
-  return placement;
+  return isPlaceable(geometry, board, placement) ? placement : null;
 }
 
 /** Moves a piece by whole cells, or returns `null` when the move is blocked. */
@@ -149,16 +139,15 @@ export function rotated(geometry, board, placement, amount) {
  * `null` means the piece no longer has a spawn placement on this board, which
  * is the same top-out condition an ordinary spawn reports.
  */
-export function stallLockPlacement(geometry, board, placement) {
-  const anchor = spawnPlacement(geometry, board, placement.piece, placement.usedHold);
+export function stallLockPlacement(geometry, board, placement, clutch = false) {
+  const anchor = spawnPlacement(geometry, board, placement.piece, placement.usedHold, clutch);
   return anchor === null ? null : dropped(geometry, board, anchor);
 }
 
-/** Adds an indestructible local floor without exposing it to the Simulator. */
+/** Adds an indestructible local floor without exposing it to the Simulator. `null` once the board has no room for it. */
 export function projectStallPenaltyRows(board, count) {
-  if (!Number.isSafeInteger(count) || count < 0 || count >= BOARD_HEIGHT) {
-    throw new Error("stall penalty row count is out of range");
-  }
+  if (!Number.isSafeInteger(count) || count < 0) throw new Error("stall penalty row count is out of range");
+  if (count >= BOARD_HEIGHT) return null;
   if (board.slice(BOARD_HEIGHT - count).some((row) => row.some((cell) => cell !== null))) return null;
   return [
     ...Array.from({ length: count }, () => Array(BOARD_WIDTH).fill(STALL_PENALTY_CELL)),

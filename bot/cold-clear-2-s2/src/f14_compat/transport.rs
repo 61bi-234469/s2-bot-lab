@@ -8,7 +8,7 @@ use super::select::{
     public_context_digest, public_state_from_json, snapshot_binding, AllocationMode,
     F14PublicState, F14RuntimeLimits, F14SelectOptions, F14Selection, FinishedRootDecision,
     FinishedRootOutcome, PostStageCountersSnapshot, PublicRootLockContext, RootDecisionStage,
-    RootObjectiveSession, SnapshotBinding, EFFECTIVE_WEIGHTS,
+    RootObjectiveSession, RootSpawnBlockout, SnapshotBinding, EFFECTIVE_WEIGHTS,
 };
 use super::{CompatError, FinalOrderPolicy, PostSpinPolicy, F14_RULESET_ID, QUEUE_LIMIT};
 use crate::bot::{BotConfig, Statistics};
@@ -148,7 +148,9 @@ pub const TUNABLE_WEIGHT_KEYS: &[&str] = &[
     ROOT_DANGER_SOLVENCY_CAP_KEY,
     ROOT_DANGER_SOLVENCY_GAIN_KEY,
     RESCUE_TOPOUT_FALLBACK_KEY,
+    ROOT_SPAWN_BLOCKOUT_KEY,
     LEGACY_BACKUP_CONSISTENCY_KEY,
+    REAL_SPAWN_ENTRY_KEY,
     TREE_REUSE_FLOOR_KEY,
     BUDGET_GAP_T4_KEY,
     BUDGET_GAP_T1_KEY,
@@ -171,6 +173,20 @@ pub const RESCUE_TOPOUT_FALLBACK_KEY: &str = "rescue_topout_fallback";
 /// chance backups re-derive a parent's value from its current best children
 /// even when the previous best child was demoted, and notify the parents.
 pub const LEGACY_BACKUP_CONSISTENCY_KEY: &str = "legacy_backup_consistency";
+
+/// Search key (not a weight): "1" is the only admitted value. Every search node
+/// enters at the spawn cells of the real game (`enable_real_spawn_entry`): no pivot
+/// ceiling at row 20, no moves when the controlled piece cannot spawn, HOLD only
+/// when both pieces can, and no 20-row root fallback. The root stage is unchanged.
+pub const REAL_SPAWN_ENTRY_KEY: &str = "real_spawn_entry";
+
+/// Root-policy key (not a weight), only with `real_spawn_entry`. The root rules
+/// (residual rescue, top-out fallback and danger preference) stop reading the
+/// 20-row line: "1" replaces their top-out flag by "the next piece cannot spawn
+/// after this lock's rows entered"; "2" also takes `solvency` from the room below
+/// its spawn cells. The S2 score, the search config and the keyless response are
+/// unchanged (`RootSpawnBlockout`).
+pub const ROOT_SPAWN_BLOCKOUT_KEY: &str = "root_spawn_blockout";
 
 /// Search key: a positive integer F no larger than the selection budget.
 /// The session keeps the finished Legacy tree and, when the next request's
@@ -426,6 +442,10 @@ impl Profile {
             };
             let backup_valid = overrides.get(LEGACY_BACKUP_CONSISTENCY_KEY).map_or(true, |value| value == "1");
             let rescue_valid = overrides.get(RESCUE_TOPOUT_FALLBACK_KEY).map_or(true, |value| value == "1");
+            let real_spawn_valid = overrides.get(REAL_SPAWN_ENTRY_KEY).map_or(true, |value| value == "1");
+            let spawn_blockout_valid = overrides.get(ROOT_SPAWN_BLOCKOUT_KEY).map_or(true, |value| {
+                matches!(value.as_str(), "1" | "2") && overrides.contains_key(REAL_SPAWN_ENTRY_KEY)
+            });
             let tree_reuse_valid = overrides.get(TREE_REUSE_FLOOR_KEY).map_or(true, |value| {
                 value.parse::<u64>().map_or(false, |floor| {
                     floor >= 1 && floor <= self.budget.selections && floor.to_string() == *value
@@ -452,6 +472,8 @@ impl Profile {
                 && budget_gap_valid
                 && backup_valid
                 && rescue_valid
+                && real_spawn_valid
+                && spawn_blockout_valid
                 && tree_reuse_valid
                 && batch_valid
                 && !overrides.is_empty()
@@ -469,7 +491,13 @@ impl Profile {
             if key == BUDGET_GAP_T4_KEY || key == BUDGET_GAP_T1_KEY {
                 continue;
             }
-            if key == ROOT_DANGER_SOLVENCY_CAP_KEY || key == ROOT_DANGER_SOLVENCY_GAIN_KEY || key == RESCUE_TOPOUT_FALLBACK_KEY {
+            if key == ROOT_DANGER_SOLVENCY_CAP_KEY || key == ROOT_DANGER_SOLVENCY_GAIN_KEY || key == RESCUE_TOPOUT_FALLBACK_KEY
+                || key == ROOT_SPAWN_BLOCKOUT_KEY
+            {
+                continue;
+            }
+            if key == REAL_SPAWN_ENTRY_KEY {
+                config.enable_real_spawn_entry = true;
                 continue;
             }
             if key == LEGACY_BACKUP_CONSISTENCY_KEY {
@@ -583,11 +611,21 @@ impl Profile {
             final_order_policy: self.final_order_policy(),
             danger_preference: self.danger_preference(),
             topout_fallback: self.rescue_topout_fallback(),
+            spawn_blockout: self.root_spawn_blockout(),
         })
     }
 
     pub(crate) fn rescue_topout_fallback(&self) -> bool {
         self.weight_overrides.as_ref().map_or(false, |overrides| overrides.contains_key(RESCUE_TOPOUT_FALLBACK_KEY))
+    }
+
+    /// The spawn criterion of `root_spawn_blockout`, if set.
+    pub(crate) fn root_spawn_blockout(&self) -> Option<RootSpawnBlockout> {
+        match self.weight_overrides.as_ref()?.get(ROOT_SPAWN_BLOCKOUT_KEY)?.as_str() {
+            "1" => Some(RootSpawnBlockout::Flag),
+            "2" => Some(RootSpawnBlockout::FlagAndSolvency),
+            _ => None,
+        }
     }
 
     pub(crate) fn danger_preference(&self) -> Option<super::select::DangerPreference> {
@@ -1972,6 +2010,11 @@ fn format_decision_response(
         "generatedCandidates": selected.generated_candidates,
         "identities": selected.ranked.iter().map(|candidate| candidate.identity.clone()).collect::<Vec<_>>(),
     });
+    // The candidates the root rules read as topped out, only under the key: a keyless response is unchanged.
+    if profile.root_spawn_blockout().is_some() {
+        response["ranking"]["spawnBlockedRanks"] = json!(selected.ranked.iter()
+            .filter(|candidate| candidate.amount_topped_out).map(|candidate| candidate.cc2_rank).collect::<Vec<_>>());
+    }
     if profile.is_public_amount() {
         response["ranking"]["returnedIdentities"] = json!(move_values
             .iter()
@@ -3550,6 +3593,84 @@ mod tests {
         assert!(!off.decision_stage().legacy_selector_options().topout_fallback);
     }
 
+    #[test]
+    fn real_spawn_entry_key_enables_only_its_flag() {
+        let with = |pairs: &[(&str, &str)]| {
+            let mut profile = leaf_conversion_gated_profile(CONFIG_HASH);
+            profile.weight_overrides =
+                Some(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+            profile
+        };
+        for bad in ["0", "2", "1.0", "-1", "true"] {
+            assert!(!with(&[(REAL_SPAWN_ENTRY_KEY, bad)]).valid(), "{bad}");
+        }
+        let on = with(&[("holes", "-2.5"), (REAL_SPAWN_ENTRY_KEY, "1")]);
+        let off = with(&[("holes", "-2.5")]);
+        assert!(on.valid());
+        let mut expected = serde_json::to_value(&off.search_bot_config().unwrap()).unwrap();
+        assert!(expected.get("enable_real_spawn_entry").is_none(), "absent when off");
+        expected["enable_real_spawn_entry"] = json!(true);
+        assert_eq!(serde_json::to_value(&on.search_bot_config().unwrap()).unwrap(), expected);
+    }
+
+    #[test]
+    fn root_spawn_blockout_key_needs_the_real_spawn_entry_and_changes_only_the_decision_stage() {
+        let with = |pairs: &[(&str, &str)]| {
+            let mut profile = leaf_conversion_gated_profile(CONFIG_HASH);
+            profile.weight_overrides =
+                Some(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+            profile
+        };
+        for bad in ["0", "3", "1.0", "-1", "true", ""] {
+            assert!(!with(&[(REAL_SPAWN_ENTRY_KEY, "1"), (ROOT_SPAWN_BLOCKOUT_KEY, bad)]).valid(), "{bad}");
+        }
+        let off = with(&[(REAL_SPAWN_ENTRY_KEY, "1")]);
+        assert_eq!(off.decision_stage().legacy_selector_options().spawn_blockout, None);
+        for (value, criterion) in [("1", RootSpawnBlockout::Flag), ("2", RootSpawnBlockout::FlagAndSolvency)] {
+            assert!(!with(&[(ROOT_SPAWN_BLOCKOUT_KEY, value)]).valid(), "{value} without {REAL_SPAWN_ENTRY_KEY}");
+            let on = with(&[(REAL_SPAWN_ENTRY_KEY, "1"), (ROOT_SPAWN_BLOCKOUT_KEY, value)]);
+            assert!(on.valid());
+            assert_eq!(on.decision_stage().legacy_selector_options().spawn_blockout, Some(criterion));
+            assert_eq!(serde_json::to_value(&on.search_bot_config().unwrap()).unwrap(),
+                serde_json::to_value(&off.search_bot_config().unwrap()).unwrap());
+        }
+    }
+
+    /// `start` with 16 full rows but column 9, a cell that blocks only the I's real spawn, and these pieces.
+    fn blocked_i_start(hold: Option<&str>, queue: &[&str]) -> Json {
+        let mut start = opening_start();
+        let filled = |x: usize, y: usize| (y < 16 && x != 9) || (x, y) == (6, 21);
+        start["board"] = json!((0..40).map(|y| (0..10).map(|x| filled(x, y).then_some("G")).collect::<Vec<_>>()).collect::<Vec<_>>());
+        start["hold"] = json!(hold);
+        start["queue"] = json!(queue);
+        start
+    }
+
+    #[test]
+    fn real_spawn_tree_reuse_refuses_a_root_built_with_the_other_hold() {
+        let mut profile = reuse_profile("128");
+        profile.weight_overrides.as_mut().unwrap().insert(REAL_SPAWN_ENTRY_KEY.to_string(), "1".to_string());
+        let reason = |hold, first: &[&str], next_hold_empty: bool| {
+            // Long enough that the tree stays inside the known queue.
+            let queue = [first, &["S", "L", "J", "Z", "O", "S", "L", "J", "Z"]].concat();
+            let start = blocked_i_start(hold, &queue);
+            let tree = reuse_bot(&profile, &start, 256);
+            let mut next = next_start(&tree, &start, "Z", false);
+            if next_hold_empty {
+                let (_, state, _) = tree.first_root_child_for_test();
+                next["hold"] = Json::Null;
+                next["queue"].as_array_mut().unwrap().insert(0, json!(state.reserve));
+            }
+            let fresh = reuse_bot(&profile, &next, 0);
+            tree.reuse_for(&fresh, true).map(|_| "continued").unwrap_or_else(|(_, reason)| reason)
+        };
+        // The T is placed. HOLD full: the I stays in HOLD and the O can spawn, as the tree assumed.
+        assert_eq!(reason(Some("I"), &["T", "O"], false), "continued");
+        // HOLD empty: the blocked I is the piece to play now, but the tree counted it as held.
+        assert_eq!(reason(None, &["T", "I", "O"], true), "spawn-hold");
+        // Both can spawn: the two readings agree.
+        assert_eq!(reason(None, &["T", "T", "O"], true), "continued");
+    }
 
     #[test]
     fn gated_weight_overrides_patch_only_the_named_scalars() {

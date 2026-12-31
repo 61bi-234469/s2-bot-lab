@@ -389,6 +389,9 @@ export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, sign
   let totalLines = 0;
   let prevAttack = 0;
   let prevGarbageCleared = 0;
+  // The rows each of the last eight locks sent to the opponent, after cancelling; newest first, 0 before the first lock.
+  let prevSent = 0;
+  let recentSent = Array(8).fill(0);
 
   // Each reader below is a pure read of Engine state, so skipping it changes
   // nothing else the session records or returns.
@@ -483,6 +486,9 @@ export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, sign
     prevAttack = res.stats.garbage.attack ?? prevAttack;
     const garbageCleared = Math.max(0, (res.stats.garbage.cleared ?? 0) - prevGarbageCleared);
     prevGarbageCleared = res.stats.garbage.cleared ?? prevGarbageCleared;
+    const sentSoFar = res.stats.garbage.sent ?? prevSent;
+    recentSent = [Math.max(0, sentSoFar - prevSent), ...recentSent.slice(0, -1)];
+    prevSent = sentSoFar;
     const queue = readQueueFrame(engine, engine.frame);
     locks.push({
       attack,
@@ -686,6 +692,11 @@ export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, sign
     publicB2b() {
       if (canonicalProfile === null || status !== 'active') throw new TtrmError('profile', 'active input profile required');
       return Math.max(0, engine.stats.b2b + 1);
+    },
+    // What the player's own last eight locks sent after cancelling (row counts, newest first; a lock that sent nothing is a 0).
+    recentSentRows() {
+      if (canonicalProfile === null || status !== 'active') throw new TtrmError('profile', 'active input profile required');
+      return [...recentSent];
     },
     executedEvents() { return structuredClone(executedEvents); },
     // Against MAX_TTRM_EVENTS_PER_PLAYER (measurement runners record the headroom).

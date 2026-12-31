@@ -3,11 +3,13 @@ import test from "node:test";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 
 import { createGame, toS2GuiState } from "../cc2-gui/game.mjs";
 import { guiStateToCanonical } from "../src-js/gui-state.mjs";
 import { analyzeSimpleS2FinalPlacements } from "../src-js/simple-s2-bot.mjs";
 import { TURN_MATCH_ID } from "../src-js/gui-turn-match.mjs";
+import { playHuman } from "./helpers/human-match-player.mjs";
 
 /* `npm start` serves the native local server, which owns its own legacy match
    handlers. Reading its source would not prove which side is allowed to move,
@@ -138,6 +140,51 @@ test("the native local server plays a 1P turn match in every order", { timeout: 
   });
 });
 
+const engineFile = (crate, name) => new URL(`../bot/${crate}/target/${name}`, import.meta.url);
+const SUFFIX = process.platform === "win32" ? ".exe" : "";
+const NATIVE = { "cc2-raw": engineFile("cold-clear-2-upstream", `release/cold-clear-2-upstream${SUFFIX}`), "cc2-chouhy": engineFile("cold-clear-2-chouhy", `release/cold-clear-2-chouhy${SUFFIX}`) };
+const CORE_WASM = engineFile("cold-clear-2-s2", "wasm32-unknown-unknown/release/cold_clear_2_s2.wasm");
+
+test("the native local server's searching bots take their turn in a turn match, which has no PPS", {
+  skip: [...Object.values(NATIVE), CORE_WASM].some((file) => !existsSync(file)) && "bot artifacts not built", timeout: 120_000,
+}, async () => {
+  await withNativeServer(async (call) => {
+    const THINK = { selectionEnabled: false, thinkTimeEnabled: true, thinkMs: 250 }; // long enough for a native search to return a move beside other load (20 ms gave none, 2026-12-30)
+    for (const [right, rightParameters] of [["cc2-raw"], ["cc2-chouhy"], ["cc2-raw", THINK], ["cc2-s2-champion", THINK], ["cc2-s2-champion"]]) {
+      for (const order of ["bot-first", "simultaneous"]) {
+        const label = `${right} ${JSON.stringify(rightParameters)} ${order}`;
+        const started = await call("/api/match/start", { left: "human", right, rightParameters, seed: SEED, maxTurns: null, firstTo: 1, turnMatch: { enabled: true, order } });
+        assert.equal(started.status, 200, `${label} ${JSON.stringify(started.body)}`);
+        const played = order === "bot-first" ? await call("/api/match/step", {}) : await call("/api/match/human-lock", { placement: humanPlacement(started.body) });
+        assert.equal(played.status, 200, `${label} ${JSON.stringify(played.body)}`);
+        assert.equal(played.body.outcome.complete, false, `${label} ${JSON.stringify(played.body.outcome)}`);
+        assert.equal(played.body.bots[1].stats.turns, 1, label);
+      }
+    }
+  });
+});
+
+test("the native local server's match goes on when the person locks while a Sold Slear searches", {
+  skip: !existsSync(CORE_WASM) && "core WASM not built", timeout: 120_000,
+}, async () => {
+  await withNativeServer(async (call) => {
+    for (const right of ["cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion-pps-band-auto", "cc2-s2-champion"]) {
+      const started = await call("/api/match/start", { left: "human", right, rightParameters: { ppsEnabled: true, pps: 1 }, seed: SEED, maxTurns: null, firstTo: 1 });
+      assert.equal(started.status, 200, JSON.stringify(started.body));
+      // The bot's lock is due after a second; the person's lock lands between its search's start and that lock.
+      const step = call("/api/match/step", { lockFrame: 0 });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const locked = await call("/api/match/human-lock", { placement: humanPlacement(started.body), lockFrame: 20 });
+      assert.equal(locked.status, 200, JSON.stringify(locked.body));
+      assert.deepEqual(locked.body.bots.map(({ stats }) => stats.turns), [1, 0], `${right}: the person locked first`);
+      const stepped = await step;
+      assert.equal(stepped.status, 200, `${right} ${JSON.stringify(stepped.body)}`);
+      assert.equal(stepped.body.outcome.complete, false, right);
+      assert.deepEqual(stepped.body.bots.map(({ stats }) => stats.turns), [1, 1], right);
+    }
+  });
+});
+
 test("the native local server keeps a bot-versus-bot round paced", { timeout: 60_000 }, async () => {
   await withNativeServer(async (call) => {
     const started = await call("/api/match/start", {
@@ -148,5 +195,42 @@ test("the native local server keeps a bot-versus-bot round paced", { timeout: 60
     assert.equal(started.body.turnMatch.enabled, false, "no 1P side is nobody to take a turn against");
     assert.equal(started.body.mode, "paced");
     assert.equal(started.body.pacing.authority, "synthetic");
+  });
+});
+
+// The browser's host plays the same games in gui-match-terminal-rule.test.mjs.
+const TOWER = { I: { x: 6, turns: 1 }, O: { x: 6 }, T: { x: 6, turns: 1 }, L: { x: 6, turns: 1 }, J: { x: 6, turns: 1 }, S: { x: 6, turns: 1 }, Z: { x: 6, turns: 1 } };
+
+test("the native local server ends a 1P match when a piece cannot come out, not at row 20", { timeout: 120_000 }, async () => {
+  await withNativeServer(async (handle) => {
+    const call = async (path, body) => { const { status, body: answer } = await handle(path, body); assert.equal(status, 200, JSON.stringify(answer)); return answer; };
+    const start = (seed, more = {}) => call("/api/match/start", { left: "human", right: "s2-simple", seed, maxTurns: null, firstTo: 1, ...more });
+    const opened = await start(5);
+    assert.equal(opened.replayMeta.match.terminalRule, "spawn-blockout-clutch/2");
+    const { view, aboveRow20 } = await playHuman(call, opened, (piece) => ({ ...TOWER[piece], x: 4 }));
+    assert.ok(aboveRow20 >= 1);
+    assert.deepEqual(view.outcome, { complete: true, reason: "top-out", winnerBotId: "right" });
+    assert.equal((await call("/api/match/round")).result.reasons.left, "top-out");
+
+    for (const order of [null, "human-first", "simultaneous"]) {
+      const first = await start(10, order === null ? {} : { turnMatch: { enabled: true, order } });
+      const refused = await handle("/api/match/human-topout", { usedHold: true });
+      assert.deepEqual([refused.status, refused.body.error], [422, "the player's piece can still spawn"]);
+      const turns = order === "human-first"
+        ? async (path, body) => { const after = await call(path, body); return after.outcome.complete ? after : call("/api/match/step", {}); } : call;
+      const lost = await playHuman(turns, first, (piece) => TOWER[piece], { claimBlockedHold: true });
+      assert.deepEqual(lost.view.outcome, { complete: true, reason: "hold-top-out", winnerBotId: "right" });
+      // Neither half of that turn is played, and the save says so.
+      assert.deepEqual(lost.view.bots.map(({ stats }) => stats.turns), lost.before.bots.map(({ stats }) => stats.turns));
+      const round = await call("/api/match/round");
+      assert.deepEqual([round.result.winnerId, round.result.reasons.left], ["right", "hold-top-out"]);
+      assert.deepEqual(round.players.map((player) => player.locks.length), lost.before.bots.map(({ stats }) => stats.turns));
+      assert.equal((await handle("/api/match/human-topout", { usedHold: true })).body.error, "match-complete");
+    }
+
+    // STALL PENALTY: 21 rows under an empty board leave the spawn free, 22 do not.
+    await start(42);
+    assert.equal((await handle("/api/match/human-topout", { penaltyRows: 21 })).status, 422);
+    assert.deepEqual((await call("/api/match/human-topout", { penaltyRows: 22 })).outcome, { complete: true, reason: "top-out", winnerBotId: "right" });
   });
 });

@@ -38,6 +38,14 @@ const entryPoints = [
   "scripts/nn-analysis-cases.mjs",
   // Timing-free F14 response comparison shared by the champion WASM tests.
   "scripts/f14-response-comparator.mjs",
+  // Shared by the GUI match tests: a fake core answer, and a 1P player that uses the page's own functions.
+  "tests-js/helpers/fake-f14-decision.mjs",
+  "tests-js/helpers/human-match-player.mjs",
+  // The threaded WASM with a job that traps, for the test of what the page does then.
+  "tests-js/helpers/trapping-wasm.mjs",
+  // Search states whose answers by the original Raw CC2 and chouhy are stored (the fixture below).
+  "tests-js/helpers/answering-runtime.mjs",
+  "tests-js/helpers/upstream-spawn-positions.mjs",
   "scripts/cs1.mjs",
   "scripts/wasm-engine.mjs",
   "scripts/build-pages.mjs",
@@ -99,6 +107,7 @@ const fixedAssets = [
   "fixtures/diagnostics/f14-core-allspin-rescue-request.json",
   "fixtures/diagnostics/f14-public-rescue.json",
   "fixtures/diagnostics/f14-public-search-rescue-request.json",
+  "fixtures/diagnostics/upstream-original-entry.json",
   "fixtures/tuning/cc2-s2-spin-value-aligned.json",
   "fixtures/tuning/cc2-s2-spawn-integrity-substrate-v2.json",
   "package-lock.json",

@@ -13,7 +13,7 @@
 
 import { clearLabel } from "./game.mjs";
 import {
-  VISIBLE_ROWS,
+  MATCH_FIELD_ROWS,
   outerEdges,
   renderChainCounter,
   renderDetailMetrics,
@@ -31,6 +31,7 @@ import { calculatePlayerMetrics } from "./player-metrics.mjs";
 import { replayAnalysisPosition, replayAnalysisTurn } from "/shared/replay-analysis-position.mjs";
 import { replayOpponentScreen } from "/shared/replay-opponent-screen.mjs";
 import { FIELD_HEIGHT, FIELD_WIDTH, pieceName } from "/shared/pieces.mjs";
+import { GUI_MATCH_TERMINAL_RULE, savedTerminalRule } from "/shared/bot-match-options.mjs";
 import { validateReplayIRDocument } from "/shared/replay-ir-validation.mjs";
 import { garbageViewAt, killerGarbageOf } from "/shared/replay-garbage.mjs";
 import {
@@ -344,13 +345,13 @@ function renderFileState() {
 /* Empties both boards and every readout that follows the cursor, for a closed
    file, a failed import and a round that cannot be played. */
 function clearSides() {
-  const board = Array.from({ length: VISIBLE_ROWS }, () => Array(FIELD_WIDTH).fill(null));
+  const board = Array.from({ length: MATCH_FIELD_ROWS }, () => Array(FIELD_WIDTH).fill(null));
   const metrics = calculatePlayerMetrics({ pieces: 0, attack: 0, garbageCleared: 0, elapsedFrames: 0 });
   for (const side of ["left", "right"]) {
     elements[`replay-${side}-stats`].textContent = "";
     elements[`replay-${side}-score`].textContent = "";
     elements[`replay-${side}-clear`].textContent = "";
-    renderMatchField(elements[`replay-${side}-field`], board, []);
+    renderMatchField(elements[`replay-${side}-field`], board, [], null, { rows: MATCH_FIELD_ROWS });
     renderMini(elements[`replay-${side}-hold`], null);
     renderNextList(elements[`replay-${side}-next`], []);
     renderGarbageGauge(elements[`replay-${side}-gauge`], [], `${side} player`);
@@ -692,7 +693,10 @@ function summaryText(round, self) {
     : origin === "s2-bot-match/1" ? "このサイトの対戦記録（固定探索）"
       : `TETR.IO の記録 · ${ir.meta.gamemode || "game"}`];
   parts.push(`${ir.rounds.length}ラウンド`);
-  if (origin === "s2-bot-match/1") parts.push("時刻は計算値・入力の記録なし・強さの根拠には使えません");
+  if (origin === "s2-bot-match/1") {
+    if (savedTerminalRule(ir.meta.match) === GUI_MATCH_TERMINAL_RULE) parts.push("ミノが出現できないと負けの規則");
+    parts.push("時刻は計算値・入力の記録なし・強さの根拠には使えません");
+  }
   if (self.verification?.scope === "pieces-lines-sent") parts.push("照合したのは手数・ライン・送った火力だけ");
   if (!round.players.some((player) => player.id === round.result.winnerId)) parts.push("勝者の記録なし");
   if (self.optionWarnings.length > 0) parts.push(`再現できない設定 ${self.optionWarnings.length}件`);
@@ -747,6 +751,7 @@ function renderSide(side, player, visualOverride, confirmedIndex, frame) {
     boardFromField(visual.field),
     settledPlacement(player, index, visual.field),
     activeOverlay(visual.active),
+    { rows: MATCH_FIELD_ROWS },
   );
   renderMini(elements[`replay-${side}-hold`], pieceName(visual.hold));
   renderNextList(elements[`replay-${side}-next`], visual.next.slice(0, 5).map(pieceName));
@@ -805,10 +810,10 @@ function gaugePacketsAt(snapshotPoint, garbage, player, frame) {
   }));
 }
 
-/** ReplayIR keeps a flat 10x23 field with y=0 at the bottom; the board shows 20. */
+/** ReplayIR keeps a flat 10x23 field with y=0 at the bottom; the board shows all of it, as the match board does. */
 function boardFromField(field) {
   const rows = [];
-  for (let y = 0; y < VISIBLE_ROWS; y += 1) {
+  for (let y = 0; y < MATCH_FIELD_ROWS; y += 1) {
     const row = [];
     for (let x = 0; x < FIELD_WIDTH; x += 1) {
       const cell = field[y * FIELD_WIDTH + x];

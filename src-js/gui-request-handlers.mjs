@@ -2,13 +2,13 @@ import { fullStateKey } from "./state-keys.mjs";
 import { canonicalPlacementToGuiMove } from "../cc2-gui/analysis-proposal.mjs";
 import { EVALUATION_SCORE_SEMANTICS, evaluatorModelIdentity, extractEvaluationFeatures, scoreEvaluationFeatures } from "./evaluation.mjs";
 import { createGuiInputMatchHandlers } from './gui-input-match.mjs';
-import { classifyGuiProposalError, suggestionFailureOutcome } from './cc2-suggestion-failure.mjs';
+import { classifyGuiProposalError, noPlacementError, suggestionFailureOutcome, unansweredProposal } from './cc2-suggestion-failure.mjs';
+import { assertHumanTopOut, commitHumanTopOut, commitMatchLocks, decisionAtLock, penaltyRowsOf } from './gui-match-locks.mjs';
 import { guiStateToCanonical } from "./gui-state.mjs";
 import { canonicalTransitionHttpResponse } from "./canonical-transition-api.mjs";
 import { compareSimpleSamePositionCandidates } from "./comparison-contract.mjs";
 import { analyzeSimpleS2FinalPlacements } from "./simple-s2-bot.mjs";
 import {
-  advanceBotMatch,
   botMatchNextStep,
   botMatchToGuiState,
   createBotMatch,
@@ -30,21 +30,19 @@ import { createGuiStaticDecisionRequest as createS2AmountOnlyDecisionRequest, is
 import { applyTransition } from "./transition.mjs";
 import { calculatePlayerMetrics } from "../cc2-gui/player-metrics.mjs";
 import {
-  appendMatchLocks,
   createMatchRecording,
   finishMatchRecording,
 } from "./replay/bot-match-recorder.mjs";
 import { buildReplayIR, nowMs } from "./replay/ttrm-simulator.mjs";
 import { MAX_TTRM_TEXT_LENGTH, TtrmError, parseTtrm } from "./replay/ttrm-parser.mjs";
-import { BOT_PARAMETER_DEFINITIONS, botParameterCapability, defaultBotParameters, fairComparisonBotParameters, normalizeBotParameters } from "./bot-parameters.mjs";
+import { BOT_PARAMETER_DEFINITIONS, botParameterCapability, defaultBotParameters, fairComparisonBotParameters, normalizeBotParameters, upstreamSpawnStart } from "./bot-parameters.mjs";
 import { matchOutcome, normalizeBotMatchOptions, ppsForCc2Parameters } from "./bot-match-options.mjs";
 import { realtimeCc2ThinkMs } from "./bot-match-options.mjs";
 import { runBotProposals } from "./bot-proposal-runner.mjs";
 import { createLiveMatchMutationQueue } from "./live-match-mutation.mjs";
 import { realtimeDeadlineDelayMs, realtimeScheduledLockFrame } from "./realtime-match-pacing.mjs";
-import { stallPenaltyProjectionTopsOut } from "./stall-penalty-topout.mjs";
 import { RULESET_IDS, resolvePlacementRules } from "./ruleset-profiles.mjs";
-import { placementOf, questionState, request as networkRequest } from "./nn-analysis-request.mjs";
+import { SCREEN_NETWORK, placementOf, questionState, request as networkRequest } from "./nn-analysis-request.mjs";
 import { placementGeometry } from "./triangle/placement-geometry.mjs";
 import { lockedPieceCells, toS2GuiState, createGame, extendSeededQueue,
   QUEUE_MODE_LEGACY_LCG } from "../cc2-gui/game.mjs";
@@ -52,14 +50,14 @@ import { lockedPieceCells, toS2GuiState, createGame, extendSeededQueue,
 const HUMAN_BOT = Object.freeze({ id: "human", available: true, ...botParameterCapability("human") });
 // The GUI offers exactly the bots TTRM INPUT admits; the local server offers the same set.
 const CC2_LABELS = Object.freeze(Object.fromEntries(["cc2-raw", "cc2-chouhy", "cc2-s2-f14",
-  "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion"]
+  "cc2-s2-champion-legacy", "cc2-s2-champion-profile-b", "cc2-s2-champion-previous", "cc2-s2-champion-spsa-v1", "cc2-s2-champion-spsa-v2", "cc2-s2-champion-ren-gain", "cc2-s2-champion-backup", "cc2-s2-champion-tree-reuse", "cc2-s2-champion-spsa-v7", "cc2-s2-champion-spsa-v10", "cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion-pps-band-auto", "cc2-s2-champion"]
   .map((id) => [id, BOT_PARAMETER_DEFINITIONS[id].label])));
 /**
  * Transport-neutral browser API. Native CC2 engines are deliberately absent;
  * callers get a stable capability response instead of an import-time failure.
  */
 export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = () => performance.now(), wait = defaultWait,
-  rgSpikePool = null, nnAnalysis = null } = {}) {
+  rgSpikePool = null, nnAnalysis = null, networkBot = null } = {}) {
   const cc2Runtime = cc2 ?? (proposeCc2 === null ? null : {
     propose: proposeCc2,
     closeSessions: async () => {},
@@ -68,8 +66,9 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
   let sessionGeneration = 0;
   let publicRequestSequence = 0;
   // `rgSpikePool()` starts the spike worker pool of RG (EXPERIMENTAL) for one INPUT side (the Pages host's Web Workers).
-  // `nnAnalysis` is the experimental network bot where the host has it: `{ bot, arm, ask(request) }`.
-  const inputMatches = createGuiInputMatchHandlers({ runtime: cc2Runtime, now, championRgSpikeFactory: rgSpikePool });
+  // `nnAnalysis` is the experimental network bot where the host has it: `{ bot, arm, ask(request) }`. `networkBot` is the
+  // same bot for real-time INPUT matches (src-js/gui-input-match.mjs), and for no other kind of match.
+  const inputMatches = createGuiInputMatchHandlers({ runtime: cc2Runtime, now, championRgSpikeFactory: rgSpikePool, networkBot });
 
   return Object.freeze({
     async handle({ method, path, body = null }) {
@@ -80,8 +79,10 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         bots: [
           ...Object.entries(CC2_LABELS).map(([id, label]) => cc2Runtime === null ? unavailable(id, label) : ({ id, label, available: true, ...staticCc2Capability(id) })),
           HUMAN_BOT,
-          // The experimental network bot of a build that carries its parts: for SINGLE ANALYSIS alone, in no match list.
-          ...(nnAnalysis === null ? [] : [{ ...nnAnalysis.bot, analysisOnly: true, experimental: true, available: true, reason: null, parameters: [] }]),
+          // The experimental network bot of a build that carries its parts. `analysisOnly`: in none of the page's lists of match
+          // bots; with `inputMatch` the page offers it in real-time matches as well, in a group of its own.
+          ...(nnAnalysis === null ? [] : [{ ...nnAnalysis.bot, analysisOnly: true, experimental: true, available: true, reason: null, parameters: [],
+            ...(networkBot === null ? {} : { ...botParameterCapability(networkBot.type), inputMatch: true }) }]),
         ],
       });
       if (method === "GET" && path === "/api/placement-geometry") return ok({
@@ -119,7 +120,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
           return ok({ ...(await cc2Runtime.propose({
             sessionKey: "analysis",
             engine,
-            state: guiStateToCc2NativeStart(body.state, { queueLimit: parameters.queueDepth }),
+            state: { ...guiStateToCc2NativeStart(body.state, { queueLimit: parameters.queueDepth }), ...upstreamSpawnStart(engine, parameters) },
             ...cc2SearchBudget(parameters),
           })), info: { version: staticWasmVersion(parameters) }, engine: publicEngine(engine) });
         }
@@ -145,7 +146,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       if (method === "POST" && path === "/api/match/start") return startMatch(body);
       if (method === "POST" && path === "/api/match/step") return stepMatch(body);
       if (method === "POST" && path === "/api/match/human-lock") return humanLock(body);
-      if (method === "POST" && path === "/api/match/human-penalty-topout") return humanPenaltyTopOut(body);
+      if (method === "POST" && path === "/api/match/human-topout") return humanTopOut(body);
       if (method === "POST" && path === "/api/match/close") return closeMatch();
       if (method === "GET" && path === "/api/match/round") return round();
       if (method === "GET" && path === "/api/match/ttrm") return fail(409, {
@@ -169,8 +170,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       const verified = verifiedAnalysisPlacement({ engineId, state, placement: placementOf(answer.move, state) });
       if (verified.status !== 200) return verified;
       return ok({ engine: { botType: engineId, engineId },
-        info: { name: "s2-nn-search-wasm", version: `網 O（${assumed ? "相手は空の盤面と仮定" : "相手の画面あり"}）· ${answer.visits} 訪問 · ${answer.backend}`,
-          network: "O", visits: answer.visits, evaluations: answer.evaluations, backend: answer.backend, experimental: true },
+        info: { name: "s2-nn-search-wasm", version: `網 ${SCREEN_NETWORK}（${assumed ? "相手は空の盤面と仮定" : "相手の画面あり"}）· ${answer.visits} 訪問 · ${answer.backend}`,
+          network: SCREEN_NETWORK, visits: answer.visits, evaluations: answer.evaluations, backend: answer.backend, experimental: true },
         suggestion: { moves: [verified.body.move] }, verification: verified.body });
     } catch (error) { return fail(422, { error: messageOf(error) }); }
   }
@@ -243,14 +244,14 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         }),
       });
       session = {
-        types: { left, right }, humanSide, botParameters, config, ttrmCompatible, queueModel, invalidated: false, turnMatch,
+        types: { left, right }, humanSide, botParameters, config, ttrmCompatible, queueModel, invalidated: false, turnMatch, toppedOut: [],
         handicap: handicapStart?.record ?? { id: HANDICAP_GARBAGE_ID, enabled: false },
         mutations: createLiveMatchMutationQueue(), inFlightStep: null,
         queueSeeds: { left: scenario.bagSeed, right: scenario.bagSeed }, match, recording: createMatchRecording({
           match, handicap: handicapStart?.record ?? null,
-          meta: { origin: "s2-bot-match/1", users: [{ id: "left", username: "LEFT · ${left}" }, { id: "right", username: "RIGHT · ${right}" }],
+          meta: { origin: "s2-bot-match/1", users: [{ id: "left", username: `LEFT · ${BOT_PARAMETER_DEFINITIONS[left].label}` }, { id: "right", username: `RIGHT · ${BOT_PARAMETER_DEFINITIONS[right].label}` }],
             gamemode: "s2-bot-match", ts: new Date().toISOString(), version: 1, parseMs: 0,
-            match: { seed: config.seed, fairComparison: config.fairComparison,
+            match: { seed: config.seed, fairComparison: config.fairComparison, terminalRule: config.terminalRule,
               maxTurns: config.maxTurns, firstTo: 1, ttrmCompatible, queueModel,
               declaredPpsByBotId: match.pace === null ? null : structuredClone(match.pace.ppsByBotId),
               turnMatch: { id: turnMatch.id, enabled: turnMatch.enabled, order: turnMatch.order },
@@ -264,22 +265,24 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     } catch (error) { return fail(400, { error: messageOf(error) }); }
   }
 
-  async function stepMatch(body = {}, turnPlacement = null) {
+  async function stepMatch(body = {}, humanTurn = null) {
     if (session === null) return fail(409, { error: "match-not-started" });
     // A simultaneous turn is carried by the 1P lock. Joining an in-flight turn
     // would drop that placement silently, so the second one is refused instead.
     if (session.inFlightStep !== null) {
-      return turnPlacement === null ? session.inFlightStep : fail(409, { error: "turn-in-progress" });
+      return humanTurn === null ? session.inFlightStep : fail(409, { error: "turn-in-progress" });
     }
     const activeSession = session;
-    const work = runStepMatch(activeSession, body, turnPlacement).finally(() => {
+    const work = runStepMatch(activeSession, body, humanTurn).finally(() => {
       if (activeSession.inFlightStep === work) activeSession.inFlightStep = null;
     });
     activeSession.inFlightStep = work;
     return work;
   }
 
-  async function runStepMatch(activeSession, body, turnPlacement = null) {
+  /** `humanTurn` is the person's half of a simultaneous turn: `{ placement, penalty }`, or `{ heldOut: true }` when the piece
+   * of their HOLD cannot spawn. */
+  async function runStepMatch(activeSession, body, humanTurn = null) {
     const prepared = await activeSession.mutations.run(() => {
       if (session !== activeSession || activeSession.invalidated) return null;
       const view = matchView(activeSession);
@@ -296,8 +299,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     if (prepared.complete !== undefined) return fail(409, { error: "match-complete", outcome: prepared.complete });
     // In a paced round a 1P side is externally paced and is never due here. A
     // turn match schedules both sides, so the person's own half of the turn
-    // arrives as `turnPlacement` and its absence is what stops the turn.
-    if (prepared.bots.some((bot) => activeSession.types[bot.id] === "human") && turnPlacement === null) {
+    // arrives as `humanTurn` and its absence is what stops the turn.
+    if (prepared.bots.some((bot) => activeSession.types[bot.id] === "human") && humanTurn === null) {
       return fail(409, { error: "human-lock-required" });
     }
 
@@ -354,14 +357,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         const currentView = matchView(activeSession);
         if (currentView.outcome.complete) return fail(409, { error: "match-complete", outcome: currentView.outcome });
         if (prepared.match !== activeSession.match) return ok(currentView);
-        activeSession.forcedOutcome = {
-          ...suggestionFailureOutcome(activeSession.match.bots, forfeited.botId, forfeited.reason),
-          proposalResult: structuredClone(forfeited.proposalResult),
-        };
-        const view = matchView(activeSession);
-        finalize(activeSession);
-        void cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] });
-        return ok(view);
+        return forfeit(activeSession, forfeited);
       });
     }
 
@@ -404,28 +400,27 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
           submissions = await Promise.all(proposals.map((proposal) =>
             resolveStaticProposal(activeSession, before, proposal, { forceLocal })));
         }
-        // The person's half of a simultaneous turn is evaluated against the
-        // same snapshot the bot searched from, inside the boundary that
-        // commits both, so neither side saw the other's placement.
-        if (turnPlacement !== null) submissions = [...submissions, humanTurnSubmission(activeSession, before, turnPlacement)];
         if (session !== activeSession || activeSession.invalidated) return fail(409, { error: "match-replaced" });
         const resolvedView = matchView(activeSession);
         if (resolvedView.outcome.complete) return fail(409, { error: "match-complete", outcome: resolvedView.outcome });
+        const unanswered = submissions.find((submission) => submission.type === "forfeit");
+        if (unanswered !== undefined) return forfeit(activeSession, unanswered);
+        // The person's half of a simultaneous turn is evaluated against the
+        // same snapshot the bot searched from, inside the boundary that
+        // commits both, so neither side saw the other's placement.
+        if (humanTurn?.placement !== undefined) submissions = [...submissions, humanTurnSubmission(activeSession, before, humanTurn.placement)];
         const scheduledLockFrame = requestedWallFrame === null ? null : realtimeScheduledLockFrame({
           scheduledFrame: botMatchNextStep(before).logicalFrame,
           requestWallFrame: requestedWallFrame,
           elapsedMs: now() - startedAt,
           currentLogicalFrame: before.clock.logicalFrame,
         });
-        const after = advanceBotMatch(before, submissions, { scheduledLockFrame });
-        // The live session owns this recording. Stage the complete append
-        // before publishing the new match so recorder failures leave both
-        // session snapshots unchanged.
-        appendMatchLocks(activeSession.recording, before, after, submissions);
-        activeSession.match = after;
-        activeSession.lastSubmissions = submissions;
+        commitMatchLocks(activeSession, submissions, { advance: { scheduledLockFrame },
+          penalty: humanTurn?.penalty ?? null, heldOut: humanTurn?.heldOut === true ? activeSession.humanSide : null });
+        const locked = activeSession.match !== before;
+        if (locked) activeSession.lastSubmissions = submissions;
         finalize(activeSession);
-        const view = matchView(activeSession, before);
+        const view = matchView(activeSession, locked ? before : null);
         if (view.outcome.complete) cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] });
         return ok(view);
       });
@@ -456,15 +451,10 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       if (result.transition === null) return fail(422, { error: result.reasons.join(", ") });
       const before = activeSession.match;
       const submission = submissionFor(before, bot, result.comparison.witness.placement, result.transition, result.comparison.score);
-      const after = advanceBotMatch(before, [submission], {
-        externalLockFrame: lockFrame,
-        allowScheduledOverrun: true,
+      commitMatchLocks(activeSession, [submission], {
+        advance: { externalLockFrame: lockFrame, allowScheduledOverrun: true }, penalty: penaltyRowsOf(body),
       });
-      // The live session owns this recording; appendMatchLocks commits only
-      // after all lock-derived values have been prepared successfully.
-      appendMatchLocks(activeSession.recording, before, after, [submission]);
-      activeSession.match = after;
-      activeSession.lastSubmissions = [submission];
+      if (activeSession.match !== before) activeSession.lastSubmissions = [submission];
       finalize(activeSession);
       const view = matchView(activeSession);
       if (view.outcome.complete) cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] });
@@ -487,8 +477,9 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
   async function turnMatchHumanLock(activeSession, body) {
     const dueBotIds = botMatchNextStep(activeSession.match).botIds;
     if (!dueBotIds.includes(activeSession.humanSide)) return fail(409, { error: "not-your-turn" });
-    if (dueBotIds.length > 1) return stepMatch({}, body.placement);
     try {
+      const penalty = penaltyRowsOf(body);
+      if (dueBotIds.length > 1) return await stepMatch({}, { placement: body.placement, penalty });
       return await activeSession.mutations.run(() => {
         if (session !== activeSession || activeSession.invalidated) return fail(409, { error: "match-replaced" });
         const currentView = matchView(activeSession);
@@ -496,10 +487,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         refillQueues(activeSession);
         const before = activeSession.match;
         const submission = humanTurnSubmission(activeSession, before, body.placement);
-        const after = advanceBotMatch(before, [submission]);
-        appendMatchLocks(activeSession.recording, before, after, [submission]);
-        activeSession.match = after;
-        activeSession.lastSubmissions = [submission];
+        commitMatchLocks(activeSession, [submission], { penalty });
+        if (activeSession.match !== before) activeSession.lastSubmissions = [submission];
         finalize(activeSession);
         const view = matchView(activeSession);
         if (view.outcome.complete) cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] });
@@ -518,24 +507,27 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     return submissionFor(match, bot, result.comparison.witness.placement, result.transition, result.comparison.score);
   }
 
-  async function humanPenaltyTopOut(body) {
+  /** The 1P side says that it cannot play on (src-js/gui-match-locks.mjs `assertHumanTopOut`). */
+  async function humanTopOut(body) {
     if (session === null) return fail(409, { error: "match-not-started" });
     const activeSession = session;
     if (activeSession.humanSide === null) return fail(409, { error: "no-human-player" });
     try {
+      const claim = { rows: penaltyRowsOf(body).rows, usedHold: body.usedHold === true };
+      if (activeSession.turnMatch.enabled && !matchView(activeSession).outcome.complete) {
+        const dueBotIds = botMatchNextStep(activeSession.match).botIds;
+        if (!dueBotIds.includes(activeSession.humanSide)) return fail(409, { error: "not-your-turn" });
+        // The HOLD of a simultaneous turn is weighed with the opponent's half of it.
+        if (claim.usedHold && dueBotIds.length > 1) {
+          assertHumanTopOut(activeSession, claim);
+          return await stepMatch({}, { heldOut: true });
+        }
+      }
       return await activeSession.mutations.run(() => {
         if (session !== activeSession || activeSession.invalidated) return fail(409, { error: "match-replaced" });
         const currentView = matchView(activeSession);
         if (currentView.outcome.complete) return fail(409, { error: "match-complete", outcome: currentView.outcome });
-        const player = currentView.bots.find((bot) => bot.id === activeSession.humanSide);
-        if (!stallPenaltyProjectionTopsOut(player.board, body.penaltyRows)) {
-          return fail(422, { error: "stall penalty rows do not top out the player" });
-        }
-        activeSession.forcedOutcome = matchOutcome(
-          currentView.bots.map((bot) => bot.id === activeSession.humanSide ? { ...bot, toppedOut: true } : bot),
-          activeSession.match.turnNumber,
-          activeSession.config.maxTurns,
-        );
+        commitHumanTopOut(activeSession, claim);
         const view = matchView(activeSession);
         finalize(activeSession);
         void cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] });
@@ -561,7 +553,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     if (cc2Runtime === null) throw new Error("CC2 WASM is unavailable");
     const parameters = activeSession.botParameters[bot.id];
     const gui = botMatchToGuiState(preparedMatch, bot.id);
-    const state = guiStateToCc2NativeStart(gui, { queueLimit: parameters.queueDepth });
+    const state = { ...guiStateToCc2NativeStart(gui, { queueLimit: parameters.queueDepth }), ...upstreamSpawnStart(type, parameters) };
     const canonicalState = guiStateToCanonical(gui);
     const startedAt = now();
     let proposal;
@@ -569,7 +561,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       if (isF14CoreType(type)) {
         const decision = await decideChampion(bot.id, canonicalState, gui,
           championMatchParameters(activeSession, bot.id, dueCount), type);
-        return { botId: bot.id, type, moves: [decision.response.selectedMove], publicDecision: decision };
+        return { botId: bot.id, type, moves: [decision.response.selectedMove], publicDecision: decision, searchedState: bot.state };
       }
       proposal = await cc2Runtime.propose({ sessionKey: bot.id, engine: type, state,
         ...cc2MatchSearchBudget(activeSession, bot.id, dueCount) });
@@ -581,20 +573,30 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         diagnostics: { botId: bot.id, engineType: type },
         engineType: type,
       });
-      if (classification.status === "terminal") {
-        return {
-          botId: bot.id,
-          type: "forfeit",
-          reason: "no-suggested-move",
-          proposalResult: classification,
-        };
-      }
-      return { botId: bot.id, type: "failure", proposalResult: classification };
+      return unansweredProposal(bot.id, classification);
     }
     return { botId: bot.id, type, moves: proposal.suggestion.moves };
   }
 
-  async function resolveStaticProposal(activeSession, match, proposal, { forceLocal = false } = {}) {
+  /** The placement of one proposal on the match as it is now, or the forfeit of a bot that has none there. */
+  async function resolveStaticProposal(activeSession, match, proposal, options) {
+    try {
+      return await resolveStaticPlacement(activeSession, match, proposal, options);
+    } catch (error) {
+      const bot = match.bots.find((candidate) => candidate.id === proposal.botId);
+      const type = activeSession.types[bot.id];
+      const classification = classifyGuiProposalError({
+        error,
+        locksPlayed: bot.stats.turns,
+        diagnostics: { botId: bot.id, engineType: type },
+        engineType: type,
+      });
+      if (classification.status !== "terminal") throw error;
+      return unansweredProposal(bot.id, classification);
+    }
+  }
+
+  async function resolveStaticPlacement(activeSession, match, proposal, { forceLocal = false } = {}) {
     const bot = match.bots.find((candidate) => candidate.id === proposal.botId);
     const type = activeSession.types[bot.id];
     if (type === "s2-simple") {
@@ -603,17 +605,13 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         allowHold: activeSession.botParameters[bot.id].allowHold,
       });
       const best = analysis.moves[0];
-      if (!best) throw new Error(`${bot.id} has no legal final placement`);
+      if (!best) throw noPlacementError(bot.id);
       return submissionFor(match, bot, best.placement, best.transition, best.score);
     }
     if (isF14CoreType(type)) {
-      const gui = botMatchToGuiState(match, bot.id);
-      const state = guiStateToCanonical(gui);
-      const decision = !forceLocal && proposal.publicDecision !== undefined
-        ? proposal.publicDecision
-        : await decideChampion(bot.id, state, gui, championMatchParameters(activeSession, bot.id, 1), type);
-      return submissionFor(match, bot, decision.resolved.placement, decision.resolved.transition,
-        decision.resolved.score, fullStateKey(bot.state));
+      // As on the local server: the person may have locked since the search, and a decision that is stale otherwise is refused.
+      const resolved = decisionAtLock(proposal.publicDecision.resolved, proposal.searchedState, bot.state);
+      return submissionFor(match, bot, resolved.placement, resolved.transition, resolved.score, resolved.positionFingerprint);
     }
     const engine = publicEngine(type);
     if (!isPublicInputQualifiedType(type)) throw new Error("public-input-qualified resolver required");
@@ -672,8 +670,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
   function cc2MatchSearchBudget(activeSession, botId, dueCount) {
     const parameters = activeSession.botParameters[botId];
     const budget = cc2SearchBudget(parameters);
-    // PPS-on caps THINK TIME to the bot's own lock cadence, also against a human (as TTRM INPUT does).
-    if (parameters.ppsEnabled === false || !parameters.thinkTimeEnabled) return budget;
+    // PPS-on caps THINK TIME to the bot's own lock cadence, also against a human (as TTRM INPUT does). A turn match has no PPS.
+    if (parameters.ppsEnabled === false || !parameters.thinkTimeEnabled || activeSession.match.pace === null) return budget;
     return {
       ...budget,
       thinkMs: realtimeCc2ThinkMs({
@@ -691,6 +689,18 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     const parameters = activeSession.botParameters[botId];
     const { thinkMs } = cc2MatchSearchBudget(activeSession, botId, dueCount);
     return thinkMs === null || thinkMs === parameters.thinkMs ? parameters : { ...parameters, thinkMs };
+  }
+
+  /** Ends the match as the loss of a bot that has no move. */
+  function forfeit(activeSession, forfeited) {
+    activeSession.forcedOutcome = {
+      ...suggestionFailureOutcome(activeSession.match.bots, forfeited.botId, forfeited.reason),
+      proposalResult: structuredClone(forfeited.proposalResult),
+    };
+    const view = matchView(activeSession);
+    finalize(activeSession);
+    void cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] });
+    return ok(view);
   }
 
   function round() {
@@ -743,7 +753,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         lines: last?.result?.transition?.lockResult?.lines ?? 0, lastClear: last?.result?.transition?.lockResult ?? null,
         outgoing: last?.result?.transition?.cancelResult?.outgoingAfterCancel ?? 0, score: last?.score ?? null, move: last?.move ?? null,
         stats: bot.stats, metrics: calculatePlayerMetrics({ pieces: bot.stats.turns, attack: bot.stats.attack, garbageCleared: bot.stats.garbageCleared, elapsedFrames: activeSession.match.clock.logicalFrame }),
-        toppedOut: gui.board.slice(20).some((row) => row.some((cell) => cell !== null)) };
+        lastWasClear: bot.state.movement.lastWasClear, toppedOut: activeSession.toppedOut.includes(bot.id) };
     });
     const outcome = activeSession.forcedOutcome ??
       matchOutcome(bots, activeSession.match.turnNumber, activeSession.config.maxTurns);

@@ -1,10 +1,10 @@
 import { createInputExecutionRound, assertInputPlanLock } from './input-execution-round.mjs';
 import { lastSafeFrameBeforeNaturalLock } from './triangle/input-target-planner.mjs';
 import { decisionStateToSyntheticGui } from './s2-amount-only-decision-state.mjs';
-import { INPUT_QUEUE_DEPTH_MAXIMUM, INPUT_QUEUE_DEPTH_MINIMUM, isInputBotType } from './input-bot-contract.mjs';
+import { INPUT_QUEUE_DEPTH_MAXIMUM, INPUT_QUEUE_DEPTH_MINIMUM, isExperimentalInputBotType, isInputBotType } from './input-bot-contract.mjs';
 import { INPUT_EXECUTION_PROFILE } from './replay/engine-config.mjs';
 import { INPUT_DECISION_REQUEST_ID } from './input-decision-request.mjs';
-import { normalizeBotParameters } from './bot-parameters.mjs';
+import { normalizeBotParameters, upstreamSpawnStart } from './bot-parameters.mjs';
 import { guiStateToCc2NativeStart } from './cc2-s2-native-start.mjs';
 import { realtimeCc2ThinkMs } from './bot-match-options.mjs';
 import { calculatePlayerMetrics } from '../cc2-gui/player-metrics.mjs';
@@ -20,6 +20,9 @@ import { championInputMoves, createChampionInputRequest, predictChampionNextRequ
 import { F14_CORE_BOT_TYPES, PROFILE_B_PROFILE_ID, assertChampionParameters, assertF14CoreResponse, championVisibleState, createChampionProfile, f14CoreBaseProfile } from './champion-parameters.mjs';
 import { createInputRg, normalizeRgWait, rgGuessIncoming, rgH1OpponentInput, rgInputMoves } from './rg-input.mjs';
 import { rgH1SpikeRows } from './rg-spike-rerank.mjs';
+import { matchRequest } from './nn-analysis-request.mjs';
+import { networkAnswerForm, networkMoves } from './nn-input-decision.mjs';
+import { armOf } from './nn-search-bridge.mjs';
 
 const IDS = ['left', 'right'];
 const KEYS = new Set(['moveLeft', 'moveRight', 'softDrop', 'hardDrop', 'rotateCW', 'rotateCCW', 'rotate180', 'hold']);
@@ -68,7 +71,7 @@ export function lowPpsBoostedParameters(parameters, { turnMatch = false } = {}) 
   return Object.freeze(applies ? { ...rest, selectionLimit: PRODUCT_LOW_PPS_BOOST.selections } : rest);
 }
 // The product setting PPS BAND AUTO (`ppsBandAutoEnabled`, src-js/bot-parameters.mjs; on by default, which is what
-// makes the current champion Sold Slear 1.6): a side whose round starts at PPS LIMIT 1 or below plays exactly as with
+// made the champion Sold Slear 1.6): a side whose round starts at PPS LIMIT 1 or below plays exactly as with
 // RG-CB (EXPERIMENTAL) and FRESH INCOMING both ON, and above 1 up to 10 exactly as with RG-CB (EXPERIMENTAL) ON. Above
 // 10, with PPS OFF, in a turn match, or with FRESH INCOMING, LOW PPS BOOST, MULTITHREAD, RG, RG-CB or PER-MOVE BUDGET
 // on, it keeps its parameters and plays as Sold Slear 1.5.
@@ -133,13 +136,21 @@ async function closeRgPools(session) {
   if (session) session.rgPools = [];
   await Promise.allSettled(pools.map((pool) => pool.close()));
 }
-// A round that ended (complete or failed) releases its core sessions and its spike pools.
-const closeRound = (runtime, session) => Promise.allSettled([runtime.closeSessions({ sessionKeys: session.keys }), closeRgPools(session)]);
+// The questions a round still has open at the experimental network bot: nobody waits for their answers any more.
+function abandonAsks(session) {
+  for (const asked of Object.values(session?.asks ?? {})) asked.abandon();
+}
+// A round that ended (complete or failed) releases its core sessions, its spike pools and its open questions.
+const closeRound = (runtime, session) => {
+  abandonAsks(session);
+  return Promise.allSettled([runtime.closeSessions({ sessionKeys: session.keys }), closeRgPools(session)]);
+};
 // The CC2 bots that propose INPUT candidates (input_candidates); their sessions are keyed on it.
 const INPUT_CANDIDATE_TYPES = new Set(['cc2-raw', 'cc2-chouhy']);
 const nativeInputState = (decision, parameters, type) => ({
   ...guiStateToCc2NativeStart(decisionStateToSyntheticGui(decision), { queueLimit: parameters.queueDepth }),
   ...(INPUT_CANDIDATE_TYPES.has(type) ? { input_candidates: true } : {}),
+  ...upstreamSpawnStart(type, parameters),
   ...(F14_CORE_TYPES.has(type) ? { incoming: structuredClone(decision.incoming) } : {}),
 });
 const nativeInputStateWithoutIncoming = state => {
@@ -157,12 +168,13 @@ const withoutIncoming = state => ({ ...state, decision: { ...state.decision, inc
 // deadline fall at it, so the decision counts them as due (row counts only,
 // as before); the public state, the plan's boundary, the older former
 // champions and every other bot are unchanged. Sold Slear 1.4 (the champion
-// when this came, 2026-12-15) and Sold Slear 1.5 keep it as former champions.
-// FRESH INCOMING (current champion only) decides again just before the input
+// when this came, 2026-12-15), 1.5 and 1.6 keep it as former champions.
+// FRESH INCOMING (the current champion and Sold Slear 1.6) decides again just before the input
 // starts on the amounts of that frame.
-const LOCK_TIME_DUE_TYPES = new Set(['cc2-s2-champion', 'cc2-s2-champion-clear-speculation', 'cc2-s2-champion-spsa-v11']);
-// Clear speculation came with Sold Slear 1.5, which keeps it as a former champion.
-const CLEAR_SPECULATION_TYPES = new Set(['cc2-s2-champion', 'cc2-s2-champion-clear-speculation']);
+// The experimental network bot counts them in the same way.
+const LOCK_TIME_DUE_TYPES = new Set(['cc2-s2-champion', 'cc2-s2-champion-pps-band-auto', 'cc2-s2-champion-clear-speculation', 'cc2-s2-champion-spsa-v11', 'nn-screen-o']);
+// Clear speculation came with Sold Slear 1.5; that bot and Sold Slear 1.6 keep it as former champions.
+const CLEAR_SPECULATION_TYPES = new Set(['cc2-s2-champion', 'cc2-s2-champion-pps-band-auto', 'cc2-s2-champion-clear-speculation']);
 function lockTimeDecision(session, id, initial, dueFrame) {
   if (session.fresh[id] || !LOCK_TIME_DUE_TYPES.has(session.types[id]) || !session.lockDue[id]) return initial.decision;
   const lockFrame = Math.min(dueFrame, initial.movement.frame + 120);
@@ -273,10 +285,16 @@ function lockCount(session, id) {
 // side's RG then reads the opponent's public B2B count, taken from the round when the decision's request is made
 // (after the opponent's last lock at or before that frame) and when a speculative RG starts. Nothing else of the
 // opponent is read, and a side without it is unchanged. It needs RG on that side and does not apply to a learned rule.
+//
+// `networkBot` (default null: the bot is refused) is the experimental network bot where the host has it:
+// `{ type, open(id) }`. `open` answers, once that side's network is loaded and has been computed once, with
+// `{ backend, ask(request, { visits, ms }) }`; the round starts after that. `ask` gives `{ answer, cancel(), abandon() }`
+// (cc2-gui/nn-match.mjs): one question at a time a side, holding the request of src-js/nn-analysis-request.mjs and nothing else of
+// the round. INPUT planning of such a side runs on a session that has no engine (`plannerOnly`).
 export function createGuiInputMatchHandlers({ runtime, now = () => performance.now(), championQueuePrefixSpeculation = true,
   championEarlySpeculation = true, championPublicBagState = true, championRgSpike = null, championRgAudit = null, championRgWait = 'block',
   championRgSpikeFactory = null, championLearnedRuleFactory = null, championRgRule = null, championRgH1 = null, championDecisionAudit = null, championProfileOverrides = null, freshIncoming = null, freshIncomingSides = null, rightSeedXor = null,
-  lockTimeDueSides = null, championClearSpeculationSide = null, championExternalDecision = null, rgPoolIdleMs = 60_000 }) {
+  lockTimeDueSides = null, championClearSpeculationSide = null, championExternalDecision = null, networkBot = null, rgPoolIdleMs = 60_000, initialGarbageById = null }) {
   // Diagnostic opt-in (runner only):
   // an F14-core plan whose incoming rows changed is dropped and decided again while at least `leadFrames`
   // remain before its start, at most `maxPerPiece` times a piece. Adoption itself still ignores incoming,
@@ -290,12 +308,14 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   // side outside the list decides on the amounts of the current frame as before 2026-12-15; null is the product (both).
   if (lockTimeDueSides !== null && !(Array.isArray(lockTimeDueSides) && new Set(lockTimeDueSides).size === lockTimeDueSides.length &&
     lockTimeDueSides.every(id => id === 'left' || id === 'right'))) throw new Error('invalid lockTimeDueSides');
-  // Clear speculation (the current champion and Sold Slear 1.5, which brought it): the next search also starts early
+  // Clear speculation (the current champion, Sold Slear 1.6 and Sold Slear 1.5, which brought it): the next search also starts early
   // when garbage is due at this lock and the chosen placement clears lines, so no row rises. Diagnostic opt-in (runner
   // only): `championClearSpeculationSide` limits it to that side; null is the product (every such side).
   if (championClearSpeculationSide !== null && championClearSpeculationSide !== 'left' && championClearSpeculationSide !== 'right') throw new Error('invalid championClearSpeculationSide');
   // Diagnostic opt-in (runner only): the right side plays seed xor this value (distinct pieces); null keeps one seed for both.
   if (rightSeedXor !== null && !(Number.isSafeInteger(rightSeedXor) && rightSeedXor > 0 && rightSeedXor <= 0xffffffff)) throw new Error('invalid rightSeedXor');
+  // Diagnostic opt-in (tests only): `initialGarbageById` starts a side on these garbage cells ({ left | right: [[x, y], ...] },
+  // src-js/input-execution-round.mjs), so a high board needs no long game; null is the product.
   // The fresh-incoming option of one side: the runner opt-in above, else the product setting FRESH INCOMING
   // (`freshIncomingEnabled`, src-js/bot-parameters.mjs) with the measured values, else null (off).
   const freshFor = (parameters, id) => freshIncoming !== null && (freshIncomingSides === null || freshIncomingSides.includes(id)) ? freshIncoming
@@ -382,7 +402,10 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
         if (method === 'POST' && path === '/api/input-match/start') {
           const types = { left: body.left, right: body.right };
           if (body.fairComparison === true) throw new Error('.ttrm input mode uses a realtime clock; disable FAIR COMPARISON');
-          if (types.right === 'human' || IDS.some(id => types[id] !== 'human' && !isInputBotType(types[id]))) {
+          if (types.right !== 'human' && networkBot === null && IDS.some(id => isExperimentalInputBotType(types[id]))) {
+            throw new Error('.ttrm input mode requires a registered input bot; the experimental network bot plays matches only on a static GUI that carries its network');
+          }
+          if (types.right === 'human' || IDS.some(id => types[id] !== 'human' && !isInputBotType(types[id]) && !(networkBot !== null && types[id] === networkBot.type))) {
             throw new Error('.ttrm input mode requires a registered input bot (You is allowed on the left)');
           }
           if (!runtime) throw new Error('input CC2 runtime unavailable');
@@ -426,9 +449,18 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           const sessionId = `input-${++generation}`;
           const previous = current;
           current = null;
+          abandonAsks(previous);
           await runtime.closeSessions({ sessionKeys: previous?.keys ?? [] });
           await closeRgPools(previous);
           if (sessionId !== `input-${generation}`) throw new Error('match-replaced');
+          // The network bot's sides are loaded before the round opens: its pieces would fall for as long as that takes. One
+          // after the other, so that the second finds the downloaded parts.
+          const network = {};
+          for (const id of IDS) {
+            if (types[id] !== networkBot?.type) continue;
+            network[id] = await networkBot.open(id);
+            if (sessionId !== `input-${generation}`) throw new Error('match-replaced');
+          }
           // The 1P handicap places its terrain before the round opens, so the
           // referee owns it and every later lock is compared against a board
           // that already has it. It is per-round: each game of an FT series and
@@ -508,10 +540,10 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             // movement contract a turn needs on this 60 Hz route too.
             round: createInputExecutionRound({ seed: body.seed, ...(rightSeedXor === null ? {} : { seedById: { left: body.seed, right: (body.seed ^ rightSeedXor) >>> 0 } }), timeProgression, naturalGravity: !turnMatch.enabled,
               stallPenaltyForgivenessId: stallPenalty.enabled && stallPenalty.penalty === 'penalty-line' ? 'left' : null,
-              initialGarbageById: handicapTerrain === null ? {} : { [humanSide]: handicapGarbageCells(handicapTerrain) },
+              initialGarbageById: { ...initialGarbageById, ...(handicapTerrain === null ? {} : { [humanSide]: handicapGarbageCells(handicapTerrain) }) },
               handlingById: types.left === 'human' ? { left: humanEngineHandling(body.humanControls) } : {} }), closed: false, failure: null,
             rg, rgPools, fresh, lockDue: Object.fromEntries(IDS.map(id => [id, lockTimeDueSides === null || lockTimeDueSides.includes(id)])),
-            clearSpeculation, crisisPace, paceBank: {}, paceTarget: {}, h1Rows: {}, jobs: {}, ready: {}, plans: {}, proposals: {}, speculations: {}, f14Requests: 0, pathWaits: {}, naturalLockChecks: {}, lastLock: {}, lockCounts: {}, misses: {}, leadFrames: {}, paceDeadline: {}, saved: null, maxTurns: body.maxTurns ?? null,
+            clearSpeculation, crisisPace, paceBank: {}, paceTarget: {}, h1Rows: {}, network, asks: {}, jobs: {}, ready: {}, plans: {}, proposals: {}, speculations: {}, f14Requests: 0, pathWaits: {}, naturalLockChecks: {}, lastLock: {}, lockCounts: {}, misses: {}, leadFrames: {}, paceDeadline: {}, saved: null, maxTurns: body.maxTurns ?? null,
             selections: {}, cachedPlans: {}, incomingObserved: {}, incomingWait: {}, freshRedecisions: {}, stallPenalty: { ...stallPenalty, rows: 0,
               forcedLockPending: false, dueFrame: stallPenalty.enabled ? 60 / stallPenalty.pps : null },
             diagnostics: Object.fromEntries(IDS.map(id => [id,
@@ -529,12 +561,21 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 // 'unavailable' when its RG-CB could not start and the side plays without the band, 'fallback' when its
                 // RG-CB failed during the round and the side played on without the band from that move (ppsBandFallback).
                 ...(id in ppsBand ? { ppsBandAuto: ppsBand[id] } : {}),
+                // REAL SPAWN (present only while ON): every round of this route ends by the real spawn, a turn match included, so a side
+                // keeps it whatever the settings above change.
+                ...(parameters[id].realSpawnEnabled === true ? { realSpawn: true } : {}),
                 // CRISIS PACE (present only where it applies): locks before the nominal PPS deadline, the frames they
                 // were early by, and the frames banked by locking after it.
                 ...(crisisPace[id] ? { crisisPace: { earlyLocks: 0, earlyFrames: 0, savedFrames: 0 } } : {}),
                 // PER-MOVE BUDGET (present only while ON): the per-move limits the core's searches reported, as tiers of
                 // SELECTION LIMIT (half, same, double); a rerank runs no search and is not counted.
                 ...(parameters[id]?.perMoveBudgetEnabled === true ? { perMoveBudget: { half: 0, same: 0, double: 0 } } : {}),
+                // The experimental network bot (present only on its side): how it computes, its answers and the visits in them,
+                // the searches that the time ended and those taken back, the requests with an assumed opponent, the pieces it
+                // gave no input for (HOLD already used, a board its search has no place for, no candidate left, none
+                // that the planner reached), and the moves of its answers that the engine cannot lock.
+                ...(id in network ? { network: { backend: network[id].backend, moves: 0, visits: 0, lastVisits: null, timeCuts: 0, searchMs: 0,
+                  cancelled: 0, assumedScreens: 0, noInput: { hold: 0, unplayable: 0, candidates: 0, unreached: 0 }, skippedMoves: 0 } } : {}),
                 resolutionOutcomes: { preferred: 0, fallback: 0, notFound: 0, stale: 0 },
                 fallbackReasons: {}, pacedLocks: 0, deadlineExceededLocks: 0, paceAlignAttempts: 0, paceAlignedStarts: 0,
                 ...(rg[id] ? { rg: { decisions: 0, applicable: 0, changed: 0, cached: 0, unplaced: 0, ms: 0, cachedMs: 0, reasons: {},
@@ -556,6 +597,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             void runtime.prepareSessions({ sessions: IDS.filter(id => types[id] !== 'human').map(id => {
               const sessionKey = current.keys[IDS.indexOf(id)];
               // `threaded`: the profile will ask for helper threads (MULTITHREAD ON), so the session uses the threaded WASM.
+              if (id in network) return { sessionKey, type: types[id], plannerOnly: true };
               return F14_CORE_TYPES.has(types[id]) ? { sessionKey, type: types[id], f14: true, threaded: parameters[id].multithreadEnabled === true }
                 : { sessionKey, type: types[id], f14: false, inputCandidates: INPUT_CANDIDATE_TYPES.has(types[id]),
                   selectionLimit: parameters[id].selectionEnabled ? parameters[id].selectionLimit : null };
@@ -577,6 +619,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           session.closed = true;
           current = null;
           generation++;
+          abandonAsks(session);
           await runtime.closeSessions({ sessionKeys: session.keys });
           await closeRgPools(session);
           return ok({ closed: true });
@@ -720,6 +763,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 delete session.cachedPlans[id];
                 delete session.incomingWait[id];
                 delete session.naturalLockChecks[id];
+                // The piece the network bot was still thinking about is gone.
+                session.asks[id]?.cancel();
               }
               if (session.maxTurns !== null && Object.values(session.lastLock).some(index => index + 1 >= session.maxTurns) && session.round.status === 'active') {
                 throw new Error('MAX TURNS reached before top-out; unfinished rounds cannot be exported as .ttrm');
@@ -850,12 +895,17 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     // Adopt a negative result only at the exact public boundary evaluated.
     if (ready.status === 'not-found') {
       const attempts = ready.attempts ?? [];
-      if (attempts.length > 0 && attempts.every(attempt => attempt.status === 'not-found' &&
-          ['node-budget', 'time-budget', 'frame-budget'].includes(attempt.reason))) {
+      const outOfBudget = attempts.length > 0 && attempts.every(attempt => attempt.status === 'not-found' &&
+        ['node-budget', 'time-budget', 'frame-budget'].includes(attempt.reason));
+      // The network bot's piece falls while it thinks, so a pose it chose may be out of reach by now: it waits whatever the reason.
+      if (outOfBudget || session.network[id]) {
         session.pathWaits[id] = structuredClone(pieceIdentity(session.round.publicState(id)));
         const stats = session.diagnostics[id];
-        stats.pathBudgetWaits++;
-        stats.lastPathBudgetWait = { frame, attempts: structuredClone(attempts) };
+        if (outOfBudget) {
+          stats.pathBudgetWaits++;
+          stats.lastPathBudgetWait = { frame, attempts: structuredClone(attempts) };
+        }
+        if (session.network[id]) stats.network.noInput.unreached++;
         session.misses[id] = 0;
         return;
       }
@@ -945,6 +995,37 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
       },
         () => { if (session.speculations[id] === speculation) delete session.speculations[id]; });
   }
+  // The experimental network bot's decision for the piece of `decision`: `{ status: 'no-input' }`, `{ moves, preferredWitness }`,
+  // or null when the question was taken back. What it is asked is read here, before the first await: the opponent's screen is
+  // that of the frame `decision` was made in.
+  async function networkDecision(session, id, decision, interval) {
+    const stats = session.diagnostics[id].network, parameters = session.parameters[id];
+    const none = (reason, evidence) => { stats.noInput[reason]++; return { status: 'no-input', evidence: { reason, ...evidence } }; };
+    if (decision.pieces.holdAvailable !== true) return none('hold');
+    const { request, assumed } = matchRequest({ decision, opponentScreen: session.round.opponentScreenObservation(id),
+      sent: session.round.recentSentRows(id), timeProgression: session.round.timeProgression, arm: armOf(parameters.visits) });
+    if (assumed) stats.assumedScreens++;
+    const asked = session.network[id].ask(request, { visits: parameters.visits, ms: !parameters.thinkTimeEnabled ? null
+      : interval === 0 ? parameters.thinkMs : realtimeCc2ThinkMs({ thinkMs: parameters.thinkMs, stepFrames: interval }) });
+    // Whether this round took the question back: an answer that says so without that is none.
+    let takenBack = false;
+    const question = { cancel() { takenBack = true; asked.cancel(); }, abandon() { takenBack = true; asked.abandon(); } };
+    session.asks[id] = question;
+    let answer;
+    try { answer = await asked.answer; }
+    finally { if (session.asks[id] === question) delete session.asks[id]; }
+    const form = networkAnswerForm(answer, takenBack);
+    if (form === 'cancelled') { stats.cancelled++; return null; }
+    if (form === 'cannotHandle') return none('unplayable', { board: answer.cannotHandle });
+    const { moves, witness, skipped } = networkMoves(answer, decision);
+    stats.moves++;
+    stats.visits += answer.visits;
+    stats.lastVisits = answer.visits;
+    stats.searchMs += answer.ms;
+    stats.skippedMoves += skipped;
+    if (answer.cut) stats.timeCuts++;
+    return moves.length === 0 ? none('candidates') : { moves, preferredWitness: structuredClone(witness) };
+  }
   function schedule(session, id) {
     if (!live(session) || session.types[id] === 'human' || session.jobs[id] || session.plans[id] || session.ready[id]) return;
     // The bot is released by the opponent's lock, never by a timer, so a turn
@@ -1027,6 +1108,10 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           if (!Array.isArray(answer?.moves)) throw new Error('external INPUT decision returned no move list');
           proposed = answer.moves.length === 0 ? { identity, state: savedState, status: 'no-input', evidence: structuredClone(answer.evidence ?? null) }
             : { identity, state: savedState, moves: structuredClone(answer.moves) };
+        } else if (session.network[id]) {
+          const decided = await networkDecision(session, id, decision, interval);
+          if (decided === null) return;
+          proposed = { identity, state: savedState, ...decided };
         } else if (F14_CORE_TYPES.has(type)) {
           // The same SELECTION / THINK TIME / QUEUE DEPTH the other CC2 bots
           // take here; THINK TIME is fitted to the pace like theirs.
@@ -1140,6 +1225,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
         if (response) proposed = { identity, state: savedState, moves: structuredClone(response.suggestion?.moves ?? response.moves) };
         session.diagnostics[id].decisionMs += Math.max(0, now() - decisionStarted);
       }
+      // A search of the network may take longer than its idle planning session is kept.
+      if (session.network[id] && live(session)) await runtime.prepareSessions?.({ sessions: [{ sessionKey, type, plannerOnly: true }] });
       if (!live(session)) return;
       const latest = session.round.publicState(id);
       if (!equal(identity, pieceIdentity(latest))) return;

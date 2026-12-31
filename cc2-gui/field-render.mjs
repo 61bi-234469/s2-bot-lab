@@ -2,14 +2,19 @@
  * The DOM builders every field on the page shares.
  *
  * Analysis, match, 1P, and replay fields are the same picture of the same 20
- * visible rows, so they are drawn by one set of functions rather than separate
- * implementations that could drift apart. The derived field specification is
+ * visible rows (a match and its replay with the three spawn rows above them), so
+ * they are drawn by one set of functions rather than separate implementations
+ * that could drift apart. The derived field specification is
  * pure; DOM builders keep only container-keyed caches and read no app state.
  */
 
 import { VISIBLE_ROWS, fits } from "./human-play.mjs";
 
 export { VISIBLE_ROWS };
+
+/* The engine spawns a piece in rows 21 and 22, and every match goes on above row 20, so the boards of a match and of its
+   replay show these rows too (`.input-spawn-field` in styles.css draws them above the 20-row field). */
+export const MATCH_FIELD_ROWS = 23;
 
 /** The gauge track and the board show the same 20 visible rows. */
 export const GAUGE_ROWS = VISIBLE_ROWS;
@@ -484,6 +489,17 @@ export function formatInputExecutionTooltip(inputExecution) {
   const perMove = inputExecution.perMoveBudget;
   if (perMove && typeof perMove === "object" && Number.isFinite(perMove.half)) {
     lines.push(`PER-MOVE BUDGET: 探索 ${perMove.half + perMove.same + perMove.double}回 / 半分 ${perMove.half} / そのまま ${perMove.same} / 2倍 ${perMove.double}`);
+  }
+  // REAL SPAWN: present only while ON.
+  if (inputExecution.realSpawn === true) lines.push("REAL SPAWN: 実際の出現位置から探索しています");
+  // The experimental network bot (present only on its side): how it computes, what its searches came to, and the pieces it left to gravity.
+  const network = inputExecution.network;
+  if (network && typeof network === "object" && Number.isFinite(network.moves)) {
+    const mean = network.moves > 0 ? `平均 ${(network.visits / network.moves).toFixed(0)} / 直近 ${network.lastVisits}` : "—";
+    const thought = network.moves > 0 ? `${(network.searchMs / network.moves).toFixed(0)}ms` : "—";
+    const { hold = 0, unplayable = 0, candidates = 0, unreached = 0 } = network.noInput ?? {};
+    lines.push(`網（実験）: 方式 ${network.backend} / 先読み ${network.moves}回 / 訪問 ${mean} / 時間 平均 ${thought} / 時間で打ち切り ${network.timeCuts}回`);
+    lines.push(`網（実験）: 入力なし ${hold + unplayable + candidates + unreached}回（届く置き場所なし ${unreached} / 扱えない盤面 ${unplayable} / 候補なし ${candidates} / HOLD 使用済み ${hold}） / 取り消し ${network.cancelled}回 / 相手を仮定 ${network.assumedScreens}回`);
   }
   // RG / RG-CB (EXPERIMENTAL): how often the spike re-rank changed the core's move, and the time it added.
   const rg = inputExecution.rg;

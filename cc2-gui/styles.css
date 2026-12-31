@@ -395,6 +395,8 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .match-field .cell { min-width: 0; min-height: 0; }
 .match-field.input-spawn-field { grid-template-rows: repeat(23, 1fr); height: 115%; position: absolute; bottom: 0; }
 .match-body:has(.input-spawn-field) { --available-h: calc(87vh - 336px); padding-top: calc(var(--match-field-h) * .15); }
+/* The replay's 23 rows take the height its 20 took, so the playback buttons stay where they were. */
+#mode-panel-replay .match-body:has(.input-spawn-field) { --available-h: calc((100vh - 440px) * 20 / 23); }
 .input-spawn-field .cell:not(.filled):nth-child(-n+30) { background-color: #111815; }
 .input-spawn-field .cell:nth-child(n+21):nth-child(-n+30) { border-bottom: 1px dashed var(--line-dim); }
 .field-rate-stats { display: grid; gap: 1px; font-weight: 700; }

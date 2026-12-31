@@ -423,7 +423,7 @@ function terminalFromState(state, frame, reason) {
     ...pointFromState(state, frame),
     garbageGauge: garbageGauge(state),
     reason,
-    alive: reason !== "top-out",
+    alive: reason !== "top-out" && reason !== "hold-top-out",
   };
 }
 

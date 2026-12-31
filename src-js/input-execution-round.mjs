@@ -90,6 +90,12 @@ export function createInputExecutionRound({ seed, ids = ['left', 'right'], handl
       if (index < 0 || status !== 'active') throw new Error('active input round player required');
       return sessions[index].publicB2b();
     },
+    // The rows `id`'s own last eight locks sent to the opponent after cancelling, newest first.
+    recentSentRows(id) {
+      const index = ids.indexOf(id);
+      if (index < 0 || status !== 'active') throw new Error('active input round player required');
+      return sessions[index].recentSentRows();
+    },
     // What `id` may read of its opponent: the opponent as the screen shows it at this frame.
     opponentScreenObservation(id) {
       const index = ids.indexOf(id);

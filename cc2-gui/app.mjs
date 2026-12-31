@@ -28,13 +28,14 @@ import {
 } from "./preferences.mjs";
 import {
   BOT_PARAMETER_DEFINITIONS,
+  EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS,
   defaultBotParameters,
   fairComparisonBotParameters,
   normalizeBotParameters,
 } from "/shared/bot-parameters.mjs";
 import { canonicalPlacementToGuiMove, isNoMoveAnswer } from "./analysis-proposal.mjs";
 import { MULTITHREAD_UNAVAILABLE_EVENT, multithreadIsolationState } from "./isolation.mjs";
-import { NN_ANALYSIS_STATUS_EVENT } from "./nn-analysis.mjs";
+import { NN_ANALYSIS_STATUS_EVENT, NN_MATCH_STATUS_EVENT } from "./nn-analysis.mjs";
 import {
   CANDIDATE_COUNT_LIMIT,
   championCandidateRowsForDeck,
@@ -63,6 +64,7 @@ import {
   renderFieldRateStats,
   renderGarbageGauge,
   formatInputExecutionTooltip,
+  MATCH_FIELD_ROWS,
   RATE_LEFT,
   RATE_LEFT_WITH_PIECES,
   RATE_RIGHT,
@@ -98,7 +100,6 @@ import {
   unprojectStallPenaltyPlacement,
   isPlaceable,
 } from "./human-play.mjs";
-import { stallPenaltyProjectionTopsOut } from "/shared/stall-penalty-topout.mjs";
 import {
   INPUT_PUMP_INTERVAL_MS,
   earliestPendingInputFrame,
@@ -114,6 +115,7 @@ const BOT_SIDES = Object.freeze(["left", "right"]);
 const EMPTY_MATCH_METRICS = calculatePlayerMetrics({ pieces: 0, attack: 0, garbageCleared: 0, elapsedFrames: 0 });
 const INPUT_EXECUTION_PROFILE = "s2-input-execution/2";
 const INPUT_MATCH_ENDPOINT = "/api/input-match";
+// `renderAnalysisOnlyOptions` adds an experimental bot that the host reports for real-time matches.
 const INPUT_SUPPORTED_TYPES = new Set(["human", ...Object.keys(INPUT_BOT_PROFILES)]);
 /* The 1P stall penalty. Its identifiers and stored preference keys keep the
    original `stallLock` spelling so a saved setting still loads, while the UI
@@ -165,6 +167,7 @@ const BOT_PARAMETER_GROUPS = Object.freeze({
     note: "SELECTION と THINK TIME は併用でき、先に到達した方で探索を終了します。",
   }),
   input: Object.freeze({ label: "INPUT" }),
+  search: Object.freeze({ label: "SEARCH" }),
   auto: Object.freeze({ label: "AUTO" }),
   "search-opt-in": Object.freeze({ label: "SEARCH", section: "opt-ins" }),
   "input-opt-in": Object.freeze({ label: "TTRM INPUT", section: "opt-ins" }),
@@ -194,7 +197,7 @@ const SEARCH_BUDGET_VALIDATION_NOTE = "SELECTIONまたはTHINK TIMEを1つ以上
 // surge-ready; `false` is the ruleset's own value for charging being off.
 let b2bCharging = false;
 const botParameters = Object.fromEntries(BOT_SIDES.map((side) => [side, Object.fromEntries(
-  Object.keys(BOT_PARAMETER_DEFINITIONS).map((botType) => [botType, { ...defaultBotParameters(botType) }]),
+  Object.keys({ ...BOT_PARAMETER_DEFINITIONS, ...EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS }).map((botType) => [botType, { ...defaultBotParameters(botType) }]),
 )]));
 let botCapabilities = new Map(Object.entries(BOT_PARAMETER_DEFINITIONS));
 let settingsSide = null;
@@ -242,9 +245,17 @@ let normalAnalysisBot = null;
    experiments of that host, listed in no match and with no parameters. One is
    in use only while the viewer has chosen it by hand: it is never stored,
    never remembered for a replay or for the way back from one, and never what
-   the page selects by itself. `ordinaryAnalysisBot` is the last other choice. */
+   the page selects by itself. `ordinaryAnalysisBot` is the last other choice.
+   One that is reported with `inputMatch` as well is offered to both sides of a
+   real-time match, and has parameters. The same holds for it there:
+   `ordinaryMatchBots` are the last other choices of the two lists. */
 let ordinaryAnalysisBot = elements["analysis-bot"].value;
+const ordinaryMatchBots = {};
 const analysisOnlyBot = (id) => botCapabilities.get(id)?.analysisOnly === true;
+function rememberOrdinaryMatchBot(side) {
+  const { id, value } = elements[`${side}-bot`];
+  if (!analysisOnlyBot(value)) ordinaryMatchBots[id] = value;
+}
 let matchRunning = false;
 let matchAutoplay = false;
 /* Only true while a start request is in flight, which is the one moment the
@@ -442,6 +453,7 @@ for (const [id, inputMode] of [["match-path-ttrm", true], ["match-path-json", fa
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, closeMatchSettingsOutside);
 window.addEventListener("keydown", closeMatchSettingsOnEscape, { capture: true });
 elements["match-ttrm-compatible"].addEventListener("change", () => {
+  leaveInputOnlyBots();
   renderMatchPath();
   clampInputQueueDepths();
   syncTurnMatchControl();
@@ -456,6 +468,8 @@ elements["match-ttrm-compatible"].addEventListener("change", () => {
 });
 for (const side of BOT_SIDES) {
   elements[`${side}-bot`].addEventListener("change", () => {
+    rememberOrdinaryMatchBot(side);
+    elements["match-experiment-note"].hidden = true;
     renderBotSettingsSummary(side);
     syncHumanMatchControls();
     syncFairComparisonControls();
@@ -530,6 +544,7 @@ renderAnalysisEngineIdentity();
 // The first search waits for the bot list, which may switch the analysis bot
 // away from one this host cannot run.
 loadBotCapabilities().then(() => {
+  for (const side of BOT_SIDES) rememberOrdinaryMatchBot(side);
   if (analysisStale && !analyzing) scheduleAnalysis();
 });
 requestAnimationFrame(renderRealtimeMatchClock);
@@ -557,7 +572,7 @@ function savePreferences() {
     localStorage.setItem(PREFERENCES_STORAGE_KEY, JSON.stringify({
       mode,
       controls: Object.fromEntries(CONTROL_PREFERENCE_IDS.map((id) =>
-        [id, id !== "analysis-bot" ? elements[id].value
+        [id, id !== "analysis-bot" ? (analysisOnlyBot(elements[id].value) ? ordinaryMatchBots[id] : elements[id].value)
           : normalAnalysisBot ?? (analysisOnlyBot(elements[id].value) ? ordinaryAnalysisBot : elements[id].value)])),
       toggles: Object.fromEntries(TOGGLE_PREFERENCE_IDS.map((id) => [id, elements[id].open ?? elements[id].checked])),
       botParameters,
@@ -701,6 +716,10 @@ async function loadBotCapabilities() {
   window.addEventListener(NN_ANALYSIS_STATUS_EVENT, ({ detail }) => {
     if (analyzing && analysisOnlyBot(elements["analysis-bot"].value)) setCandidateStatus(detail.text ?? "—");
   });
+  // A match waits for the same download before it starts.
+  window.addEventListener(NN_MATCH_STATUS_EVENT, ({ detail }) => {
+    if (matchStarting && detail.text !== null) elements["match-status"].textContent = detail.text;
+  });
 }
 
 function openBotSettings(side) {
@@ -810,7 +829,8 @@ function botSettingsFields(capability, values) {
         ? botParameterRow(parameter, values)
         : botParameterCard(parameter, children, values));
     }
-    if (group?.note !== undefined) groupNodes.push(botSettingsNote(group.note));
+    const note = capability.groupNotes?.[groupId] ?? group?.note;
+    if (note !== undefined) groupNodes.push(botSettingsNote(note));
     const sectionId = group?.section;
     if (sectionId === undefined || BOT_PARAMETER_SECTIONS[sectionId] === undefined) {
       nodes.push(...groupNodes);
@@ -958,6 +978,7 @@ const parameterSummaries = {
   ppsBandAutoEnabled: "対局開始時の PPS LIMIT に合わせて探索方式を選びます。",
   multithreadEnabled: "4 スレッドで並列探索します。静的 Web 版では対応環境が必要です。",
   perMoveBudgetEnabled: "候補手の評価差に応じて、1手ごとの探索数を調整します。",
+  realSpawnEnabled: "実際の出現位置からミノを動かして探索します。",
   rgEnabled: "大きなせり上がりを想定し、盤面を低く保てる手を選び直します。",
   rgCbEnabled: "RG が手を変えない場合に、反撃の火力を伸ばせる手を探します。",
   freshIncomingEnabled: "置き始める前にガベージの予告量が変わると、手を選び直します。",
@@ -1032,7 +1053,7 @@ function syncBotSettingsForm(capability) {
       const validation = selection.checked || thinkTime.checked ? "" : SEARCH_BUDGET_VALIDATION_NOTE;
       setBotSettingsValidation(validation);
       renderSearchBudgetSummary(form, selection, thinkTime);
-    }
+    } else if (form.elements.namedItem("visits") !== null) renderSearchBudgetSummary(form, null, thinkTime);
   };
   for (const parameter of capability.parameters) {
     if (parameter.type !== "boolean") continue;
@@ -1087,7 +1108,9 @@ function renderSearchBudgetSummary(form, selection, thinkTime) {
   const summary = document.getElementById("bot-search-budget-summary");
   if (summary === null) return;
   const limits = [];
-  if (selection.checked) limits.push(`${form.elements.namedItem("selectionLimit").value} selections`);
+  // The experimental network bot has VISITS, which are always on, in place of SELECTION.
+  if (selection === null) limits.push(`${form.elements.namedItem("visits").value} visits`);
+  else if (selection.checked) limits.push(`${form.elements.namedItem("selectionLimit").value} selections`);
   if (thinkTime.checked) limits.push(`${form.elements.namedItem("thinkMs").value} ms`);
   summary.textContent = limits.length > 1
     ? `有効 > ${limits.join(" / ")}（先に到達した方で打ち切り）`
@@ -1361,8 +1384,11 @@ function renderBotSettingsSummary(side) {
       case "thinkTimeEnabled": break;
       case "selectionLimit": compact.push(`${value.toLocaleString("en-US")} SEL`); break;
       case "thinkMs": compact.push(`${value.toLocaleString("en-US")} ms`); break;
+      case "visits": compact.push(`${value.toLocaleString("en-US")} VISITS`); break;
       case "queueDepth": compact.push(`Q${value}`); break;
       case "ppsBandAutoEnabled": if (!value) compact.push("AUTO OFF"); break;
+      // The current champion has it ON by default; for Raw CC2 and chouhy it is an opt-in, listed here only while it is ON.
+      case "realSpawnEnabled": if (parameter.omitDefault === true) compact.push(label); else if (!value) compact.push("REAL SPAWN OFF"); break;
       default: compact.push(parameter.omitDefault && type === "boolean" ? label : detail);
     }
   }
@@ -1464,11 +1490,16 @@ async function analyze(generation) {
     analyzing = false;
     emptyCandidateList();
     const message = error instanceof Error ? error.message : String(error);
-    // The CC2 search brings the piece in at row 20, TETR.IO at row 22, so on a very high stack the bot can be without a move
-    // where the player still had one.
+    // A search without REAL SPAWN brings the piece in around row 20 (from 1; Raw CC2 tries row 21 as well), TETR.IO at row 22, so on
+    // a very high stack the bot can be without a move where the player still had one. The analysis plays every bot with REAL
+    // SPAWN at its default: ON for the current champion alone.
     const noMove = isNoMoveAnswer(message);
-    elements["suggestion-detail"].textContent = noMove
-      ? "この bot の探索はミノを 20 段目から出すため、そこがふさがった局面では置ける手が見つかりません" : message;
+    elements["suggestion-detail"].textContent = !noMove ? message
+      : defaultBotParameters(engine).realSpawnEnabled === true
+        ? "出現位置から動かして置ける手が見つかりません"
+        : `この bot の探索はミノを 20 段目付近から出すため、いまのミノも HOLD で出すミノもそこに出せない局面では、置ける手が見つかりません。TTRM INPUT 以外の対戦では、20 段目より上まで積み上がってこうなると、その bot の負けです${
+          BOT_PARAMETER_DEFINITIONS[engine]?.parameters.some(({ key }) => key === "realSpawnEnabled")
+            ? "（対戦の設定で REAL SPAWN を ON にすると、実際の出現位置から探します）" : ""}`;
     if (noMove) elements["candidate-title"].textContent = "候補 0手";
     setCandidateStatus(noMove ? "この bot に置ける手はありません" : "計算できませんでした");
     setStatus("error", noMove ? "候補なし" : "エラー");
@@ -1680,21 +1711,45 @@ function leaveAnalysisOnlyBot() {
 }
 
 /* The host's analysis-only bots, in a group of their own at the end of the
-   SINGLE ANALYSIS list. The match lists never get them. */
+   SINGLE ANALYSIS list. The match lists get the ones the host also plays in
+   real-time matches (`inputMatch`), in the same group, and no others. */
 function renderAnalysisOnlyOptions(bots, label) {
-  const select = elements["analysis-bot"];
-  select.querySelector("optgroup[data-analysis-only]")?.remove();
-  if (bots.length === 0) return;
-  const group = document.createElement("optgroup");
-  group.label = label;
-  group.dataset.analysisOnly = "true";
-  for (const bot of bots) {
-    const option = document.createElement("option");
-    option.value = bot.id;
-    option.textContent = bot.label;
-    group.append(option);
+  for (const selectId of ["analysis-bot", "left-bot", "right-bot"]) {
+    const select = elements[selectId], inMatch = selectId !== "analysis-bot";
+    select.querySelector("optgroup[data-analysis-only]")?.remove();
+    const offered = inMatch ? bots.filter((bot) => bot.inputMatch === true) : bots;
+    if (offered.length === 0) continue;
+    const group = document.createElement("optgroup");
+    group.label = label;
+    group.dataset.analysisOnly = "true";
+    for (const bot of offered) {
+      const option = document.createElement("option");
+      option.value = bot.id;
+      option.textContent = bot.label;
+      if (inMatch) {
+        option.dataset.inputOnly = "true";
+        INPUT_SUPPORTED_TYPES.add(bot.id);
+      }
+      group.append(option);
+    }
+    select.append(group);
   }
-  select.append(group);
+}
+
+/* Leaving the real-time path with a bot that plays nowhere else: the side goes
+   back to its last other bot, and the reason stands where the path is chosen. */
+function leaveInputOnlyBots() {
+  const left = [];
+  for (const side of inputModeSelected() ? [] : BOT_SIDES) {
+    const select = elements[`${side}-bot`], bot = botCapabilities.get(select.value);
+    if (bot?.inputMatch !== true) continue;
+    select.value = ordinaryMatchBots[select.id];
+    left.push(`${sideName(side)} を ${shortBotLabel(botLabelFor(select.value))} に戻しました（${bot.label} は実時間 .ttrm の対戦だけで使えます）`);
+    renderBotSettingsSummary(side);
+  }
+  elements["match-experiment-note"].hidden = left.length === 0;
+  elements["match-experiment-note"].textContent = left.join("。");
+  if (left.length > 0) { renderMatchKeyLine(); renderMatchRunButton(); }
 }
 
 function analyzeNeighbour(direction) {
@@ -2211,7 +2266,11 @@ function startHumanGame(view) {
     pending: false,
     turnStartedAtMs: 0,
     refereeBoard: player.board,
+    // Right after a clear a blocked piece rises until it fits (clutch).
+    lastWasClear: player.lastWasClear,
     stallPenaltyRows: 0,
+    // The penalty rows under the board when the HOLD of this turn was used.
+    holdPenaltyRows: 0,
     nonPenaltyLocks: 0,
   };
   spawnHumanPiece();
@@ -2221,37 +2280,39 @@ function startHumanGame(view) {
    else can move that board: incoming garbage is only tanked by the lock itself,
    so an opponent's step never invalidates the piece being moved. */
 function adoptHumanView(view, { penaltyLock = false } = {}) {
-  if (human === null) return false;
+  if (human === null) return;
   const player = view.bots.find((bot) => bot.id === human.side);
-  if (!penaltyLock) {
-    human.nonPenaltyLocks = (human.nonPenaltyLocks + 1) % 5;
-    if (human.nonPenaltyLocks === 0 && human.stallPenaltyRows > 0) human.stallPenaltyRows -= 1;
-  }
+  const penalty = penaltyAfterLock(penaltyLock);
+  human.nonPenaltyLocks = penalty.nonPenaltyLocks;
+  human.stallPenaltyRows = penalty.rows;
   human.refereeBoard = player.board;
-  human.board = projectStallPenaltyRows(human.refereeBoard, human.stallPenaltyRows);
-  if (human.board === null) throw new Error("STALL PENALTY line overflowed the board");
+  // No room for the penalty rows is a loss, which the host has said in this same view.
+  human.board = projectStallPenaltyRows(human.refereeBoard, human.stallPenaltyRows) ?? human.refereeBoard;
+  human.lastWasClear = player.lastWasClear;
   human.queue = [player.current, ...player.next];
   human.hold = player.hold;
   human.pending = false;
   human.active = null;
   if (view.outcome.complete) {
     requestHumanRender();
-    return false;
-  }
-  if (human.stallPenaltyRows > 0 &&
-      stallPenaltyProjectionTopsOut(human.refereeBoard, human.stallPenaltyRows)) {
-    human.pending = true;
-    requestHumanRender();
-    return true;
+    return;
   }
   spawnHumanPiece();
-  return false;
+}
+
+/* The penalty rows once a lock of this turn is played: every fifth lock that was not forced gives one row back. */
+function penaltyAfterLock(penaltyLock) {
+  const { nonPenaltyLocks, stallPenaltyRows: rows } = human;
+  if (penaltyLock) return { nonPenaltyLocks, rows };
+  const locks = (nonPenaltyLocks + 1) % 5;
+  return { nonPenaltyLocks: locks, rows: locks === 0 && rows > 0 ? rows - 1 : rows };
 }
 
 function spawnHumanPiece() {
   const piece = human.queue[0] ?? null;
   human.holdUsed = false;
-  human.active = piece === null ? null : spawnPlacement(placementGeometry, human.board, piece, false);
+  human.holdPenaltyRows = 0;
+  human.active = piece === null ? null : spawnPlacement(placementGeometry, human.board, piece, false, human.lastWasClear);
   /* The stall penalty budget belongs to the turn rather than to the piece on
      screen. Only a turn starting here restarts it, which is what keeps HOLD
      from buying more time: swapping the piece leaves this reading alone. */
@@ -2320,14 +2381,18 @@ function humanHold() {
   const current = human.queue[0];
   const incoming = human.hold ?? human.queue[1] ?? null;
   if (incoming === null) return;
-  const placement = spawnPlacement(placementGeometry, human.board, incoming, true);
-  if (placement === null) return;
+  const placement = spawnPlacement(placementGeometry, human.board, incoming, true, human.lastWasClear);
+  if (placement === null) {
+    void submitHumanTopOut({ usedHold: true });
+    return;
+  }
   human.queue = human.hold === null
     ? human.queue.slice(1)
     : [incoming, ...human.queue.slice(1)];
   human.hold = current;
   human.active = placement;
   human.holdUsed = true;
+  human.holdPenaltyRows = human.stallPenaltyRows;
   playHumanSound("hold");
   pieceRepeat.cutDas(humanHandling(humanControls).dcdFrames);
   requestHumanRender();
@@ -2385,30 +2450,32 @@ function applyStallLock() {
   if (matchSeries.config.stallLock.penalty === "penalty-line") {
     const nextRows = human.stallPenaltyRows + 1;
     const board = projectStallPenaltyRows(human.refereeBoard, nextRows);
-    const active = { ...human.active, y: human.active.y + 1 };
-    if (board === null) {
-      handleMatchError(new Error("STALL PENALTY line overflowed the board"));
-      return;
-    }
     human.stallPenaltyRows = nextRows;
-    human.board = board;
-    human.active = active;
-    if (stallPenaltyProjectionTopsOut(human.refereeBoard, nextRows)) {
-      human.pending = true;
-      requestHumanRender();
-      void submitHumanPenaltyTopOut();
+    if (board !== null) human.board = board;
+    // The host weighs the piece this turn began with on the raised board (src-js/gui-match-locks.mjs).
+    const turnPiece = human.holdUsed ? human.hold : human.queue[0];
+    if (board === null || spawnPlacement(placementGeometry, board, turnPiece, false, human.lastWasClear) === null) {
+      void submitHumanTopOut();
       return;
     }
-    if (!isPlaceable(placementGeometry, board, active)) {
-      handleMatchError(new Error("STALL PENALTY line blocked the active piece"));
+    // The piece rises with its board. At the top of the 40 rows it stays where the player has it and the board comes up to it;
+    // once the board reaches it, it comes out again.
+    const { active } = human;
+    const fitting = (placement) => isPlaceable(placementGeometry, board, placement) ? placement : null;
+    const kept = fitting({ ...active, y: active.y + 1 }) ?? fitting(active)
+      ?? spawnPlacement(placementGeometry, board, active.piece, human.holdUsed, human.lastWasClear);
+    if (kept === null) {
+      // Only the piece of a HOLD gets here, for the piece of the turn has a spawn: the host weighs that HOLD.
+      void submitHumanTopOut({ usedHold: true });
       return;
     }
+    human.active = kept;
     human.turnStartedAtMs = readMatchClock(matchClock, performance.now());
     requestHumanRender();
     armStallLock();
     return;
   }
-  const forced = stallLockPlacement(placementGeometry, human.board, human.active);
+  const forced = stallLockPlacement(placementGeometry, human.board, human.active, human.lastWasClear);
   // No spawn placement left means the board is already topped out; the ordinary
   // spawn path owns that, so there is nothing for this deadline to lock.
   if (forced === null) return;
@@ -2443,6 +2510,8 @@ async function submitHumanLock(landed, { penaltyLock = false } = {}) {
       body: JSON.stringify({
         placement: lockSubmission(unprojectStallPenaltyPlacement(landed, human.stallPenaltyRows)),
         lockFrame: currentHumanLockFrame(),
+        penaltyRows: human.holdPenaltyRows,
+        penaltyRowsAfterLock: penaltyAfterLock(penaltyLock).rows,
       }),
     });
     const body = await response.json();
@@ -2453,9 +2522,8 @@ async function submitHumanLock(landed, { penaltyLock = false } = {}) {
     if (generation !== matchGeneration) return;
     if (body.outcome.complete && !matchRunning) return;
     renderMatch(body);
-    const penaltyTopOut = adoptHumanView(body, { penaltyLock });
+    adoptHumanView(body, { penaltyLock });
     if (body.outcome.complete) finishSeriesGame(body);
-    else if (penaltyTopOut) await submitHumanPenaltyTopOut();
     // A turn match has no standing opponent schedule: the turn this lock just
     // handed over is what asks the opponent to play.
     else if (turnMatchActive()) scheduleHumanMatchBotStep(body);
@@ -2488,7 +2556,7 @@ function renderHumanField() {
     }
     addOverlayPiece(overlay, pieceCells(placementGeometry, human.active), piece, false);
   }
-  renderMatchField(elements[`match-${human.side}-field`], human.board, [], overlay);
+  renderMatchField(elements[`match-${human.side}-field`], human.board, [], overlay, { rows: MATCH_FIELD_ROWS });
   renderMini(elements[`match-${human.side}-hold`], human.hold);
   renderNextList(elements[`match-${human.side}-next`], human.queue.slice(1, 6));
 }
@@ -2509,7 +2577,7 @@ function stopHumanPlay(view = null, { preserveHumanBoard = false } = {}) {
   // final projected board for a penalty top-out instead of repainting those
   // rows away as soon as the terminal server view arrives.
   renderMatchField(elements[`match-${side}-field`], terminalBoard ?? player.board,
-    terminalBoard === null ? player.lastPlaced : []);
+    terminalBoard === null ? player.lastPlaced : [], null, { rows: MATCH_FIELD_ROWS });
   renderMini(elements[`match-${side}-hold`], player.hold);
   renderNextList(elements[`match-${side}-next`], player.next.slice(0, 5));
 }
@@ -2558,21 +2626,23 @@ function handleHumanKeyDown(event) {
   startHumanAction(action);
 }
 
-async function submitHumanPenaltyTopOut() {
+/* The player cannot play on: a STALL PENALTY row left the piece of this turn no spawn, or (`usedHold`) the piece their HOLD
+   brings out has none. The host checks it on its own board. */
+async function submitHumanTopOut({ usedHold = false } = {}) {
   cancelStallLock();
   if (human === null) return;
   human.pending = true;
   requestHumanRender();
   const generation = matchGeneration;
   try {
-    const response = await fetch("/api/match/human-penalty-topout", {
+    const response = await fetch("/api/match/human-topout", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ penaltyRows: human.stallPenaltyRows }),
+      body: JSON.stringify({ penaltyRows: human.stallPenaltyRows, usedHold }),
     });
     const body = await response.json();
     if (!response.ok && body.error === "match-complete") return;
-    if (!response.ok) throw new Error(body.error ?? "STALL PENALTY top-out rejected");
+    if (!response.ok) throw new Error(body.error ?? "player top-out rejected");
     if (generation !== matchGeneration || !matchRunning) return;
     renderMatch(body);
     finishSeriesGame(body);
@@ -3385,7 +3455,7 @@ async function finishSeriesGame(view) {
     cancelInputPump();
     clearInputEvents();
   }
-  const preservePenaltyBoard = view.outcome.reason === "top-out" &&
+  const preservePenaltyBoard = ["top-out", "hold-top-out"].includes(view.outcome.reason) &&
     (human?.stallPenaltyRows ?? 0) > 0;
   // renderMatch() normally paints on the next animation frame. If the local
   // penalty board were painted first, that queued terminal view would run
@@ -3542,7 +3612,7 @@ function renderMatchPreLockPreview(view) {
     const move = canonicalPlacementToGuiMove(preview.placement);
     const overlay = new Map();
     addOverlayPiece(overlay, placementCells(move), move.location.type, true);
-    renderMatchField(elements[`match-${bot.id}-field`], preview.board, [], overlay);
+    renderMatchField(elements[`match-${bot.id}-field`], preview.board, [], overlay, { rows: MATCH_FIELD_ROWS });
   }
 }
 
@@ -3741,7 +3811,7 @@ function renderMatchName(side, botType) {
   elements[`match-${side}-metrics-name`].textContent = `${sideName(side)} ${name}`;
 }
 
-/* "Sold Slear 1.6 — PPS-band RG-CB re-rank (current champion)" is Sold Slear 1.6.
+/* "Sold Slear 1.7 — real spawn entry and spawn block-out root (current champion)" is Sold Slear 1.7.
    The CC2 lines share their first words, so those keep what tells them apart. */
 function shortBotLabel(label) {
   const plain = label.replace(/ \((?:deterministic port|former champion|current champion)\)/, "");
@@ -3906,8 +3976,9 @@ function matchResultView(series) {
   const names = matchPlayerNames();
   const [won, lost] = winnerBotId === "left" ? [series.leftWins, series.rightWins] : [series.rightWins, series.leftWins];
   const loser = winnerBotId === "left" ? "right" : "left";
-  const cause = !/top-?out/.test(reason ?? "") ? null
-    : `${humanSide === null ? sideName(loser) : loser === humanSide ? "自分" : "相手"}のトップアウト`;
+  const how = /top-?out/.test(reason ?? "") ? "トップアウト" : reason === "no-suggested-move" ? "手なし" : null;
+  const cause = how === null ? null
+    : `${humanSide === null ? sideName(loser) : loser === humanSide ? "自分" : "相手"}の${how}`;
   return { state: "finished", label: "対戦終了", title: `${names[winnerBotId]} の勝ち ${won} – ${lost}`,
     detail: [`最後はラウンド${series.completed}`, Number.isFinite(elapsedMs) ? `${(elapsedMs / 1000).toFixed(1)}秒` : null, cause]
       .filter((part) => part !== null).join(" · ") };
@@ -4233,9 +4304,8 @@ function showReplayTab() {
 function renderEmptyMatchFields() {
   for (const side of BOT_SIDES) {
     const field = elements[`match-${side}-field`];
-    field.classList.toggle("input-spawn-field", inputModeSelected());
     const board = Array.from({ length: 40 }, () => Array(10).fill(null));
-    renderMatchField(field, board, [], null, { rows: inputModeSelected() ? 23 : 20 });
+    renderMatchField(field, board, [], null, { rows: MATCH_FIELD_ROWS });
     renderMatchMetrics(side, EMPTY_MATCH_METRICS, 0);
   }
 }
@@ -4387,9 +4457,11 @@ function syncInputBotOptions() {
       const inputRoute = inputMode && option.dataset.inputUnavailable !== undefined;
       const unavailable = (inputRoute ? option.dataset.inputUnavailable : option.dataset.unavailable) === "true";
       const inadmissible = inputMode && !inputBotAdmitted(side, option.value);
-      option.disabled = unavailable || inadmissible;
+      const inputOnly = !inputMode && option.dataset.inputOnly === "true";
+      option.disabled = unavailable || inadmissible || inputOnly;
       option.title = inadmissible && !unavailable
         ? "TTRM INPUT では使えません（実入力の対応Botではありません）"
+        : inputOnly && !unavailable ? "固定探索 .json では使えません（実時間 .ttrm の対戦だけで使えます）"
         : (inputRoute ? option.dataset.inputReason : option.dataset.reason) ?? "";
     }
   }
@@ -4609,11 +4681,12 @@ function renderTurnIndicator() {
 }
 
 /* A board that topped out is dimmed for as long as its round stays on screen,
-   in every match. The legacy view flags each side; an INPUT view names only the
-   winner of a top-out, so every other side is the one that topped out. */
+   in every match. The legacy view flags each side by its last lock; an INPUT view, a
+   blocked HOLD and a player's own claim name only the winner, so every other side is
+   the one that topped out. */
 function renderToppedOutFields(view) {
   const toppedOut = new Set();
-  if (view?.outcome?.reason === "top-out") {
+  if (["top-out", "hold-top-out"].includes(view?.outcome?.reason)) {
     const flagged = view.bots.filter((bot) => bot.toppedOut === true);
     for (const bot of flagged.length > 0 ? flagged : view.bots.filter((bot) => bot.id !== view.outcome.winnerBotId)) {
       toppedOut.add(bot.id);
@@ -4626,8 +4699,9 @@ function renderToppedOutFields(view) {
     const winner = view?.outcome?.complete === true ? view.outcome.winnerBotId ?? null : undefined;
     const result = elements[`match-${id}-result`];
     setNodeText(result, winner === undefined ? ""
-      : winner === id ? "WIN" : winner === null ? "DRAW" : toppedOut.has(id) ? "TOP OUT" : "");
-    result.dataset.result = ({ WIN: "win", DRAW: "none", "TOP OUT": "lose" })[result.textContent] ?? "";
+      : winner === id ? "WIN" : winner === null ? "DRAW" : toppedOut.has(id) ? "TOP OUT"
+        : view.outcome.reason === "no-suggested-move" ? "NO MOVE" : "");
+    result.dataset.result = ({ WIN: "win", DRAW: "none", "TOP OUT": "lose", "NO MOVE": "lose" })[result.textContent] ?? "";
   }
 }
 
@@ -4752,7 +4826,6 @@ function paintMatchView(view) {
   renderMatchStatus();
   for (const bot of view.bots) {
     const side = bot.id;
-    elements[`match-${side}-field`].classList.toggle("input-spawn-field", inputModeActive());
     renderMatchName(side, bot.type);
     elements[`match-${side}-stats`].textContent = `${bot.stats.attack} ATK · ${bot.stats.garbageCancelled} CNL · ${bot.stats.garbageSent} SENT · ${bot.stats.garbageReceived} RECV`;
     renderInputExecutionTooltip(side, bot.inputExecution && bot.type !== "human" ? bot.inputExecution : null);
@@ -4770,7 +4843,7 @@ function paintMatchView(view) {
     if (inputModeActive()) {
       renderInputMatchSide(bot);
     } else if (human === null || human.side !== side) {
-      renderMatchField(elements[`match-${side}-field`], bot.board, bot.lastPlaced);
+      renderMatchField(elements[`match-${side}-field`], bot.board, bot.lastPlaced, null, { rows: MATCH_FIELD_ROWS });
       renderMini(elements[`match-${side}-hold`], bot.hold);
       renderNextList(elements[`match-${side}-next`], bot.next.slice(0, 5));
     }
@@ -4782,11 +4855,9 @@ function paintMatchView(view) {
 }
 
 function renderInputMatchSide(bot) {
-  // Engine spawns at y=21..22. Include the buffer so HOLD/lock successors
-  // appear immediately instead of remaining invisible until gravity lowers them.
   const overlay = inputPieceOverlay(bot.board, bot.activeCells, bot.current,
     bot.type !== "human" || humanHandling(humanControls).ghost);
-  renderMatchField(elements[`match-${bot.id}-field`], bot.board, bot.lastPlaced, overlay, { rows: 23 });
+  renderMatchField(elements[`match-${bot.id}-field`], bot.board, bot.lastPlaced, overlay, { rows: MATCH_FIELD_ROWS });
   renderMini(elements[`match-${bot.id}-hold`], bot.hold);
   renderNextList(elements[`match-${bot.id}-next`], bot.next.slice(0, 5));
 }

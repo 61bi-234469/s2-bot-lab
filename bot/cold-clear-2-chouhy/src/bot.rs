@@ -37,6 +37,7 @@ impl Default for BotConfig {
 #[derive(Debug)]
 pub struct BotOptions {
     pub input_candidates: bool,
+    pub real_spawn_entry: bool,
     pub speculate: bool,
     pub config: Arc<BotConfig>,
 }

@@ -2,19 +2,26 @@
 // is chosen. The one place that ties answers to leaves: the page's worker gives it the network, the test a stand-in.
 import { POLICY, ROW } from "./nn-network-rows.mjs";
 
-/** The search of every move here; in the short form that a request carries, ARM. */
+/** The search of every move here; in the short form that a request carries, ARM. A match may ask for another number of visits. */
 export const SETTINGS = Object.freeze({ visits: 500, c: 0.7, leaves: 8 });
-export const ARM = `s:${SETTINGS.c}:${SETTINGS.visits}:${SETTINGS.leaves}`;
-
-const now = () => performance.now();
+export const armOf = (visits) => `s:${SETTINGS.c}:${visits}:${SETTINGS.leaves}`;
+export const ARM = armOf(SETTINGS.visits);
+/** The time of a match does not end a search with fewer visits than this. */
+export const LEAST_VISITS = 32;
 
 /**
  * The module of these bytes, with no imports. `search(request, answer)` makes one move: `request` is that of
  * nn-analysis-request.mjs, `answer(rows, count)` gives `{ value, policy }` for `count` rows of 224 bytes, one value and
  * 5,760 logits a row, and may say in `spent` which of its milliseconds were the `network`'s and which `glue`. One move at
  * a time.
+ *
+ * `live` is for a move of a real-time match, and changes nothing without it. Its `visits` stand in place of those of
+ * SETTINGS. After each call of the network whose answers are all in the search, `progress(visits)` is told, the search ends
+ * with `{ cancelled: true }` when `stopped()` says so, and it ends with the best move so far (`cut`) when another call as
+ * long as the longest one of this move would not end within `ms` milliseconds of `since` (null: no limit). Leaves that wait are
+ * always answered first, by the network. A board the search has no place for is `{ cannotHandle }`.
  */
-export async function openSearch(bytes) {
+export async function openSearch(bytes, now = () => performance.now()) {
   const { instance: { exports: wasm } } = await WebAssembly.instantiate(bytes, {});
   const encoder = new TextEncoder(), decoder = new TextDecoder();
   let spent = {};
@@ -50,18 +57,27 @@ export async function openSearch(bytes) {
   };
 
   return {
-    async search(request, answer) {
+    async search(request, answer, live = null) {
       const started = now(), parts = spent = { network: 0, search: 0, glue: 0 };
-      said(call("search_start", timed("glue", () => encoder.encode(JSON.stringify({ ...request, ...SETTINGS })))));
-      for (;;) {
-        const response = call("search_leaves"), leaves = timed("glue", () => leavesOf(response));
+      const settings = live === null ? SETTINGS : { ...SETTINGS, visits: live.visits, live: true };
+      const refused = said(call("search_start", timed("glue", () => encoder.encode(JSON.stringify({ ...request, ...settings })))));
+      if (refused !== null) return refused;
+      let longest = 0, cut = false;
+      while (!cut) {
+        const from = now(), response = call("search_leaves"), leaves = timed("glue", () => leavesOf(response));
         if (leaves.count === 0) break;
         const answers = await answer(leaves.rows, leaves.count);
         for (const [part, ms] of Object.entries(answers.spent ?? {})) parts[part] += ms;
-        said(call("search_supply", timed("glue", () => packed(answers, leaves))));
+        const visits = said(call("search_supply", timed("glue", () => packed(answers, leaves))));
+        if (live === null) continue;
+        live.progress(visits);
+        if (await live.stopped()) return { cancelled: true };
+        const at = now();
+        longest = Math.max(longest, at - from);
+        cut = live.ms !== null && visits >= Math.min(LEAST_VISITS, live.visits) && visits < live.visits && live.since + live.ms - at < longest;
       }
-      const result = said(call("search_result"));
-      return { ...result, ms: { total: now() - started, ...parts } };
+      const result = said(call(cut ? "search_cut" : "search_result"));
+      return { ...result, ...(live !== null && { cut }), ms: { total: now() - started, ...parts } };
     },
     /** The module's own stand-in for the network, in the network's shape. Checks only. */
     standIn(rows, count) {

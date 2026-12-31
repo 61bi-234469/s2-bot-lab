@@ -322,7 +322,7 @@ test("champion INPUT match locks the WASM F14 core selection, also under incomin
       await new Promise((resolveWait) => setTimeout(resolveWait, 2));
     }
     assert.ok(view.bots.every((bot) => bot.stats.turns >= 20), JSON.stringify(view.bots.map((bot) => bot.stats.turns)));
-    const gatedProfile = createChampionBaseProfile();
+    const gatedProfile = createChampionProfile(defaultBotParameters("cc2-s2-champion"));
     assert.ok(decisions.every(({ payload }) => canonicalize(payload.profile) === canonicalize(gatedProfile)));
     assert.ok(decisions.some(({ payload }) => payload.request.selector.incoming.pendingRows > 0), "a decision saw incoming rows");
     const pose = (placement) => [placement.piece, placement.rotation, placement.x, placement.y, placement.usedHold];
@@ -377,9 +377,9 @@ test("champion INPUT match locks the WASM F14 core selection, also under incomin
 });
 
 test("local F14-core engine ids carry a base-profile digest, so gated profiles sharing a profileId differ", () => {
-  // Sold Slear 1.5 and 1.6 run Sold Slear 1.4's profile (they differ only in TTRM INPUT), so only those three share a
-  // digest; the local server names them by different roles.
-  const shared = ["cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation"];
+  // Sold Slear 1.5, 1.6 and 1.7 run Sold Slear 1.4's base profile (they differ in TTRM INPUT, 1.7 also by the keys of REAL
+  // SPAWN), so only those four share a digest; the local server names them by different roles.
+  const shared = ["cc2-s2-champion-spsa-v11", "cc2-s2-champion-clear-speculation", "cc2-s2-champion-pps-band-auto"];
   const ids = F14_CORE_BOT_TYPES.filter((type) => !shared.includes(type)).map((type) => f14CoreEngineId("role", type));
   assert.equal(new Set(ids).size, ids.length);
   for (const type of shared) assert.equal(f14CoreEngineId("role", type), f14CoreEngineId("role", "cc2-s2-champion"));
@@ -390,7 +390,8 @@ test("local F14-core engine ids carry a base-profile digest, so gated profiles s
 });
 
 test("champion GUI parameters always build the gated leaf-conversion profile and request", () => {
-  const defaults = defaultBotParameters("cc2-s2-champion");
+  // Without the two keys of REAL SPAWN (tests-js/real-spawn-optin.test.mjs): the profile of Sold Slear 1.6.
+  const defaults = { ...defaultBotParameters("cc2-s2-champion"), realSpawnEnabled: false };
   const gatedBase = createChampionBaseProfile();
   assert.equal(canonicalize(createChampionProfile(defaults)), canonicalize(gatedBase));
   for (const seed of [1, 2, 3]) {

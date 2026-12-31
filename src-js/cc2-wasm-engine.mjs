@@ -82,13 +82,17 @@ function createSessionOn({ module, imports, exports, memory, config, normalizedS
       if (normalizedSelectionLimit === null && normalizedThinkMs === null) {
         throw new Error("SELECTION and THINK TIME cannot both be disabled");
       }
-      invoke({
+      const started = invoke({
         op: "start",
         config,
         searchSelectionLimit: normalizedSelectionLimit === null ? null : String(normalizedSelectionLimit),
         searchSeed: String(searchSeed),
         state,
       });
+      // As assertRealSpawnEntryKnown in cc2-bridge.mjs: a build from before the field would ignore it.
+      if (state?.real_spawn_entry === true && started?.real_spawn_entry !== true) {
+        throw new Error("this Cold Clear 2 WASM does not know REAL SPAWN (real_spawn_entry): build it again, or turn REAL SPAWN off");
+      }
       let suggestion;
       if (normalizedThinkMs === null) {
         suggestion = invoke({ op: "suggest" });

@@ -51,7 +51,7 @@ async function assertWithout(out, { files, said }, reason) {
   assert.deepEqual(withoutThreads(files), withoutThreads(SITE));
   assert.equal(existsSync(join(out, "nn")), false);
   const bots = await listedBy(out);
-  assert.equal(bots.length, 17);
+  assert.equal(bots.length, 18);
   assert.equal(bots.at(-1).id, "human");
   assert.equal(bots.some((bot) => bot.id === BOT_ID || bot.analysisOnly === true), false);
   assert.doesNotMatch(readFileSync(join(out, "wasm-manifest.json"), "utf8"), /"nn\//u);
@@ -61,6 +61,11 @@ function directory(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test("the workflow downloads the network that the build names", () => {
+  const [, named] = /NN_MODEL_SHA256 = "([0-9a-f]{64})"/u.exec(readFileSync("scripts/build-pages.mjs", "utf8"));
+  assert.ok(readFileSync(".github/workflows/pages.yml", "utf8").includes(`echo "${named}  ${NETWORK}" | sha256sum --check --strict`));
+});
 
 test("a build without the network removes whatever an earlier one left of the bot", { skip: missing(SITE_WASM) }, async (t) => {
   const dir = directory(t), out = join(dir, "site");
@@ -198,7 +203,7 @@ test("after a site with the bot, one without the network, onnxruntime-web, or wi
     assert.deepEqual(withoutThreads(files), withoutThreads([...SITE, ...NN]).sort());
     for (const file of files) assert.ok(statSync(join(out, file)).size <= HOST_FILE_LIMIT, `${file} is more than the host takes`);
     const bots = await listedBy(out);
-    assert.equal(bots.length, 18);
+    assert.equal(bots.length, 19);
     assert.deepEqual([bots.at(-1).id, bots.at(-1).analysisOnly, bots.at(-1).available], [BOT_ID, true, true]);
     assert.match(bots.at(-1).summary, /約 39〜43 MB/u);
     // onnxruntime-web is there as its package has it, with its license and the notices of what is built into it.

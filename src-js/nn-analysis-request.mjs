@@ -1,5 +1,6 @@
 // What a decision of the network's search may know of a position, and the engine placement of the move it answers with. One
-// implementation for every host of the experimental analysis bot: the local GUI's extension and the page of the static GUI.
+// implementation for every host of the experimental network bot: the local GUI's extension and the page of the static GUI, for
+// SINGLE ANALYSIS (`request`) and for a real-time match of the static GUI (`matchRequest`).
 // Pure functions without Node modules: this runs in the browser.
 import { cc2PieceLocationOrigin } from "./cc2-s2-adapter.mjs";
 import { SPINS, cellKey, engineLocks } from "./engine-locks.mjs";
@@ -8,10 +9,14 @@ import { resolvePlacementRules } from "./ruleset-profiles.mjs";
 import { projectS2AmountOnlyIncomingSnapshot } from "./s2-amount-only-incoming-snapshot.mjs";
 import { createPlacedTetromino } from "./triangle/placement-adapter.mjs";
 
-/** The bot on every host that offers it: for SINGLE ANALYSIS only, never a bot of a match or of INPUT. */
+/** The bot on every host that offers it, and its name where it is for SINGLE ANALYSIS alone (its name in matches is in src-js/bot-parameters.mjs). */
 export const BOT_ID = "nn-screen-o", BOT_LABEL = "Nold Nlear（実験・局面分析のみ）";
-/** The engine plays 500 locks at most, and the search's multiplier table ends shortly after. */
+/** The letter of its network that sees the opponent's screen, in every message that names it. The id above is only a name: its letter is that of the first network. */
+export const SCREEN_NETWORK = "Q";
+/** An analysed position: the engine plays 500 locks at most, and the search's multiplier table ends shortly after. */
 export const MAX_PIECES = 499;
+/** What a match tells the search as its number of locks (`matchClock`). */
+export const MATCH_CLOCK = Object.freeze({ flatFrames: 10_800, flatPieces: 180, most: 480 });
 const OBSERVATION = "s2-opponent-screen-observation/1", PIECES = "IOTLJSZ", FRAMES_PER_LOCK = 60;
 const RUST_ROTATIONS = [["north", "spawn"], ["west", "left"], ["south", "reverse"], ["east", "right"]];
 
@@ -35,13 +40,8 @@ export function questionState(guiState) {
   return guiStateToCanonical(guiState);
 }
 
-/**
- * Why a handed-over screen may not be used, or null when it may. It has to be the observation's own form with nothing
- * added, and it has to be the screen of the frame the turn was decided in: `decisionFrame`, which lies before the
- * position's own frame (the frame of the analysed lock). The page builds both with src-js/replay/replay-opponent-screen.mjs;
- * this check keeps a stale or mismatched pair out and cannot prove more than that.
- */
-export function screenRefusal(screen, decisionFrame, positionFrame) {
+/** Why an object is not an observation of the opponent's screen, or null when it is one: its own form with nothing added. */
+function formRefusal(screen) {
   if (screen === null || screen === undefined) return "no screen";
   if (!keys(screen, ["id", "frame", "board", "current", "hold", "next", "pendingRows", "b2b", "combo"]) || screen.id !== OBSERVATION) return "not the observation's form";
   if (!keys(screen.current, ["piece", "cells"]) || !piece(screen.current.piece) || !Array.isArray(screen.current.cells)) return "current piece";
@@ -49,9 +49,27 @@ export function screenRefusal(screen, decisionFrame, positionFrame) {
   if (screen.hold !== null && !piece(screen.hold)) return "hold";
   if (!Array.isArray(screen.next) || screen.next.length !== 5 || !screen.next.every(piece)) return "next";
   if (!count(screen.pendingRows) || !count(screen.b2b) || !count(screen.combo)) return "counts";
+  return null;
+}
+
+/**
+ * Why a handed-over screen may not be used, or null when it may. It has to be the observation's own form with nothing
+ * added, and it has to be the screen of the frame the turn was decided in: `decisionFrame`, which lies before the
+ * position's own frame (the frame of the analysed lock). The page builds both with src-js/replay/replay-opponent-screen.mjs;
+ * this check keeps a stale or mismatched pair out and cannot prove more than that.
+ */
+export function screenRefusal(screen, decisionFrame, positionFrame) {
+  const form = formRefusal(screen);
+  if (form !== null) return form;
   if (!Number.isSafeInteger(decisionFrame) || decisionFrame < 0 || screen.frame !== decisionFrame) return "not the decision frame's screen";
   if (!Number.isSafeInteger(positionFrame) || decisionFrame >= positionFrame) return "not before the position";
   return null;
+}
+
+/** The same for a piece of a match asked about in `requestFrame`: the referee shows both in one frame, and a screen of a later
+ *  one may not be read. */
+export function matchScreenRefusal(screen, requestFrame) {
+  return formRefusal(screen) ?? (count(screen.frame) && screen.frame <= requestFrame ? null : "later than the request");
 }
 
 /** An opponent for a position that has none: an empty field, no attack and no chain, with the pieces of the asking player,
@@ -60,12 +78,23 @@ function assumedOpponent(current, next) {
   return { board: [], current: { piece: current }, hold: null, next: next.slice(0, 5), pendingRows: 0, b2b: 0, combo: 0 };
 }
 
+/** The one place that writes a request, field by field: `own` is the asking player, `s` the opponent's screen or null. */
+function line({ arm, pieces, sent, own, s }) {
+  return {
+    arm, pieces, opponentB2b: s === null ? 0 : s.b2b, sent,
+    before: { cells: own.cells.replace(/_+$/u, ""), queue: [own.current, ...own.next].join(""), hold: own.hold,
+      holdAvailable: true, b2b: own.b2b, combo: own.combo, pendingRows: own.pendingRows, dueThisLockRows: own.dueThisLockRows },
+    ...(s !== null && { opponent: { id: OBSERVATION, frame: pieces * FRAMES_PER_LOCK, board: [...s.board], current: { piece: s.current.piece, cells: [] },
+      hold: s.hold, next: [...s.next], pendingRows: s.pendingRows, b2b: s.b2b, combo: s.combo } }),
+  };
+}
+
 /**
  * The request line of one position for the search `arm` names, without its id: `{ request, network, refusal }`. `network`
- * is "O" when the screen goes along and "A" when it does not; `refusal` then says why. Own incoming garbage goes as two row counts, the
+ * is SCREEN_NETWORK when the screen goes along and "A" when it does not; `refusal` then says why. Own incoming garbage goes as two row counts, the
  * opponent as the observation with its frame set to the lock clock that the search expects (pieces * 60), after the
- * real frames were compared above. With `assumeOpponent` a position without a screen gets the assumed one above, so network
- * O answers it too: `assumed` is then true. A screen that was handed over and refused is never replaced.
+ * real frames were compared above. With `assumeOpponent` a position without a screen gets the assumed one above, so that
+ * network answers it too: `assumed` is then true. A screen that was handed over and refused is never replaced.
  */
 export function request({ state, opponentScreen = null, decisionFrame = null, arm, assumeOpponent = false }) {
   const pieces = state.time.piecesPlaced;
@@ -79,13 +108,42 @@ export function request({ state, opponentScreen = null, decisionFrame = null, ar
   const assumed = assumeOpponent && (opponentScreen === null || opponentScreen === undefined) && next.length >= 5;
   const refusal = assumed ? null : screenRefusal(opponentScreen, decisionFrame, state.time.logicalFrame);
   const s = assumed ? assumedOpponent(state.pieces.current, next) : opponentScreen;
-  return { network: refusal === null ? "O" : "A", refusal, assumed, request: {
-    arm, pieces, opponentB2b: refusal === null ? s.b2b : 0, sent: Array(8).fill(0),
-    before: { cells: state.board.cells.replace(/_+$/u, ""), queue: [state.pieces.current, ...next].join(""), hold,
-      holdAvailable: true, b2b: state.chain.b2b, combo: state.chain.combo, pendingRows: incoming.pendingRows, dueThisLockRows: incoming.dueThisLockRows },
-    ...(refusal === null && { opponent: { id: OBSERVATION, frame: pieces * FRAMES_PER_LOCK, board: [...s.board], current: { piece: s.current.piece, cells: [] },
-      hold: s.hold, next: [...s.next], pendingRows: s.pendingRows, b2b: s.b2b, combo: s.combo } }),
-  } };
+  return { network: refusal === null ? SCREEN_NETWORK : "A", refusal, assumed, request: line({ arm, pieces, sent: Array(8).fill(0),
+    own: { cells: state.board.cells, current: state.pieces.current, next, hold, b2b: state.chain.b2b, combo: state.chain.combo, ...incoming },
+    s: refusal === null ? s : null }) };
+}
+
+/**
+ * The number of locks a match tells the search, whose clock is that number times 60 frames: the one with which it works out the
+ * garbage multiplier the referee has. Up to 180 seconds both have 1.0; later it is the whole seconds of the round, whose
+ * multiplier is within a second's rise (0.008) of the referee's; from 8 minutes on it stays that of 8 minutes, so that the
+ * search never comes near the end of its table. With TIME PROGRESSION off nothing rises.
+ */
+export function matchClock({ frame, pieces, timeProgression }) {
+  if (!count(frame) || !count(pieces) || typeof timeProgression !== "boolean") throw new Error("a match clock needs its frame, its locks and its time rule");
+  if (!timeProgression || frame <= MATCH_CLOCK.flatFrames) return Math.min(pieces, MATCH_CLOCK.flatPieces);
+  return Math.min(Math.floor(frame / FRAMES_PER_LOCK), MATCH_CLOCK.most);
+}
+
+/**
+ * The request line of the piece a player of a match has to place: `{ request, assumed, refusal }`, with the fields of an
+ * analysed position and no other. `decision` is the player's own amount-only decision state (its incoming rows as the lock
+ * will meet them), `opponentScreen` the referee's observation of the opponent in the same frame, `sent` the rows that the
+ * player's last eight locks sent after cancelling, newest first. A screen that is missing or may not be read is replaced by
+ * the assumed opponent of an analysis: `refusal` then says why.
+ */
+export function matchRequest({ decision, opponentScreen = null, sent, timeProgression, arm }) {
+  const { board, pieces: { current, hold, known, holdAvailable }, chain, lockTime, incoming } = decision;
+  if (holdAvailable !== true) throw new Error("この bot は HOLD が使える局面だけを扱います");
+  const next = known.slice(0, 14);
+  if (!piece(current) || !(hold === null || piece(hold)) || !next.every(piece) || next.length < 5 || !cells(board.cells)
+    || ![chain.b2b, chain.combo, incoming.pendingRows, incoming.dueThisLockRows].every(count)) throw new Error(MALFORMED);
+  if (!Array.isArray(sent) || sent.length !== 8 || !sent.every(count)) throw new Error("a match request needs the rows of the last eight locks");
+  const refusal = matchScreenRefusal(opponentScreen, lockTime.logicalFrame);
+  return { refusal, assumed: refusal !== null, request: line({ arm, sent: [...sent],
+    pieces: matchClock({ frame: lockTime.logicalFrame, pieces: lockTime.piecesPlaced, timeProgression }),
+    own: { cells: board.cells, current, next, hold, b2b: chain.b2b, combo: chain.combo, pendingRows: incoming.pendingRows, dueThisLockRows: incoming.dueThisLockRows },
+    s: refusal === null ? opponentScreen : assumedOpponent(current, next) }) };
 }
 
 const poseCells = new Map();

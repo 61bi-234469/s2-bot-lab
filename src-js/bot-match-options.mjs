@@ -6,6 +6,15 @@ export const DEFAULT_BOT_MATCH_OPTIONS = Object.freeze({
   maxTurns: 500,
 });
 
+/** The rule every GUI match outside TTRM INPUT ends by, as its settings and its save name it (src-js/match-terminal-rule.mjs). */
+export const GUI_MATCH_TERMINAL_RULE = "spawn-blockout-clutch/2";
+
+/** The rule a saved match ended by, from the `match` settings of the save. One without the name was played before the rule
+ * changed (2026-12-30), when a cell above row 20 ended a game. */
+export function savedTerminalRule(match) {
+  return match?.terminalRule ?? "visible-row-20/1";
+}
+
 export function normalizeBotMatchOptions(input = {}) {
   const fairComparison = booleanValue(input.fairComparison ?? DEFAULT_BOT_MATCH_OPTIONS.fairComparison, "fairComparison");
   return Object.freeze({
@@ -16,6 +25,7 @@ export function normalizeBotMatchOptions(input = {}) {
     maxTurns: input.maxTurns === null
       ? null
       : integerInRange(input.maxTurns ?? DEFAULT_BOT_MATCH_OPTIONS.maxTurns, 1, 10_000, "maxTurns"),
+    terminalRule: GUI_MATCH_TERMINAL_RULE,
   });
 }
 

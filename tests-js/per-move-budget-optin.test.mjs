@@ -15,7 +15,7 @@ const side = (input = {}) => normalizeBotParameters(TYPE, { ppsEnabled: true, pp
 const sorted = (object) => Object.fromEntries(Object.keys(object).sort().map((key) => [key, object[key]]));
 const CORE_WASM = new URL("../bot/cold-clear-2-s2/target/wasm32-unknown-unknown/release/cold_clear_2_s2.wasm", import.meta.url);
 
-test("PER-MOVE BUDGET is a default-off search opt-in of the current champion alone; FAIR turns it off", () => {
+test("PER-MOVE BUDGET is a default-off search opt-in of the current champion and Sold Slear 1.6 alone; FAIR turns it off", () => {
   assert.equal(PER_MOVE_BUDGET_PARAMETER.defaultValue, false);
   assert.equal(Object.hasOwn(defaultBotParameters(TYPE), "perMoveBudgetEnabled"), false);
   assert.equal(Object.hasOwn(side({ perMoveBudgetEnabled: false }), "perMoveBudgetEnabled"), false);

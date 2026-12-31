@@ -24,7 +24,7 @@ const OWN_PLACE = site === resolve(repo, "_site");
 const OUTPUT_MARKER = ".s2-pages-build", OUTPUT_MARKER_TEXT = "This directory is an output of scripts/build-pages.mjs, which replaces files in it.\n";
 /** The network of the experimental analysis bot, which is not in the repository: another file is never put into a site. */
 const NN_MODEL = option("nn-model", "target/nn-browser/public/net.onnx");
-const NN_MODEL_SHA256 = "2302d6522404d73197844320f5bbeecd9d0941b14821218d6c2157a5642a0838";
+const NN_MODEL_SHA256 = "97f0b75ea72b4b3e556b9d600d09ede758bc12c7ea1bac795b7cac1f6a966768";
 /** What computes it. Where package.json does not name it, it is a local part as well:
  *    npm install --no-save onnxruntime-web@1.31.1 */
 const NN_RUNTIME = option("nn-runtime", "node_modules/onnxruntime-web");
@@ -44,7 +44,6 @@ const shared = new Map([
   ["/shared/input-bot-contract.mjs", resolve(repo, "src-js/input-bot-contract.mjs")],
   ["/shared/bot-parameters.mjs", resolve(repo, "src-js/bot-parameters.mjs")],
   ["/shared/bot-match-options.mjs", resolve(repo, "src-js/bot-match-options.mjs")],
-  ["/shared/stall-penalty-topout.mjs", resolve(repo, "src-js/stall-penalty-topout.mjs")],
   ["/shared/pieces.mjs", resolve(repo, "src-js/replay/pieces.mjs")],
   ["/shared/replay-garbage.mjs", resolve(repo, "src-js/replay/replay-garbage.mjs")],
   ["/shared/replay-timeline.mjs", resolve(repo, "src-js/replay/replay-timeline.mjs")],

@@ -74,8 +74,8 @@ jobs:
           # The network of the experimental analysis bot (MIT, like this repository), a release asset. Another file than the
           # one this build names ends the build, and so does a site without the bot.
           mkdir -p target/nn-browser/public
-          curl --fail --location --silent --show-error --retry 3 --output target/nn-browser/public/net.onnx https://github.com/61bi-234469/s2-bot-lab/releases/download/nold-nlear-network-1/net.onnx
-          echo "2302d6522404d73197844320f5bbeecd9d0941b14821218d6c2157a5642a0838  target/nn-browser/public/net.onnx" | sha256sum --check --strict
+          curl --fail --location --silent --show-error --retry 3 --output target/nn-browser/public/net.onnx https://github.com/61bi-234469/s2-bot-lab/releases/download/nold-nlear-network-3/net.onnx
+          echo "97f0b75ea72b4b3e556b9d600d09ede758bc12c7ea1bac795b7cac1f6a966768  target/nn-browser/public/net.onnx" | sha256sum --check --strict
           # The notices of the components built into onnxruntime-web's WebAssembly files, which the site carries beside them.
           curl --fail --location --silent --show-error --retry 3 --output target/nn-browser/public/ThirdPartyNotices.txt https://raw.githubusercontent.com/microsoft/onnxruntime/v1.31.1/ThirdPartyNotices.txt
           echo "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3  target/nn-browser/public/ThirdPartyNotices.txt" | sha256sum --check --strict

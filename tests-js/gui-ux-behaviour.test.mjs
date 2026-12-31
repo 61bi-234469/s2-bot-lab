@@ -34,6 +34,11 @@ test("the compact bot line shows active limits, opt-ins and fair overrides", () 
   Object.assign(values, { ppsEnabled: false, thinkTimeEnabled: true, multithreadEnabled: true });
   app.renderBotSettingsSummary("left");
   assert.match(summary.textContent, /^2,048 SEL · 250 ms .*MULTITHREAD/);
+  // A default-on setting is named only while it is OFF.
+  values.realSpawnEnabled = false;
+  app.renderBotSettingsSummary("left");
+  assert.match(summary.textContent, / · REAL SPAWN OFF( ·|$)/);
+  values.realSpawnEnabled = true;
   assert.match(summary.title, /PPS OFF/);
   values.selectionEnabled = false;
   app.renderBotSettingsSummary("left");
@@ -213,7 +218,7 @@ test("the strip keeps the winner after a match, for a person and for two bots", 
 
 test("a board shows the short bot name and still tells the CC2 lines apart", () => {
   const app = run({}, "shortBotLabel");
-  assert.equal(app.shortBotLabel("Sold Slear 1.6 — PPS-band RG-CB re-rank (current champion)"), "Sold Slear 1.6");
+  assert.equal(app.shortBotLabel("Sold Slear 1.7 — real spawn entry and spawn block-out root (current champion)"), "Sold Slear 1.7");
   assert.equal(app.shortBotLabel("Raw CC2 — MinusKelvin upstream (deterministic port)"), "Raw CC2");
   assert.notEqual(app.shortBotLabel("CC2 — Chouhy"), app.shortBotLabel("CC2 + S2 — F14"));
 });

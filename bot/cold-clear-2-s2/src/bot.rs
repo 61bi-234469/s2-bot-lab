@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::data::{AdvanceError, GameState, Piece, Placement};
 use crate::f14_compat::{CompatError, select::RootObjectiveSession};
+use crate::movegen::{real_spawn_open, RootEntry};
 
 mod freestyle;
 mod evaluation_features;
@@ -281,6 +282,11 @@ pub struct BotConfig {
     /// Recover an empty root frontier through the hidden spawn buffer.
     #[serde(default, skip_serializing_if = "is_false")]
     pub enable_spawn_buffer_entry: bool,
+    /// `real_spawn_entry`: every search node enters at the spawn cells of the real
+    /// game (`RootEntry::RealSpawn`), a node whose controlled piece cannot spawn has no
+    /// moves, HOLD needs both pieces to spawn, and the 20-row root fallback is not used.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub enable_real_spawn_entry: bool,
     /// Penalize post-lock boards that obstruct remaining bag/HOLD spawn sources.
     #[serde(default, skip_serializing_if = "is_false")]
     pub enable_spawn_occupancy_eval: bool,
@@ -346,6 +352,11 @@ impl BotConfig {
         Ok(())
     }
 
+    /// Where the move generator enters at every search node.
+    pub fn movegen_entry(&self) -> RootEntry {
+        if self.enable_real_spawn_entry { RootEntry::RealSpawn } else { RootEntry::Normal }
+    }
+
     /// Resolve the edge-retention decision while preserving historical A0
     /// config behavior when the new split flags are both omitted.
     pub fn amount_top_out_edge_retention(&self) -> bool {
@@ -378,6 +389,10 @@ impl Default for BotConfig {
 pub struct BotOptions {
     pub speculate: bool,
     pub config: Arc<BotConfig>,
+    /// The root's HOLD is empty: `GameState::reserve` is the controlled piece and the queue's first piece the one
+    /// a HOLD swaps in. Only `enable_real_spawn_entry` reads it, and only at the root: a `GameState` does not
+    /// record whether its reserve is held, so deeper nodes count as HOLD full.
+    pub root_hold_empty: bool,
 }
 
 #[enum_dispatch]
@@ -419,6 +434,8 @@ impl Bot {
         let next = *self.queue.front().expect("Bot advance requires a queued piece");
         let mut current = self.current;
         current.try_advance_with_surge(next, mv, self.options.config.enable_s2_b2b_surge)?;
+        // An empty HOLD stays empty while the controlled piece (the reserve) is the one placed.
+        self.options.root_hold_empty &= mv.location.piece == self.current.reserve;
         self.current = current;
         if let Some(to) = self.mode.advance(&self.options, mv) {
             self.switch(to);
@@ -465,7 +482,10 @@ impl Bot {
             return Err("config");
         }
         let ModeEnum::Freestyle(_) = &self.mode;
-        if !(Self::same_root(&self.current, &fresh.current, bag_unknown) && self.queue == fresh.queue) {
+        let moved = !(Self::same_root(&self.current, &fresh.current, bag_unknown) && self.queue == fresh.queue);
+        // The HOLD the new root's children were built with (`BotOptions::root_hold_empty`): below the old root always full.
+        let built_hold_empty = self.options.root_hold_empty && !moved;
+        if moved {
             let next = *self.queue.front().ok_or("queue")?;
             let surge = self.options.config.enable_s2_b2b_surge;
             let ModeEnum::Freestyle(mode) = &self.mode;
@@ -515,6 +535,14 @@ impl Bot {
         if mode.reuse_root_actions().is_some_and(|actions| actions.is_empty()) {
             return Err("dead-root");
         }
+        // The two HOLD rules of the real spawn differ only while exactly one of the two pieces can spawn.
+        if self.options.config.enable_real_spawn_entry && built_hold_empty != fresh.options.root_hold_empty {
+            let (board, next) = (&self.current.board, *self.queue.front().ok_or("queue")?);
+            if real_spawn_open(board, next) != real_spawn_open(board, self.current.reserve) {
+                return Err("spawn-hold");
+            }
+        }
+        self.options.root_hold_empty = fresh.options.root_hold_empty;
         let inherited = mode.reuse_root_reachable_expanded() as u64;
         self.root_session = None;
         Ok((inherited, self.current.bag != fresh.current.bag))
@@ -674,6 +702,21 @@ mod tests {
             value["enable_spawn_buffer_entry"] = enabled.into();
             let config: BotConfig = serde_json::from_value(value.clone()).unwrap();
             assert_eq!(config.enable_spawn_buffer_entry, enabled);
+            assert_eq!(serde_json::to_value(config).unwrap(), if enabled { value } else { original.clone() });
+        }
+    }
+
+    #[test]
+    fn real_spawn_entry_is_opt_in_and_false_preserves_serialized_shape() {
+        let original = serde_json::to_value(BotConfig::default()).unwrap();
+        assert!(original.get("enable_real_spawn_entry").is_none());
+        let omitted: BotConfig = serde_json::from_value(original.clone()).unwrap();
+        assert_eq!(omitted.movegen_entry(), super::RootEntry::Normal);
+        for enabled in [false, true] {
+            let mut value = original.clone();
+            value["enable_real_spawn_entry"] = enabled.into();
+            let config: BotConfig = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(config.movegen_entry(), if enabled { super::RootEntry::RealSpawn } else { super::RootEntry::Normal });
             assert_eq!(serde_json::to_value(config).unwrap(), if enabled { value } else { original.clone() });
         }
     }

@@ -481,6 +481,23 @@ pub enum RootEntry {
     /// ceiling: the reachability of the JS public placement list (`listS2AmountOnlyPublicReachablePlacements`).
     /// Only the spike-stress search (`crate::spike_stress`) uses it; the bot's own roots never do.
     Sky,
+    /// `real_spawn_entry`: the spawn cells of the real game (`REAL_SPAWN_Y`), with no fallback when they are
+    /// blocked and no pivot ceiling inside the 40-row board. A board low enough for the fast mode gives the
+    /// list of `Normal`, order included: every column is open above it, so the real spawn is open as well.
+    RealSpawn,
+}
+
+/// The north origin row (from 0) of a piece the game spawns: its cells are on rows 21 and 22, the I on row 21.
+const REAL_SPAWN_Y: i8 = 21;
+
+/// Where the real game spawns `piece`.
+pub(crate) fn real_spawn(piece: Piece) -> PieceLocation {
+    PieceLocation { piece, rotation: Rotation::North, x: 4, y: REAL_SPAWN_Y }
+}
+
+/// Whether the real game can spawn `piece` on `board`: exactly when `RootEntry::RealSpawn` lists a move.
+pub(crate) fn real_spawn_open(board: &Board, piece: Piece) -> bool {
+    !real_spawn(piece).obstructed(board)
 }
 
 pub fn find_moves_complete(
@@ -648,7 +665,9 @@ fn find_moves_in(
     let heights = column_heights(board);
     let mut locks = Vec::with_capacity(64);
     let sky = entry == RootEntry::Sky;
-    let mut collision_map = if sky {
+    let shallow = board.cols.iter().all(|&c| c.leading_zeros() > 64 - 16);
+    let real_spawn = entry == RootEntry::RealSpawn && !shallow;
+    let mut collision_map = if sky || real_spawn {
         // Cells at row 40 and above are walls; the pivot bound then never binds.
         let walled = Board { cols: board.cols.map(|c| c | !0u64 << 40) };
         CollisionMaps::new(&walled, piece).with_ceiling(44)
@@ -660,7 +679,7 @@ fn find_moves_in(
     collision_map.canonical_rotation = witnesses.is_some();
 
     // Sky seeds every rotation and column from above the stack, as the shallow-board fast mode does.
-    let fast_mode = sky || board.cols.iter().all(|&c| c.leading_zeros() > 64 - 16);
+    let fast_mode = sky || shallow;
     if entry == RootEntry::SpawnBufferFallback && fast_mode {
         debug_assert!(!fast_mode, "spawn buffer fallback requires a blocked normal root");
         return CompleteRootMoves { moves: Vec::new(), queue_exhausted: true };
@@ -727,7 +746,7 @@ fn find_moves_in(
             piece,
             rotation: Rotation::North,
             x: 4,
-            y: if entry == RootEntry::SpawnBufferFallback { 20 } else { 19 },
+            y: if entry == RootEntry::SpawnBufferFallback { 20 } else if real_spawn { REAL_SPAWN_Y } else { 19 },
         };
         if collision_map.obstructed(spawned) {
             if entry == RootEntry::Normal { spawned.y += 1; }
@@ -1441,6 +1460,92 @@ mod tests {
             assert_eq!(find_moves(&board, piece, false), super::find_moves_complete_with_entry(&board, piece, false, super::RootEntry::Normal).moves);
         }
     }
+
+    /// The first `rows` rows full except column 9, plus `cells`.
+    fn tall_board(rows: u32, cells: &[(usize, i8)]) -> Board {
+        let mut board = Board::default();
+        for col in &mut board.cols[..9] { *col = (1u64 << rows) - 1; }
+        for &(x, y) in cells { board.cols[x] |= 1 << y; }
+        board
+    }
+
+    fn real_spawn_moves(board: &Board, piece: Piece) -> Vec<(Placement, u32)> {
+        super::find_moves_complete_with_entry(board, piece, true, super::RootEntry::RealSpawn).moves
+    }
+
+    #[test]
+    fn real_spawn_blocks_out_exactly_on_the_spawn_cells_of_the_game() {
+        // Rows from 0: the I on row 21 columns 3 to 6, the O on rows 21 and 22 columns 4 and 5, the others there
+        // within columns 3 to 5.
+        let cells = |piece| match piece {
+            Piece::I => [(3, 21), (4, 21), (5, 21), (6, 21)],
+            Piece::O => [(4, 21), (5, 21), (4, 22), (5, 22)],
+            Piece::T => [(3, 21), (4, 21), (5, 21), (4, 22)],
+            Piece::L => [(3, 21), (4, 21), (5, 21), (5, 22)],
+            Piece::J => [(3, 21), (4, 21), (5, 21), (3, 22)],
+            Piece::S => [(3, 21), (4, 21), (4, 22), (5, 22)],
+            Piece::Z => [(3, 22), (4, 22), (4, 21), (5, 21)],
+        };
+        for piece in ALL_PIECES {
+            for y in 20..=23 {
+                for x in 0..10 {
+                    let board = tall_board(16, &[(x, y)]);
+                    let open = !cells(piece).contains(&(x as i8, y));
+                    assert_eq!(super::real_spawn_open(&board, piece), open, "{piece:?} {x} {y}");
+                    assert_eq!(!real_spawn_moves(&board, piece).is_empty(), open, "{piece:?} {x} {y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn real_spawn_enters_where_the_legacy_rows_are_blocked_and_has_no_ceiling() {
+        // Row 20 full over columns 3 to 6: neither legacy row can hold a piece, the real spawn is free.
+        let board = tall_board(20, &[(3, 20), (4, 20), (5, 20), (6, 20)]);
+        for piece in ALL_PIECES {
+            assert!(find_moves(&board, piece, true).is_empty(), "{piece:?}");
+            let moves = real_spawn_moves(&board, piece);
+            assert!(!moves.is_empty(), "{piece:?}");
+            assert_eq!(moves, real_spawn_moves(&board, piece), "deterministic");
+            for (placement, _) in &moves {
+                assert!(!placement.location.obstructed(&board) && placement.location.drop_distance(&board) == 0, "{placement:?}");
+            }
+        }
+        // The top of the stack is reachable, and a pivot above row 20 is not a wall.
+        assert!(real_spawn_moves(&board, Piece::T).iter().any(|(p, _)| p.location.y >= 21));
+        // Up to the 40-row board: a wall of 38 rows beside the spawn stays a wall, and nothing leaves the board.
+        let mut chimney = tall_board(16, &[]);
+        for x in [0, 1, 2, 7, 8] { chimney.cols[x] = (1 << 38) - 1; }
+        for piece in ALL_PIECES {
+            let moves = real_spawn_moves(&chimney, piece);
+            assert!(!moves.is_empty() && moves.iter().all(|(p, _)| p.location.cells().iter().all(|&(x, y)| (3..7).contains(&x) && y < 40)), "{piece:?}");
+        }
+    }
+
+    #[test]
+    fn real_spawn_equals_the_normal_entry_on_every_fast_mode_board() {
+        // Every column at most 15 rows: the entry change must not touch the list or its order.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for case in 0..400 {
+            let mut board = Board::default();
+            for col in &mut board.cols {
+                seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+                let height = (seed >> 40) % 16;
+                *col = (seed >> 3) & ((1 << height) - 1);
+            }
+            for piece in ALL_PIECES {
+                for direct_180 in [false, true] {
+                    assert_eq!(super::find_moves_complete_with_entry(&board, piece, direct_180, super::RootEntry::RealSpawn).moves,
+                        find_moves(&board, piece, direct_180), "case {case} {piece:?} {direct_180}");
+                }
+            }
+        }
+        // One row more leaves the fast mode: both entries are then single spawns of different rows.
+        let board = tall_board(16, &[]);
+        assert!(!find_moves(&board, Piece::T, true).is_empty() && !real_spawn_moves(&board, Piece::T).is_empty());
+    }
+
+    const ALL_PIECES: [Piece; 7] = [Piece::I, Piece::O, Piece::T, Piece::L, Piece::J, Piece::S, Piece::Z];
 
     #[test]
     fn native_s2_ceiling_cannot_skip_the_first_physical_kick() {

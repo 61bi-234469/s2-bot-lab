@@ -41,11 +41,18 @@ pub enum BotMessage {
     },
 }
 
+/// The `features` entry, and the answer of the WASM start, by which a host sees that this build knows
+/// `Start.real_spawn_entry`: an older build would ignore the field.
+pub const REAL_SPAWN_ENTRY: &str = "real_spawn_entry";
+
 #[derive(Deserialize)]
 pub struct Start {
     /// Input adapter requests a bounded ranked prefix; ordinary TBP stays top-one.
     #[serde(default)]
     pub input_candidates: bool,
+    /// Moves start where TETR.IO spawns a piece (see `movegen::find_moves`). Absent keeps the original entry.
+    #[serde(default)]
+    pub real_spawn_entry: bool,
     pub board: Board,
     pub queue: Vec<Piece>,
     pub hold: Option<Piece>,
