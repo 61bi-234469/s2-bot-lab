@@ -2895,6 +2895,8 @@ function createMatchSeries({ excludedRandomSeed = null } = {}) {
     rounds: [],
     // What the text report says about each of `rounds`, by the same index. Apart from them, because the saved .json holds them as they are.
     roundRecords: [],
+    // The evaluations of each of `rounds` by side, for REPLAY: they are in no saved file and no report.
+    roundEvaluations: [],
     // The boards show a round that is not in `roundRecords`.
     roundOpen: false,
     replayMeta: null,
@@ -3624,10 +3626,11 @@ async function finishSeriesGame(view) {
   playRoundResultSound(view);
   if (matchSeries === null) return;
   const generation = matchGeneration;
-  const record = roundRecord(view);
+  const record = roundRecord(view), evaluations = { ...matchEvaluations };
   elements["match-status"].textContent = "ラウンドの記録をまとめています";
   matchRoundFinalization = finalizeCurrentRound().then((round) => {
     if (round === null || generation !== matchGeneration || matchSeries === null) return;
+    matchSeries.roundEvaluations[matchSeries.rounds.length] = evaluations;
     matchSeries.roundRecords[matchSeries.rounds.length] = record;
     matchSeries.roundOpen = false;
     matchSeries.rounds.push({ ...round, index: matchSeries.rounds.length });
@@ -4441,7 +4444,10 @@ async function openMatchReplay() {
   const seed = matchSeries.replayMeta?.match?.seed ?? matchSeries.config.seed;
   const name = `s2-match-${seed}（直前の対戦）`;
   if (selectedExportFormat() === "ttrm") {
-    const records = matchSeries.rounds.map((round) => round.executedTtrm).filter((record) => record?.text);
+    // A round without a record and the rounds over the limit are left out, and their evaluations with them.
+    const kept = matchSeries.rounds.flatMap((round, index) => (round.executedTtrm?.text
+      ? [{ record: round.executedTtrm, evaluations: matchSeries.roundEvaluations[index] ?? null }] : []));
+    const records = kept.map(({ record }) => record);
     if (records.length === 0) return;
     const replay = latestInputReplayWithinLimit(records, matchPlayerNames());
     if (replay === null) {
@@ -4450,12 +4456,12 @@ async function openMatchReplay() {
     }
     const scope = replay.rounds < records.length ? ` · 最後の${replay.rounds}ラウンド（全${records.length}）` : "";
     showReplayTab();
-    openReplayFile(new File([replay.text], `${name}${scope}`));
+    openReplayFile(new File([replay.text], `${name}${scope}`), { evaluations: kept.slice(records.length - replay.rounds).map((round) => round.evaluations) });
     return;
   }
-  const replay = structuredClone(matchReplayDocument([...matchSeries.rounds]));
+  const replay = structuredClone(matchReplayDocument([...matchSeries.rounds])), evaluations = [...matchSeries.roundEvaluations];
   showReplayTab();
-  openReplayDocument(replay, name);
+  openReplayDocument(replay, name, { evaluations });
 }
 
 /* The `.ttrm` importer refuses text over MAX_TTRM_TEXT_LENGTH on both hosts

@@ -232,7 +232,7 @@ test("a swap redraws both detail grids and CLEAR takes the results away", () => 
   const elements = Object.fromEntries(["left", "right"].flatMap((side) =>
     ["name", "result", "cause", "metrics-name"].map((part) => [`replay-${side}-${part}`, cell()])));
   const context = vm.createContext({ elements, ir: null, roundIndex: 0, selfId: "a",
-    lastRenderedIndex: { left: 45, right: 45 }, renderRounds() {}, renderMarkers() {} });
+    lastRenderedIndex: { left: 45, right: 45 }, renderRounds() {}, renderMarkers() {}, renderEvaluation() {} });
   for (const name of ["currentRound", "selfPlayer", "opponentPlayer", "renderSideHeading", "renderRoundView"]) {
     vm.runInContext(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], context);
   }
@@ -244,7 +244,7 @@ test("a swap redraws both detail grids and CLEAR takes the results away", () => 
     assert.equal(elements[`replay-${side}-cause`].textContent, "");
   }
   for (const name of ["clearReplay", "fail"]) {
-    assert.match(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], /ir = null;[\s\S]*renderRoundView\(\)/, name);
+    assert.match(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], /ir = null;\n  evaluations = null;[\s\S]*renderRoundView\(\)/, name);
     assert.match(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], /renderFileState\(\)/,
       `${name} empties the boards with the names`);
   }
@@ -439,7 +439,7 @@ test("REPLAY opens the finished rounds of the current match in the replay tab", 
   // INPUT rounds take the same .ttrm import a saved file does; the legacy path
   // hands over the synthetic ReplayIR that saving .json writes.
   assert.match(open, /if \(selectedExportFormat\(\) === "ttrm"\)[\s\S]*openReplayFile\(new File\(/);
-  assert.match(open, /openReplayDocument\(replay, name\)/);
+  assert.match(open, /openReplayDocument\(replay, name, \{ evaluations \}\)/);
   assert.match(open, /if \(matchRoundFinalization !== null\) await matchRoundFinalization/);
 
   // The size cap mirrors the importer's, and a long series keeps its latest rounds.
@@ -484,6 +484,9 @@ test("REPLAY opens the finished rounds of the current match in the replay tab", 
   }
   assert.deepEqual([keys.played, keys.stepped], [4, 3]);
   assert.equal(press("Space", new Element("input")), false, "other fields keep their keys");
+  assert.equal(press("Space", new Element(".metrics-scope")), false, "数値 / 評価グラフ is pressed with it");
+  assert.equal(press("ArrowRight", new Element(".metrics-scope")), true);
+  assert.deepEqual([keys.played, keys.stepped], [4, 4]);
 
   // A picked file that finishes reading after the handoff must not replace it.
   const importFile = replayView.slice(replayView.indexOf("async function importFile"), replayView.indexOf("function fail("));

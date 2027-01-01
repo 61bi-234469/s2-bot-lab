@@ -473,6 +473,8 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .evaluation-dot[data-side="right"], .evaluation-end[data-side="right"] { fill: var(--evaluation-right); }
 .evaluation-end { stroke: var(--panel); stroke-width: 2; }
 .evaluation-cursor { stroke: var(--muted); }
+.evaluation-place { stroke: var(--text); }
+.evaluation-plot[data-seek] { cursor: pointer; }
 .evaluation-readout { position: absolute; top: 4px; padding: 2px 7px; border: 1px solid var(--line); background: var(--bg); pointer-events: none; }
 .evaluation-graph .evaluation-readout p { color: var(--text); }
 

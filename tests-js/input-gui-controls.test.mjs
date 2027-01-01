@@ -83,7 +83,8 @@ for (const reason of ['topout', 'no-suggested-move', 'hold-top-out']) test(`FT3 
   let starts = 0;
   const app = vm.createContext({ matchRunning: true, matchRoundFinalization: null, playRoundResultSound() {},
     human: null, matchGeneration: 1, matchClock: {}, performance: { now: () => 0 }, matchAutoplay: true,
-    matchSeries: { rounds: [], roundRecords: [], completed: 0, totalTurns: 0, leftWins: 0, rightWins: 0, draws: 0 },
+    matchEvaluations: { left: 'of this round', right: null },
+    matchSeries: { rounds: [], roundRecords: [], roundEvaluations: [], completed: 0, totalTurns: 0, leftWins: 0, rightWins: 0, draws: 0 },
     setMatchClockRunning: () => ({}), cancelHumanMatchBotStep() {}, inputModeActive: () => true,
     cancelInputPump() {}, clearInputEvents() {}, stopHumanPlay() {},
     elements: { 'match-status': {} }, roundRecord: () => ({}), finalizeCurrentRound: async () => ({ status: 'ok' }),
@@ -96,7 +97,10 @@ for (const reason of ['topout', 'no-suggested-move', 'hold-top-out']) test(`FT3 
   vm.runInContext(source.match(/function sideName\([\s\S]*?^}/m)[0], app);
   vm.runInContext(source.match(/function roundResultLabel\([\s\S]*?^}/m)[0], app);
   await app.finishSeriesGame({ turnNumber: 34, outcome: { complete: true, winnerBotId: 'left', reason } });
+  // The next round empties the points of the boards, and those kept for REPLAY stay.
+  app.matchEvaluations.left = null;
   await app.matchRoundFinalization;
+  assert.deepEqual(JSON.parse(JSON.stringify(app.matchSeries.roundEvaluations)), [{ left: 'of this round', right: null }]);
   assert.equal(app.matchSeries.completed, 1);
   assert.equal(app.matchSeries.leftWins, 1);
   assert.match(app.elements['match-status'].textContent, /LEFT WIN/);

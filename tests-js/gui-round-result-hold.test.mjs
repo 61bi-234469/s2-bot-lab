@@ -36,7 +36,8 @@ function harness({ seriesOver = false } = {}) {
     prepares: 0,
     prepareSeriesGame: () => { context.prepares += 1; },
     countdownHeldActions: new Set(),
-    matchSeries: { rounds: [], roundRecords: [], completed: 0, totalTurns: 0, leftWins: 0, rightWins: 0, draws: 0, config: { firstTo: 3 } },
+    matchEvaluations: { left: null, right: null },
+    matchSeries: { rounds: [], roundRecords: [], roundEvaluations: [], completed: 0, totalTurns: 0, leftWins: 0, rightWins: 0, draws: 0, config: { firstTo: 3 } },
     elements: {
       'match-status': { textContent: '' },
       'match-countdown': { textContent: '', hidden: true, dataset: {} },

@@ -50,6 +50,7 @@ export const TOGGLE_PREFERENCE_IDS = Object.freeze([
   "match-metrics-match",
   "match-metrics-graph",
   "replay-metrics-panel",
+  "replay-metrics-graph",
   "match-fair-comparison",
   "match-pre-lock-preview",
   "match-ttrm-compatible",

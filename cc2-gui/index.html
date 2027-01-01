@@ -593,8 +593,15 @@
         </div>
         <p class="key-line">Space 再生／一時停止　← → 左のプレイヤーの手を送る</p>
         <details class="metrics-panel" id="replay-metrics-panel">
-          <summary>詳細指標</summary>
-          <div class="metrics-pair">
+          <summary>詳細指標
+            <span class="metrics-scope" role="group" aria-label="詳細指標の表示">
+              <button id="replay-metrics-figures-button" type="button" aria-pressed="true" title="17個の数値を表示します">数値</button>
+              <button id="replay-metrics-graph-button" type="button" aria-pressed="false" title="直前の対戦の、bot 自身の評価を折れ線で表示します。押した時点へ移ります">評価グラフ</button>
+            </span>
+          </summary>
+          <input id="replay-metrics-graph" type="checkbox" hidden>
+          <div class="evaluation-graph" id="replay-evaluation-graph" hidden></div>
+          <div class="metrics-pair" id="replay-metrics-figures">
             <div>
               <p id="replay-left-metrics-name">LEFT</p>
               <dl class="match-metrics" id="replay-left-metrics" aria-label="LEFT の詳細指標"></dl>

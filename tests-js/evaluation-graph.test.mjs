@@ -3,8 +3,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import vm from "node:vm";
 
-import { formatEvaluation, formatSeconds, graphGroups, mergePoints, pointAt, scoreAxis, segments, timeTicks } from "../cc2-gui/evaluation-graph.mjs";
+import { formatEvaluation, formatSeconds, graphGroups, mergePoints, moveEvaluationCursor, pointAt, renderEvaluationGraph, renderIdleEvaluationGraph, scoreAxis, segments, timeTicks } from "../cc2-gui/evaluation-graph.mjs";
 import { canonicalPlacementToGuiMove } from "../cc2-gui/analysis-proposal.mjs";
 import { createGame, toS2GuiState } from "../cc2-gui/game.mjs";
 import { buildMatchReport, createRoundRecord } from "../cc2-gui/match-report.mjs";
@@ -12,8 +13,12 @@ import { emptyPreferences, sanitizePreferences } from "../cc2-gui/preferences.mj
 import { F14_CORE_BOT_TYPES, f14CoreBaseProfile } from "../src-js/champion-parameters.mjs";
 import { createGuiRequestHandlers } from "../src-js/gui-request-handlers.mjs";
 import { guiStateToCanonical } from "../src-js/gui-state.mjs";
+import { createInputExecutionRound } from "../src-js/input-execution-round.mjs";
 import { SPSA_V11_SCALE_TYPES, VIEW_POINTS, askWithRootValues, createMatchEvaluations, evaluationKind, searchScore, winRate } from "../src-js/match-evaluation.mjs";
 import { winRateOf } from "../src-js/nn-search-bridge.mjs";
+import { buildExecutedInputTtrm } from "../src-js/replay/bot-match-ttrm-export.mjs";
+import { parseTtrm } from "../src-js/replay/ttrm-parser.mjs";
+import { buildReplayIR } from "../src-js/replay/ttrm-simulator.mjs";
 import { listS2AmountOnlyPublicReachablePlacements } from "../src-js/s2-amount-only-public-candidates.mjs";
 import { analyzeSimpleS2FinalPlacements } from "../src-js/simple-s2-bot.mjs";
 import { fakeF14Decision } from "./helpers/fake-f14-decision.mjs";
@@ -229,6 +234,134 @@ test("the figures stay what a page without a saved choice shows, and the choice 
   assert.match(html, /id="match-metrics-figures-button" type="button" aria-pressed="true"/u);
   assert.match(html, /<input id="match-metrics-graph" type="checkbox" hidden>/u);
   assert.match(html, /id="match-evaluation-graph" hidden>/u);
-  assert.equal("match-metrics-graph" in emptyPreferences().toggles, false);
-  assert.equal(sanitizePreferences({ toggles: { "match-metrics-graph": true } }, () => ({})).toggles["match-metrics-graph"], true);
+  assert.match(html, /<input id="replay-metrics-graph" type="checkbox" hidden>/u);
+  assert.match(html, /id="replay-evaluation-graph" hidden>/u);
+  for (const id of ["match-metrics-graph", "replay-metrics-graph"]) {
+    assert.equal(id in emptyPreferences().toggles, false);
+    assert.equal(sanitizePreferences({ toggles: { [id]: true } }, () => ({})).toggles[id], true);
+  }
+});
+
+const source = (file) => readFileSync(new URL(`../cc2-gui/${file}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+const shipped = (text, name) => text.match(new RegExp(`^(?:async |export )?function ${name}\\([\\s\\S]*?^}`, "m"))[0].replace(/^export /u, "");
+
+test("REPLAY gets the evaluations of the rounds it opens, and a round that is left out takes its own away", async () => {
+  const rounds = [["a", 4], [null, 0], ["b", 4], ["c", 4]].map(([text, size]) => (text === null ? {} : { executedTtrm: { text: text.repeat(size) } })), of = ["A", "-", "B", "C"];
+  const open = async ({ format, limit = 1000, roundEvaluations = of }) => {
+    const calls = [], app = vm.createContext({ matchRoundFinalization: null, matchSeries: { rounds, roundEvaluations, config: { seed: 1 } }, File: class {}, structuredClone,
+      MATCH_REPLAY_IMPORT_LIMIT: limit, MATCH_REPLAY_SCHEMA: "s", selectedExportFormat: () => format, matchPlayerNames: () => null, showReplayTab() {}, setMatchExportMessage() {},
+      aggregateInputTtrm: (records) => records.map(({ text }) => text).join(""), openReplayFile: (_, options) => calls.push(options), openReplayDocument: (document, _, options) => calls.push({ ...options, rounds: document.rounds.length }) });
+    for (const name of ["openMatchReplay", "latestInputReplayWithinLimit", "matchReplayDocument"]) vm.runInContext(shipped(source("app.mjs"), name), app);
+    await app.openMatchReplay();
+    return JSON.parse(JSON.stringify(calls));
+  };
+  assert.deepEqual(await open({ format: "ttrm" }), [{ evaluations: ["A", "B", "C"] }]);
+  assert.deepEqual(await open({ format: "ttrm", limit: 10 }), [{ evaluations: ["B", "C"] }]);
+  assert.deepEqual(await open({ format: "json" }), [{ evaluations: of, rounds: 4 }]);
+});
+
+test("both kinds of a played match name their players in REPLAY by the side they were on", async () => {
+  const { call } = await firstMove(core(), {});
+  assert.deepEqual((await call("GET", "/api/match/round")).players.map(({ id }) => id), ["left", "right"]);
+  const round = createInputExecutionRound({ seed: 42 }), drop = (frame) => ["keydown", "keyup"].map((type) => ({ frame, type, data: { key: "hardDrop", subframe: 0 } }));
+  while (round.status === "active" && round.frame < 400) round.tick({ left: drop(round.frame), right: round.frame % 3 === 0 ? drop(round.frame) : [] });
+  const [replayed] = buildReplayIR(parseTtrm(buildExecutedInputTtrm(round).text)).rounds;
+  assert.deepEqual(replayed.players.map(({ id }) => id), ["left", "right"]);
+});
+
+/* As much of a page as the graph uses. */
+function page() {
+  class Node {
+    constructor(name) { Object.assign(this, { name, children: [], attributes: {}, style: {}, dataset: {}, listeners: {}, captured: null, text: "" }); }
+    append(...nodes) { this.children.push(...nodes); }
+    replaceChildren(...nodes) { this.children = nodes; }
+    setAttribute(key, value) { this.attributes[key] = value; }
+    addEventListener(type, run) { this.listeners[type] = run; }
+    getBoundingClientRect() { return { left: 0 }; }
+    setPointerCapture(id) { this.captured = id; }
+    hasPointerCapture(id) { return this.captured === id; }
+    set textContent(text) { this.text = text; }
+    get textContent() { return this.text + this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join(""); }
+    all(match) { return this.children.flatMap((child) => (typeof child === "string" ? [] : [...(match(child) ? [child] : []), ...child.all(match)])); }
+    of(name) { return this.all((node) => node.attributes.class === name || node.className === name); }
+  }
+  globalThis.document = { createElement: (name) => new Node(name), createElementNS: (_, name) => new Node(name) };
+  return new Node("div");
+}
+const side = (more) => ({ name: "bot", unit: "score", scale: "a", missing: null, points: [], ...more });
+const shownValues = (container) => container.of("evaluation-value").filter(({ attributes }) => attributes.visibility === "visible").map(({ textContent }) => textContent);
+
+test("in a replay the values are those of its place, which moves without drawing the lines again, and a press goes there", (t) => {
+  t.after(() => { delete globalThis.document; });
+  const container = page(), sought = [], points = { left: [[1, 0, -110], [2, 60, -120], [3, 120, -130]], right: [[1, 30, -140], [3, 90, -100]] };
+  const draw = (more) => renderEvaluationGraph(container, { sides: { left: side({ points: points.left }), right: side({ points: points.right }) }, width: 1108, round: 1, replay: { end: 200, frame: 0, seek: (frame) => sought.push(frame) }, ...more });
+  draw();
+  const lines = container.of("evaluation-line"), [place] = container.of("evaluation-place");
+  assert.deepEqual(shownValues(container), ["L −110"], "the right side has not decided yet");
+  moveEvaluationCursor(container, 75);
+  assert.deepEqual(shownValues(container), ["L −120", "R −140"]);
+  assert.equal(place.attributes.x1, String(42 + 75 / 200 * 1000));
+  moveEvaluationCursor(container, 1e6);
+  assert.deepEqual([shownValues(container), place.attributes.x1], [["L −130", "R −100"], "1042"]);
+  moveEvaluationCursor(container, 10);
+  assert.deepEqual(shownValues(container), ["L −110"]);
+  assert.ok(container.of("evaluation-line").every((line, i) => line === lines[i]));
+  const [plot] = container.of("evaluation-plot"), press = (type, clientX, more = {}) => plot.listeners[type]({ clientX, pointerId: 1, button: 0, pointerType: "mouse", ...more });
+  press("pointermove", 542);
+  assert.deepEqual(sought, [], "pointing alone goes nowhere");
+  press("pointerdown", 542, { button: 2 });
+  press("pointerdown", 542);
+  press("pointermove", 292);
+  press("pointermove", -50);
+  press("pointermove", 5000);
+  assert.deepEqual(sought, [100, 50, 0, 200]);
+  // A finger: a scroll of the page goes nowhere, a tap and a drag along the graph do.
+  sought.length = 0;
+  const touch = (type, clientX) => press(type, clientX, { pointerType: "touch" });
+  for (const [type, x] of [["pointerdown", 542], ["pointermove", 545], ["pointercancel", 0]]) touch(type, x);
+  assert.deepEqual(sought, []);
+  for (const [type, x] of [["pointerdown", 542], ["pointermove", 545], ["pointerup", 542]]) touch(type, x);
+  assert.deepEqual(sought, [100]);
+  for (const [type, x] of [["pointerdown", 542], ["pointermove", 642], ["pointermove", 542], ["pointerup", 542]]) touch(type, x);
+  assert.deepEqual(sought, [100, 120, 100]);
+  touch("pointerleave", 0);
+  assert.equal(container.of("evaluation-readout")[0].hidden, true);
+});
+
+test("a match shows the last values and goes nowhere, and a side that is not recorded does not wait for a move", (t) => {
+  t.after(() => { delete globalThis.document; });
+  const container = page(), draw = (left, right) => renderEvaluationGraph(container, { sides: { left: side(left), right: side(right) }, width: 1122, round: 1 });
+  draw({ points: [[1, 0, -110], [2, 60, -120]] }, { scale: "b", missing: "not-asked" });
+  assert.deepEqual([shownValues(container), container.of("evaluation-place").length], [["L −120"], 0]);
+  const [waiting, none] = [/最初の手を待っています/u, /評価の記録がありません/u];
+  assert.match(container.textContent, none);
+  assert.doesNotMatch(container.textContent, waiting);
+  container.of("evaluation-plot")[0].listeners.pointerdown({ clientX: 100, pointerId: 1, button: 0, pointerType: "mouse" });
+  draw({}, { unit: null });
+  assert.match(container.textContent, waiting);
+  renderIdleEvaluationGraph(container, "x");
+  moveEvaluationCursor(container, 5);
+  assert.equal(container.textContent, "x");
+});
+
+test("the graph of a replay follows the player through a swap, and a file has none", () => {
+  const drawn = [], known = [{ left: { unit: "score", scale: "a", missing: null, points: [[1, 0, -1]] }, right: null }], players = [{ id: "left" }, { id: "right" }];
+  const view = (more) => {
+    const app = vm.createContext({ elements: { "replay-evaluation-graph": {} }, evaluationWidth: 500, ir: {}, evaluations: known, roundIndex: 0, selfId: "left", importId: 1, cursorFrame: 7, seekTo() {}, endFrame: () => 90, playable: () => true,
+      selfPlayer: () => players.find(({ id }) => id === app.selfId), opponentPlayer: () => players.find(({ id }) => id !== app.selfId), playerName: ({ id }) => `bot of ${id}`, matchMedia: () => ({ matches: false }),
+      renderEvaluationGraph: (_, model) => drawn.push(model), renderIdleEvaluationGraph: (_, text) => drawn.push(text), ...more });
+    vm.runInContext(shipped(source("replay-view.mjs"), "renderEvaluation"), app);
+    app.renderEvaluation();
+    return JSON.parse(JSON.stringify(drawn.pop() ?? null));
+  };
+  const before = view({}), after = view({ selfId: "right" });
+  assert.deepEqual([before.sides.left.name, before.sides.left.points, before.sides.right.unit], ["bot of left", [[1, 0, -1]], null]);
+  assert.deepEqual([after.sides.right, after.sides.left.unit], [before.sides.left, null]);
+  assert.notEqual(before.round, after.round);
+  assert.deepEqual([before.replay.end, before.replay.frame], [90, 7]);
+  assert.match(view({ ir: null }), /直前の対戦を開くと/u);
+  assert.match(view({ evaluations: null }), /このリプレイには評価の記録がありません/u);
+  assert.match(view({ roundIndex: 3 }), /このリプレイには評価の記録がありません/u);
+  assert.match(view({ playable: () => false }), /再生できません/u);
+  assert.equal(view({ evaluationWidth: 0 }), null);
 });

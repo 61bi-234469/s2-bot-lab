@@ -8,6 +8,8 @@ const SIDES = Object.freeze({ left: { name: "LEFT", short: "L" }, right: { name:
 const PLOT = Object.freeze({ height: 92, top: 6, bottom: 17, left: 42, right: 66 });
 /* A score this far from the middle one is drawn at the edge: the core gives a move that loses at once −1000. */
 const SCORE_REACH = 100, SCORE_LEAST_SPAN = 60;
+/* Pixels a finger may slip in a tap. */
+const TOUCH_SLOP = 6;
 const X_STEPS = Object.freeze([1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600]);
 
 export const EVALUATION_NOTES = Object.freeze({
@@ -19,7 +21,7 @@ const MISSING = Object.freeze({
   refused: "この core は評価を返しません。",
 });
 const NO_BOT = "この組み合わせには評価を出す bot がいません。";
-const WAITING = "最初の手を待っています。", IDLE = "対戦を始めると、bot の評価の線が出ます。";
+const WAITING = "最初の手を待っています。", NO_POINTS = "評価の記録がありません。", IDLE = "対戦を始めると、bot の評価の線が出ます。";
 
 /** `history` with the points of a view: a turn that is there already is replaced. Both are in the order of their turns. */
 export function mergePoints(history, points) {
@@ -77,28 +79,41 @@ export function pointAt(points, frame) {
   return found;
 }
 
-/* Where the pointer is in each plot of a round, so a redraw under a resting pointer keeps its readout. */
-const pointers = new WeakMap();
+/* Of each container: where the pointer is in each plot of a round (`at`), so a redraw under a resting pointer keeps its readout, and how
+   its plots move to a place of a replay (`marks`). */
+const states = new WeakMap();
 
-/** Before a match: nothing to draw. */
-export function renderIdleEvaluationGraph(container) {
-  container.replaceChildren(paragraph("evaluation-empty", IDLE));
+/** Words in the place of the plots, by default those before a match. */
+export function renderIdleEvaluationGraph(container, text = IDLE) {
+  states.delete(container);
+  container.replaceChildren(paragraph("evaluation-empty", text));
+}
+
+/** Moves the place of a replay to `frame` in the plots that are there, without drawing them again. */
+export function moveEvaluationCursor(container, frame) {
+  for (const mark of states.get(container)?.marks ?? []) mark(frame);
 }
 
 /**
  * Draws the graph into `container`. `sides` are by id `{ name, unit, scale, missing, points }`, with `unit: null` for a player without an
  * evaluation. `width` is that of the container, and plots of two scales stand one above the other where `narrow`. Another `round` begins
  * without the readout of the last one, which a finger leaves behind.
+ *
+ * `replay` is for a round that is looked at again: `{ end, frame, seek }`, its last frame, the place it is at, and what is called with the
+ * frame that is pressed. The values at the right are then those of that place (`moveEvaluationCursor`) and not the last ones.
  */
-export function renderEvaluationGraph(container, { sides, width, round, narrow = false }) {
-  if (pointers.get(container)?.round !== round) pointers.set(container, { round, at: [] });
+export function renderEvaluationGraph(container, { sides, width, round, narrow = false, replay = null }) {
+  if (states.get(container)?.round !== round) states.set(container, { round, at: [], marks: [] });
+  const state = states.get(container);
+  state.marks = [];
   const shown = { left: sides.left.unit === null ? null : sides.left, right: sides.right.unit === null ? null : sides.right };
   const groups = graphGroups(shown);
   if (groups.length === 0) {
     container.replaceChildren(paragraph("evaluation-empty", NO_BOT));
     return;
   }
-  const end = Math.max(FRAMES, ...groups.flat().flatMap((id) => (shown[id].points.length > 0 ? [shown[id].points.at(-1)[1]] : [])));
+  const end = replay !== null ? Math.max(1, replay.end)
+    : Math.max(FRAMES, ...groups.flat().flatMap((id) => (shown[id].points.length > 0 ? [shown[id].points.at(-1)[1]] : [])));
   const gap = 14, each = groups.length === 1 || narrow ? width : Math.floor((width - gap) / 2);
   container.replaceChildren(...groups.map((ids, index) => {
     const figure = document.createElement("div");
@@ -110,7 +125,7 @@ export function renderEvaluationGraph(container, { sides, width, round, narrow =
     const names = legend([...ids, ...others].sort(), sides), note = notes(ids, shown);
     // Where the height leaves no line for the note, it is read here.
     names.title = note.title;
-    figure.append(names, plot(container, index, ids, shown, { width: each, end }), note);
+    figure.append(names, plot(state, index, ids, shown, { width: each, end, replay }), note);
     return figure;
   }));
 }
@@ -154,16 +169,16 @@ function shape(name, attributes, text = null) {
   return node;
 }
 
-function plot(container, index, ids, sides, { width, end }) {
+function plot(state, index, ids, sides, { width, end, replay }) {
   const { unit } = sides[ids[0]], { height, top, bottom, left, right } = PLOT, inner = Math.max(1, width - left - right);
   const [low, high] = unit === "win-rate" ? [0, 1] : scoreAxis(ids.flatMap((id) => sides[id].points.map(([, , value]) => value)));
   const x = (frame) => left + frame / end * inner;
   const y = (value) => top + (high - Math.min(high, Math.max(low, value))) / (high - low) * (height - top - bottom);
-  const latest = ids.filter((id) => sides[id].points.length > 0).map((id) => ({ id, point: sides[id].points.at(-1) }));
+  const empty = ids.every((id) => sides[id].points.length === 0) ? (replay === null && ids.some((id) => sides[id].missing === null) ? WAITING : NO_POINTS) : null;
   const box = document.createElement("div");
   box.className = "evaluation-plot";
-  const svg = shape("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
-    "aria-label": latest.length === 0 ? WAITING : latest.map(({ id, point: [turn, , value] }) => `${SIDES[id].name} ${turn}手目 ${formatEvaluation(unit, value, unit === "win-rate" ? 1 : 0)}`).join("、") });
+  if (replay !== null) box.dataset.seek = "";
+  const svg = shape("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img" });
 
   const levels = unit === "win-rate" ? [0, 0.5, 1] : [low, Math.round((low + high) / 20) * 10, high];
   for (const level of levels) {
@@ -173,7 +188,7 @@ function plot(container, index, ids, sides, { width, end }) {
   for (const seconds of timeTicks(end / FRAMES, Math.max(2, Math.floor(inner / 70)))) {
     svg.append(shape("text", { x: x(seconds * FRAMES), y: height - 3, "text-anchor": seconds === 0 ? "start" : "middle" }, formatSeconds(seconds)));
   }
-  if (latest.length === 0) svg.append(shape("text", { x: left + inner / 2, y: height / 2, "text-anchor": "middle" }, WAITING));
+  if (empty !== null) svg.append(shape("text", { x: left + inner / 2, y: height / 2, "text-anchor": "middle" }, empty));
 
   for (const id of ids) {
     const mark = { "data-side": id };
@@ -187,23 +202,43 @@ function plot(container, index, ids, sides, { width, end }) {
       svg.append(shape("path", { class: "evaluation-dot", ...mark, d: `M${x(frame) - 4} ${at + away}h8l-4 ${-away}z` }));
     }
   }
-  // Two ends at one height would write over each other.
-  const labels = latest.map(({ id, point }) => ({ id, point, at: y(point[2]) })).sort((a, b) => a.at - b.at);
-  if (labels.length === 2 && labels[1].at - labels[0].at < 13) {
-    const middle = Math.min(height - bottom - 6, Math.max(top + 8, (labels[0].at + labels[1].at) / 2));
-    [labels[0].at, labels[1].at] = [middle - 6.5, middle + 6.5];
-  }
-  for (const { id, point: [, frame, value], at } of labels) {
-    svg.append(shape("circle", { class: "evaluation-end", "data-side": id, cx: x(frame), cy: y(value), r: 4 }),
-      shape("text", { class: "evaluation-value", x: left + inner + 8, y: at + 4 }, `${SIDES[id].short} ${formatEvaluation(unit, value)}`));
-  }
+  // The place of a replay, and the values there; in a match the last ones.
+  const place = replay === null ? null : shape("line", { class: "evaluation-place", y1: top, y2: height - bottom });
+  if (place !== null) svg.append(place);
+  const ends = ids.map((id) => ({ id, point: undefined, dot: shape("circle", { class: "evaluation-end", "data-side": id, r: 4 }), text: shape("text", { class: "evaluation-value", x: left + inner + 8 }) }));
+  svg.append(...ends.flatMap(({ dot, text }) => [dot, text]));
+  const mark = (frame) => {
+    if (place !== null) for (const key of ["x1", "x2"]) place.setAttribute(key, String(x(Math.min(end, Math.max(0, frame)))));
+    const points = ends.map(({ id }) => pointAt(sides[id].points, frame));
+    if (points.every((point, i) => point === ends[i].point)) return;
+    const labels = ends.flatMap((side, i) => {
+      side.point = points[i];
+      for (const node of [side.dot, side.text]) node.setAttribute("visibility", points[i] === null ? "hidden" : "visible");
+      return points[i] === null ? [] : [{ ...side, at: y(points[i][2]) }];
+    }).sort((a, b) => a.at - b.at);
+    // Two at one height would write over each other.
+    if (labels.length === 2 && labels[1].at - labels[0].at < 13) {
+      const middle = Math.min(height - bottom - 6, Math.max(top + 8, (labels[0].at + labels[1].at) / 2));
+      [labels[0].at, labels[1].at] = [middle - 6.5, middle + 6.5];
+    }
+    for (const { id, point: [, at, value], dot, text, at: height } of labels) {
+      dot.setAttribute("cx", String(x(at)));
+      dot.setAttribute("cy", String(y(value)));
+      text.setAttribute("y", String(height + 4));
+      text.textContent = `${SIDES[id].short} ${formatEvaluation(unit, value)}`;
+    }
+    svg.setAttribute("aria-label", empty ?? ends.filter(({ point }) => point !== null)
+      .map(({ id, point: [turn, , value] }) => `${SIDES[id].name} ${turn}手目 ${formatEvaluation(unit, value, unit === "win-rate" ? 1 : 0)}`).join("、"));
+  };
+  mark(replay === null ? Infinity : replay.frame);
+  state.marks.push(mark);
 
   const line = shape("line", { class: "evaluation-cursor", y1: top, y2: height - bottom, visibility: "hidden" });
   svg.append(line);
   const readout = document.createElement("div");
   readout.className = "evaluation-readout";
   readout.hidden = true;
-  const hovered = pointers.get(container).at;
+  const hovered = state.at;
   const show = (pointer) => {
     hovered[index] = pointer;
     const points = ids.flatMap((id) => sides[id].points);
@@ -222,11 +257,34 @@ function plot(container, index, ids, sides, { width, end }) {
     readout.style.left = after ? `${x(frame) + 8}px` : "";
     readout.style.right = after ? "" : `${width - x(frame) + 8}px`;
   };
-  const move = (event) => { show(event.clientX - svg.getBoundingClientRect().left); };
-  box.addEventListener("pointermove", move);
-  box.addEventListener("pointerdown", move);
-  // A finger that is lifted leaves the readout: there is no other way to read it on a phone.
-  box.addEventListener("pointerleave", (event) => { if (event.pointerType !== "touch") show(null); });
+  const at = (event) => event.clientX - svg.getBoundingClientRect().left;
+  const seek = (event) => { replay.seek(Math.min(end, Math.max(0, (at(event) - left) / inner * end))); };
+  // Where a finger came down, until it is known to drag along the graph and not to scroll the page.
+  let touched = null;
+  box.addEventListener("pointermove", (event) => {
+    show(at(event));
+    if (replay === null || !box.hasPointerCapture(event.pointerId)) return;
+    if (touched !== null && Math.abs(at(event) - touched) <= TOUCH_SLOP) return;
+    touched = null;
+    seek(event);
+  });
+  box.addEventListener("pointerdown", (event) => {
+    show(at(event));
+    if (replay === null || event.button !== 0) return;
+    // As on the seek bar: a press goes there, and a drag follows the pointer, also outside.
+    box.setPointerCapture(event.pointerId);
+    touched = event.pointerType === "touch" ? at(event) : null;
+    if (touched === null) seek(event);
+  });
+  // A tap. A scroll ends in `pointercancel` instead.
+  box.addEventListener("pointerup", (event) => {
+    if (touched !== null) seek(event);
+    touched = null;
+  });
+  box.addEventListener("pointercancel", () => { touched = null; });
+  // A finger that is lifted leaves the readout in a match: there is no other way to read it on a phone. In a replay it has moved the
+  // place there, whose values stand at the right.
+  box.addEventListener("pointerleave", (event) => { if (replay !== null || event.pointerType !== "touch") show(null); });
   box.append(svg, readout);
   show(hovered[index] ?? null);
   return box;

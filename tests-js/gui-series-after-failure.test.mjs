@@ -30,7 +30,7 @@ function series({ ttrmCompatible = false, completed = 1 } = {}) {
     answer: () => ({ ok: false, json: async () => ({ error: "worker stopped" }) }),
     matchSeries: { config: { left: "a", right: "b", seed: 40, firstTo: 3, maxTurns: 100, ttrmCompatible,
       stallLock: { enabled: false } }, completed, leftWins: completed, rightWins: 0, draws: 0, totalTurns: 9 * completed,
-    rounds, replayMeta: { match: { seed: 40 } }, currentSeed: 40 + completed, savedRounds: 0 },
+    rounds, roundEvaluations: [], replayMeta: { match: { seed: 40 } }, currentSeed: 40 + completed, savedRounds: 0 },
     matchGeneration: 1, matchRunning: true, matchAutoplay: true, matchStarting: false, matchStopped: false,
     matchRoundFinalization: null, preparedSeriesGame: null, matchSaveInFlight: false, matchClock: {}, human: null,
     inputMatchState: ttrmCompatible ? { sessionId: "s" } : null, lastMatchView: { turnNumber: 5 }, lastStartedMatchSeed: null,
