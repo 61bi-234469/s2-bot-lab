@@ -130,7 +130,7 @@ test("GUI bots have design names and a three-part introduction", () => {
   assert.match(botParameterCapability("cc2-s2-champion").description, /Sold Slear 1\.6 を土台/);
   assert.match(botParameterCapability("cc2-s2-champion").description, /REAL SPAWN/);
   // What the records cover is said with them: REAL SPAWN in virtual time, 1 PPS direct; RG-CB in fixed-selection play; the rest not measured.
-  assert.match(botParameterCapability("cc2-s2-champion").description, /時間を仮想的に進める.*1 PPS.*3 PPS は参考.*探索数を固定した自己対戦では.*374 勝 296 敗.*長い対局では、差があるとは言えません.*ターン制の対局、最高速、10 PPS での強さは比べていません/);
+  assert.match(botParameterCapability("cc2-s2-champion").description, /時間を仮想的に進める.*1 PPS.*3 PPS は参考.*探索数を固定した自己対戦では.*374 勝 296 敗.*742 勝 640 敗.*長い対局だけでは差があるとは言えません.*326 勝 282 敗.*ターン制の対局、最高速、10 PPS での強さは比べていません/);
   assert.match(botParameterCapability("cc2-s2-champion-pps-band-auto").description, /Sold Slear 1\.5 を土台/);
   assert.match(botParameterCapability("cc2-s2-champion-pps-band-auto").description, /TTRM INPUT/);
   assert.match(botParameterCapability("cc2-s2-champion-pps-band-auto").description, /PPS BAND AUTO/);

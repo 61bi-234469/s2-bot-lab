@@ -22,7 +22,7 @@ function fakeCore({ children = true } = {}) {
       const { request, sessionKey } = payload, decision = fakeF14Decision(payload), { orientation, type, y } = decision.selectedMove.location;
       const move = { location: { type, orientation, x: type === "O" ? 0 : 1, y }, spin: "none" }, identity = canonicalize(move);
       other.set(sessionKey, cc2MoveToCanonicalPlacement({ queue: [type] }, move));
-      asked.push({ sessionKey, diagnostics: request.diagnostics ?? null, selected: decision.selectedPlacement });
+      asked.push({ sessionKey, diagnostics: request.diagnostics ?? null, budget: request.execution.weightOverrides.budget_gap_t4 !== undefined, selected: decision.selectedPlacement });
       if (request.diagnostics?.rootChildValues !== true || !children) return decision;
       return { ...decision, diagnostics: { ...decision.diagnostics, rootChildValues: { schema: "cc2-s2-root-child-values/1", draws: 2,
         children: [{ identity: decision.selectedIdentity, value: 1, draws: 1 }, { identity, value: 0.5, draws: 1 }] } } };
@@ -73,7 +73,7 @@ test("a side with RG-CB ON plays the rule's move, and the view counts it", async
   assert.deepEqual(started.bots[0].rg, { mode: "rg-cb", decisions: 0, applicable: 0, changed: 0, cbInvoked: 0, cbChanged: 0, ms: 0 });
   assert.equal(Object.hasOwn(started.bots[1], "rg"), false);
   const left = (await stepUntilAsked(api, core)).bots[0];
-  assert.deepEqual(core.asked[0].diagnostics, { rootChildValues: true });
+  assert.deepEqual([core.asked[0].diagnostics, core.asked[0].budget], [{ rootChildValues: true }, false]);
   assert.equal(pose(left.move), pose(core.other.get("left")));
   assert.notEqual(pose(left.move), pose(core.asked[0].selected));
   assert.deepEqual([left.rg.decisions, left.rg.applicable, left.rg.changed, left.rg.cbInvoked], [1, 1, 1, 0]);
@@ -184,6 +184,13 @@ test("by default PPS BAND AUTO chooses it for the current champion, in a match o
   const left = (await stepUntilAsked(api, core)).bots[0];
   assert.equal(pose(left.move), pose(core.other.get("left")));
   assert.deepEqual([left.rg.auto, left.rg.changed], ["rg-cb-untimed", 1]);
+  // With PER-MOVE BUDGET, whether that setting is ON as well or not; the match's own record keeps the settings as they are.
+  assert.deepEqual([core.asked[0].budget, left.rg.perMoveBudget], [true, { half: 0, same: 1, double: 0 }]);
+  const both = fakeCore(), second = host(both, fakePools());
+  const own = await ok(second, "start", match({ leftParameters: { perMoveBudgetEnabled: true } }));
+  assert.deepEqual([own.bots[0].rg.auto, own.botParameters.left.rgCbEnabled], ["rg-cb-untimed", undefined]);
+  await stepUntilAsked(second, both);
+  assert.equal(both.asked[0].budget, true);
   await ok(api, "start", { left: "human", right: CHAMPION, seed: 42, turnMatch: { enabled: true, order: "bot-first" } });
   assert.equal((await ok(api, "step")).bots[1].rg.auto, "rg-cb-untimed");
   assert.equal(Object.hasOwn((await ok(api, "start", { left: "human", right: CHAMPION, seed: 42 })).bots[1], "rg"), false);
@@ -195,11 +202,16 @@ test("where PPS BAND AUTO chose it a failure never stops the match: the side pla
     const core = fakeCore(), api = host(core, pools);
     assert.equal((await ok(api, "start", match({ leftParameters: {} }))).bots[0].rg.auto, "unavailable");
     const left = (await stepUntilAsked(api, core)).bots[0];
-    assert.equal(core.asked[0].diagnostics, null);
+    assert.deepEqual([core.asked[0].diagnostics, core.asked[0].budget], [null, false]);
     assert.equal(pose(left.move), pose(core.asked[0].selected));
     assert.equal(left.rg.decisions, 0);
   }
-  // A spike failure, or a core without root child values: this move and every later one.
+  // The side's own PER-MOVE BUDGET stays, and is still counted.
+  const kept = fakeCore(), keptApi = host(kept, null);
+  await ok(keptApi, "start", match({ leftParameters: { perMoveBudgetEnabled: true } }));
+  const own = (await stepUntilAsked(keptApi, kept)).bots[0].rg;
+  assert.deepEqual([kept.asked[0].budget, own.auto, own.perMoveBudget.same], [true, "unavailable", 1]);
+  // A spike failure, or a core without root child values: this move and every later one, which searches as with PPS BAND AUTO OFF.
   for (const [cause, core] of [[/worker crashed/, fakeCore()], [/root child values/, fakeCore({ children: false })]]) {
     const pools = fakePools(), api = host(core, pools);
     await ok(api, "start", match({ leftParameters: {} }));
@@ -210,6 +222,9 @@ test("where PPS BAND AUTO chose it a failure never stops the match: the side pla
     assert.deepEqual([left.rg.auto, left.rg.fallback.atTurn, left.rg.decisions], ["fallback", 0, 0]);
     assert.match(left.rg.fallback.reason, cause);
     assert.equal(pools.open(), 0);
+    // The fake core's second move collides with its first, so the later steps are only asked for, not checked.
+    for (let step = 0; step < 6 && core.asked.length < 2; step += 1) await call(api, "step");
+    assert.deepEqual(core.asked.slice(0, 2).map(({ budget, diagnostics }) => [budget, diagnostics !== null]), [[true, true], [false, false]]);
   }
 });
 

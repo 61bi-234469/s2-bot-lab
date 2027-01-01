@@ -78,20 +78,23 @@ export function lowPpsBoostedParameters(parameters, { turnMatch = false } = {}) 
 // on, it keeps its parameters and plays as Sold Slear 1.5.
 // The current champion since Sold Slear 1.7.1: where the time of a move does not count it plays RG-CB as well, whatever its PPS LIMIT.
 // That is a turn match, here and outside TTRM INPUT, and a match of two bots outside TTRM INPUT (src-js/match-rg-cb.mjs asks for both).
+// Since Sold Slear 1.7.2 it searches there with the PER-MOVE BUDGET keys as well, except with THINK TIME or SELECTION LIMIT 1, which those
+// keys do not admit; that setting ON on the side is then no reason to leave the form.
 export const PRODUCT_PPS_BAND_AUTO = Object.freeze({ freshIncomingMaxPps: 1, rgCbMaxPps: 10 });
 const UNTIMED_RG_CB_TYPES = new Set(['cc2-s2-champion']);
 /** The parameters a side plays with under PPS BAND AUTO and the form it took ('rg-cb-fresh', 'rg-cb', 'rg-cb-untimed' or 'none'):
- * exactly the parameters of the same side with those product settings turned on as well (the band's own key stays,
+ * exactly the parameters of the same side with those product settings turned on as well ('rg-cb-untimed': RG-CB and PER-MOVE BUDGET; the band's own key stays,
  * and does nothing more once one of them is on). `untimed`: the time of a move does not count (a turn match, or two bots outside TTRM INPUT). */
 export function ppsBandAutoParameters(type, parameters, { untimed = false } = {}) {
   if (parameters?.ppsBandAutoEnabled !== true) return { parameters, band: null };
   const alone = parameters.multithreadEnabled !== true && parameters.freshIncomingEnabled !== true &&
-    parameters.lowPpsBoostEnabled !== true && parameters.rgEnabled !== true && parameters.rgCbEnabled !== true && parameters.perMoveBudgetEnabled !== true;
+    parameters.lowPpsBoostEnabled !== true && parameters.rgEnabled !== true && parameters.rgCbEnabled !== true;
   if (untimed) {
-    return alone && UNTIMED_RG_CB_TYPES.has(type)
-      ? { parameters: normalizeBotParameters(type, { ...parameters, rgCbEnabled: true }), band: 'rg-cb-untimed' } : { parameters, band: 'none' };
+    if (!alone || !UNTIMED_RG_CB_TYPES.has(type)) return { parameters, band: 'none' };
+    const budget = parameters.thinkTimeEnabled !== true && parameters.selectionLimit >= 2;
+    return { parameters: normalizeBotParameters(type, { ...parameters, rgCbEnabled: true, ...(budget ? { perMoveBudgetEnabled: true } : {}) }), band: 'rg-cb-untimed' };
   }
-  const free = alone && parameters.ppsEnabled === true;
+  const free = alone && parameters.perMoveBudgetEnabled !== true && parameters.ppsEnabled === true;
   if (free && parameters.pps <= PRODUCT_PPS_BAND_AUTO.freshIncomingMaxPps) {
     return { parameters: normalizeBotParameters(type, { ...parameters, rgCbEnabled: true, freshIncomingEnabled: true }), band: 'rg-cb-fresh' };
   }
@@ -99,6 +102,13 @@ export function ppsBandAutoParameters(type, parameters, { untimed = false } = {}
     return { parameters: normalizeBotParameters(type, { ...parameters, rgCbEnabled: true }), band: 'rg-cb' };
   }
   return { parameters, band: 'none' };
+}
+/** PER-MOVE BUDGET: counts one search in `tally` by the tier it reported against its selection budget; a rerank runs no search and has none. */
+export function tallyPerMoveBudget(tally, request, response) {
+  const tier = response?.search?.budgetGap?.tier;
+  const base = request?.execution?.budget?.selections;
+  if (!tally || !Number.isSafeInteger(tier) || !Number.isSafeInteger(base)) return;
+  tally[tier < base ? 'half' : tier > base ? 'double' : 'same']++;
 }
 // The product setting CRISIS PACE (`crisisPaceEnabled`, src-js/bot-parameters.mjs): a side paced at PPS LIMIT 3 or below
 // keeps a bank of frames. A lock after its nominal PPS deadline adds the lateness to the bank (at most `bankIntervals`
@@ -933,17 +943,11 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     session.rg[id].prepare(rgGuessIncoming(speculation.request, currentRequest, speculation.rgBasis.placement),
       response, response.diagnostics?.rootChildValues ?? null, ...(session.rg[id].h1 ? [speculation.h1Threat ?? opponentThreat(session, id)] : []));
   }
-  // PER-MOVE BUDGET: one search's reported tier against its selection budget.
-  function tallyPerMoveBudget(session, id, request, response) {
-    const tally = session.diagnostics[id]?.perMoveBudget;
-    const tier = response?.search?.budgetGap?.tier;
-    const base = request?.execution?.budget?.selections;
-    if (!tally || !Number.isSafeInteger(tier) || !Number.isSafeInteger(base)) return;
-    tally[tier < base ? 'half' : tier > base ? 'double' : 'same']++;
-  }
   function speculate(session, id, sessionKey, type, proposed) {
     const { request, queuePrefix, dueClear = false } = proposed.next;
     proposed.next = null;
+    // A side that PPS BAND AUTO gave up since this request was built may search with another profile now; the next piece then decides afresh.
+    if (session.diagnostics[id].ppsBandFallback && !equal(request.execution, withProfileOverrides(id, createChampionProfile(session.parameters[id], type)))) return;
     const speculation = { start: request.start, execution: request.execution, queuePrefix, dueClear,
       ...(session.rg[id] && proposed.rgBasis ? { request, rgBasis: { placement: proposed.rgBasis.placement } } : {}) };
     session.speculations[id] = speculation;
@@ -956,7 +960,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
       profile: request.execution, inputSpeculation: queuePrefix >= 1 });
     speculation.response
       .then(response => {
-        if (response?.status === 'move') tallyPerMoveBudget(session, id, request, response);
+        if (response?.status === 'move') tallyPerMoveBudget(session.diagnostics[id]?.perMoveBudget, request, response);
         if (response?.status !== 'move') { if (session.speculations[id] === speculation) delete session.speculations[id]; }
         // RG on the speculative answer, while this piece is still being moved, under the incoming rows this
         // piece's lock leaves; again whenever this piece's incoming rows change (step loop).
@@ -1109,7 +1113,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           // still finds that search in the core when nothing ran since (the next
           // piece's speculation may already have replaced `speculations`).
           const retainedPrefix = speculationHit ? speculated.queuePrefix : canRerank ? proposed.queuePrefix ?? 0 : 0;
-          if ((canRerank || speculationHit) && typeof runtime.rerankF14 === 'function') {
+          // The core refuses to rerank a search of another profile: a side that PPS BAND AUTO gave up searches without its PER-MOVE BUDGET.
+          if (((canRerank && equal(proposed.execution, profile)) || speculationHit) && typeof runtime.rerankF14 === 'function') {
             try {
               const reranked = await runtime.rerankF14(payload);
               if (!isRerankFallback(reranked)) {
@@ -1127,7 +1132,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             // A fresh search replaces what the core retains.
             delete session.speculations[id];
             decided = await runtime.decideF14(payload);
-            tallyPerMoveBudget(session, id, payload.request, decided);
+            tallyPerMoveBudget(session.diagnostics[id]?.perMoveBudget, payload.request, decided);
           }
           // A prefix answer is accepted only from a rerank of a search known to
           // be a prefix search, and only when the core reports it as one.
@@ -1163,9 +1168,9 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           // reports it as root-no-move before search or empty-candidates after
           // it; the champion screen runner counts both as terminal.
           proposed = decided.status === 'root-no-move' || (decided.status === 'error' && decided.reason === 'empty-candidates')
-            ? { identity, state: savedState, status: 'no-input', coreDecision: true,
+            ? { identity, state: savedState, status: 'no-input', coreDecision: true, execution: profile,
               evidence: { status: decided.status, reason: decided.reason } }
-            : { identity, state: savedState, coreDecision: true, moves: rgOrdered(session, id, championInputMoves(decided, {
+            : { identity, state: savedState, coreDecision: true, execution: profile, moves: rgOrdered(session, id, championInputMoves(decided, {
                 ...initial.decision.pieces,
                 allowQueuePrefix: inputQueuePrefixHit ? retainedPrefix : 0,
               }), rgResult),

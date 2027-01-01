@@ -444,13 +444,20 @@ function formatRgTooltip(rg) {
   const wait = rg.decisions > 0 ? `${(rg.ms / rg.decisions).toFixed(1)}ms` : "—";
   const reused = rg.cached === undefined ? "" : ` / 計算結果の再利用 ${rg.cached}回`;
   const counterattack = rg.mode === "rg-cb" ? `（うち CB ${rg.cbChanged ?? 0}回 / CB 発動 ${rg.cbInvoked ?? 0}回）` : "";
-  const lines = rg.auto === undefined ? [] : [rg.auto === "rg-cb-untimed" ? UNTIMED_BAND_TEXT
+  const lines = rg.auto === undefined ? [] : [rg.auto === "rg-cb-untimed" ? untimedBandText(rg.perMoveBudget)
     : rg.auto === "fallback" ? bandFallbackText(rg.fallback) : BAND_UNAVAILABLE_TEXT];
   if (rg.auto !== "unavailable") lines.push(`${rg.mode === "rg-cb" ? "RG-CB" : "RG"}（実験的）: 判断 ${rg.decisions}回 / 手を変えた ${rg.changed}回${share}${counterattack} / 待ち 平均 ${wait}${reused}`);
+  // Without the form only the side's own PER-MOVE BUDGET still counts.
+  if (rg.auto !== "unavailable" || rg.perMoveBudget?.half + rg.perMoveBudget?.same + rg.perMoveBudget?.double > 0) lines.push(...perMoveBudgetLines(rg.perMoveBudget));
   return lines.join("\n");
 }
+/** PER-MOVE BUDGET (present only while it is on): the per-move limits the core's searches took. */
+function perMoveBudgetLines(perMove) {
+  if (!perMove || typeof perMove !== "object" || !Number.isFinite(perMove.half)) return [];
+  return [`PER-MOVE BUDGET: 探索 ${perMove.half + perMove.same + perMove.double}回 / 半分 ${perMove.half} / そのまま ${perMove.same} / 2倍 ${perMove.double}`];
+}
 // PPS BAND AUTO in the tooltip: `atTurn` counts the pieces placed before the first move without RG-CB.
-const UNTIMED_BAND_TEXT = "PPS BAND AUTO: 1 手の時間を数えない対局 → RG-CB（実験的）の動き";
+const untimedBandText = (perMove) => `PPS BAND AUTO: 1 手の時間を数えない対局 → RG-CB（実験的）${perMove ? "+ PER-MOVE BUDGET " : ""}の動き`;
 const BAND_UNAVAILABLE_TEXT = "PPS BAND AUTO: RG-CB の探索を起動できなかったため、この対局は OFF のときと同じ動きです";
 const bandFallbackText = (fallback) =>
   `PPS BAND AUTO: RG-CB の探索が対局の途中で失敗したため、${Number.isSafeInteger(fallback?.atTurn) ? `${fallback.atTurn + 1} 手目から` : "途中から"} OFF のときと同じ動きに切り替えました`;
@@ -498,7 +505,7 @@ export function formatInputExecutionTooltip(inputExecution) {
   if (typeof inputExecution.ppsBandAuto === "string") {
     lines.push(inputExecution.ppsBandAuto === "rg-cb-fresh" ? "PPS BAND AUTO: PPS LIMIT 1 以下 → RG-CB（実験的）+ FRESH INCOMING の動き"
       : inputExecution.ppsBandAuto === "rg-cb" ? "PPS BAND AUTO: PPS LIMIT 1 より大きく 10 以下 → RG-CB（実験的）の動き"
-      : inputExecution.ppsBandAuto === "rg-cb-untimed" ? UNTIMED_BAND_TEXT
+      : inputExecution.ppsBandAuto === "rg-cb-untimed" ? untimedBandText(inputExecution.perMoveBudget)
       : inputExecution.ppsBandAuto === "unavailable" ? BAND_UNAVAILABLE_TEXT
       : inputExecution.ppsBandAuto === "fallback" ? bandFallbackText(inputExecution.ppsBandFallback)
       : "PPS BAND AUTO: この設定では働きません");
@@ -508,11 +515,7 @@ export function formatInputExecutionTooltip(inputExecution) {
   if (crisisPace && typeof crisisPace === "object" && Number.isFinite(crisisPace.earlyLocks)) {
     lines.push(`CRISIS PACE: 早めに置いた手 ${crisisPace.earlyLocks}回（計 ${crisisPace.earlyFrames}F） / 貯めた時間 計 ${crisisPace.savedFrames}F`);
   }
-  // PER-MOVE BUDGET (present only while ON): the per-move limits the core's searches took.
-  const perMove = inputExecution.perMoveBudget;
-  if (perMove && typeof perMove === "object" && Number.isFinite(perMove.half)) {
-    lines.push(`PER-MOVE BUDGET: 探索 ${perMove.half + perMove.same + perMove.double}回 / 半分 ${perMove.half} / そのまま ${perMove.same} / 2倍 ${perMove.double}`);
-  }
+  lines.push(...perMoveBudgetLines(inputExecution.perMoveBudget));
   // REAL SPAWN: present only while ON.
   if (inputExecution.realSpawn === true) lines.push("REAL SPAWN: 実際の出現位置から探索しています");
   // The experimental network bot (present only on its side): how it computes, what its searches came to, and the pieces it left to gravity.

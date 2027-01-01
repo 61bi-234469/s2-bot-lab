@@ -201,7 +201,7 @@ test("RG-CB outside TTRM INPUT: the local server and the static handlers play th
     },
     async closeSessions({ sessionKeys }) { for (const key of sessionKeys) { void sessions.get(key)?.close(); sessions.delete(key); } },
   } });
-  const bot = (rgCbEnabled) => ({ selectionLimit: 512, ...(rgCbEnabled ? { rgCbEnabled } : { ppsBandAutoEnabled: false }) });
+  const bot = (rgCbEnabled) => ({ selectionLimit: 512, ...(rgCbEnabled ? { rgCbEnabled, perMoveBudgetEnabled: true } : { ppsBandAutoEnabled: false }) });
   const body = { left: "cc2-s2-champion", right: "cc2-s2-champion", leftParameters: bot(true), rightParameters: bot(false), seed: SEED, maxTurns: null, firstTo: 1 };
   /** The first moves of the match, and what RG-CB did in them. */
   const play = async (call, sent = body) => {
@@ -219,7 +219,9 @@ test("RG-CB outside TTRM INPUT: the local server and the static handlers play th
     const local = await play((path, sent) => staticHost.handle({ method: "POST", path, body: sent }));
     assert.equal(local.counts.decisions, 24);
     assert.ok(local.counts.changed > 0);
-    // By default PPS BAND AUTO chooses the very same play (Sold Slear 1.7.1).
+    const { half, same, double } = local.counts.perMoveBudget;
+    assert.ok(half > 0 && double > 0 && half + same + double === 24, JSON.stringify(local.counts));
+    // By default PPS BAND AUTO chooses the very same play (Sold Slear 1.7.2).
     const byDefault = { ...body, leftParameters: { selectionLimit: 512 } }, automatic = { ...local, counts: { ...local.counts, auto: "rg-cb-untimed" } };
     assert.deepEqual(await play((path, sent) => staticHost.handle({ method: "POST", path, body: sent }), byDefault), automatic);
     await withNativeServer(async (call) => {

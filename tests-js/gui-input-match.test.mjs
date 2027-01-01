@@ -224,6 +224,55 @@ test(`champion INPUT ${rerankMismatch ? 'falls back on rerank mismatch' : 'reran
   await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
 });
 
+// PPS BAND AUTO's untimed form searches with the PER-MOVE BUDGET keys. When its RG-CB fails the side goes on without them, and the core
+// refuses to rerank the search it made with them: the piece is then searched again and the round goes on.
+test('a turn match whose PPS BAND AUTO form fails searches again, without its keys, when the incoming rows of that piece change', async t => {
+  const tick = Engine.prototype.tick;
+  let receiver;
+  t.mock.method(Engine.prototype, 'tick', function(events) {
+    if (events.some(event => event.type === 'ige' && event.data.type === 'target' && event.data.data.targets[0] === 1)) receiver = this;
+    const extra = this === receiver && this.frame === 0 ? [
+      { frame: 0, type: 'ige', data: { type: 'interaction', data: { type: 'garbage', amt: 4, size: 1, iid: 1, gameid: 1, ackiid: 0 } } },
+      { frame: 0, type: 'ige', data: { type: 'interaction_confirm', data: { type: 'garbage', iid: 1, gameid: 1, frame: 0 } } }] : [];
+    return tick.call(this, [...events, ...extra]);
+  });
+  const searched = [], reranked = [], ahead = [];
+  const budgeted = ({ execution }) => execution.weightOverrides.budget_gap_t4 !== undefined;
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, championRgSpikeFactory: async () => ({ request: () => assert.fail('no root child values, no spike search'), close: async () => {} }), runtime: {
+    propose: () => assert.fail('the champion never asks a CC2 proposal process'),
+    // An answer without root child values is a failure of RG-CB.
+    decideF14: async ({ request }) => { searched.push(request); return fakeCoreDecision(request, 0); },
+    rerankF14: async ({ request }) => {
+      reranked.push(request);
+      return JSON.stringify(request.execution) === JSON.stringify(searched.at(-1).execution) ? fakeCoreDecision(request, 0)
+        : { status: 'unsupported', reason: 'unsupported-version-model-or-profile', profileId: request.execution.profileId };
+    },
+    speculateF14: async ({ request }) => { ahead.push(request); return fakeCoreDecision(request, 0); },
+    // No plan is found before the rows are due, so the piece waits for them.
+    resolveInput: async payload => payload.request.decision.incoming.dueThisLockRows === 0 ? { status: 'stale' } : resolveInputJob(payload),
+    closeSessions: async () => {},
+  } });
+  const { status, body: started } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: {
+    left: 'human', right: 'cc2-s2-champion', seed: 42, maxTurns: null, turnMatch: { enabled: true, order: 'bot-first' } } });
+  assert.equal(status, 200, JSON.stringify(started));
+  assert.equal(started.bots[1].inputExecution.ppsBandAuto, 'rg-cb-untimed');
+  let view = started;
+  for (let frame = 1; frame <= 400 && view.bots[1].stats.turns === 0; frame++) {
+    const result = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId: started.sessionId, frame } });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    view = result.body;
+    await flush();
+  }
+  assert.equal(view.bots[1].stats.turns, 1);
+  assert.equal(view.bots[1].inputExecution.ppsBandAuto, 'fallback');
+  const first = searched.filter(({ selector }) => selector.time.piecesPlaced === 0);
+  assert.deepEqual(first.map(budgeted), [true, false]);
+  assert.ok(first[1].selector.incoming.dueThisLockRows > 0);
+  assert.equal(reranked.some(({ selector }) => selector.time.piecesPlaced === 0), false);
+  // The search of the next piece that the failed move had prepared has the keys the side gave up: it is not started.
+  assert.equal(ahead.some(budgeted), false);
+});
+
 test('champion INPUT answers a speculation hit from the rerank without a fresh search', async () => {
   const fresh = [];
   const reranks = [];

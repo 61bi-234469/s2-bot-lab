@@ -11,7 +11,7 @@ import { sanitizePreferences } from "../cc2-gui/preferences.mjs";
 import { BOT_PARAMETER_DEFINITIONS, REAL_SPAWN_PARAMETER, botParameterCapability, defaultBotParameters, fairComparisonBotParameters,
   normalizeBotParameters } from "../src-js/bot-parameters.mjs";
 import { createCc2WasmSession } from "../src-js/cc2-wasm-engine.mjs";
-import { SPAWN_RULE_CHAMPION_KEYS } from "../src-js/champion-identity.mjs";
+import { BUDGET_GAP_CHAMPION_KEYS, SPAWN_RULE_CHAMPION_KEYS } from "../src-js/champion-identity.mjs";
 import { createChampionProfile, createChampionRequest, isF14CoreType, resolveChampionDecision } from "../src-js/champion-parameters.mjs";
 import { canonicalize } from "../src-js/cs1-core.mjs";
 import { createGuiInputMatchHandlers, lowPpsBoostedParameters, ppsBandAutoParameters } from "../src-js/gui-input-match.mjs";
@@ -55,7 +55,7 @@ test("REAL SPAWN is a default-on setting of the current champion, always present
 });
 
 test("Sold Slear 1.6 has every setting of the champion but REAL SPAWN, with the same defaults", () => {
-  // The text of PPS BAND AUTO differs: only the champion's works in untimed matches (Sold Slear 1.7.1).
+  // The text of PPS BAND AUTO differs: only the champion's works in untimed matches (since Sold Slear 1.7.1).
   const settings = (type) => botParameterCapability(type).parameters.map(({ description, ...parameter }) => ({ ...parameter, ...(parameter.key === "ppsBandAutoEnabled" ? {} : { description }) }));
   assert.deepEqual(settings(FORMER), settings(TYPE).filter(({ key }) => key !== "realSpawnEnabled"));
   assert.deepEqual({ ...defaultBotParameters(FORMER), ...ON }, defaultBotParameters(TYPE));
@@ -127,10 +127,11 @@ async function firstInputRequest(parameters, extra = {}, type = TYPE) {
 
 const keyed = (request) => ({ ...request, execution: withSpawnKeys(request.execution) });
 const digest = (value) => createHash("sha256").update(canonicalize(value)).digest("hex").slice(0, 16);
-/** Whether PPS BAND AUTO chooses RG-CB for the champion in an untimed match with this form (Sold Slear 1.7.1): none of the settings that stop it. */
-const untimedRgCb = (form) => form.ppsBandAutoEnabled !== false && !["multithreadEnabled", "perMoveBudgetEnabled", "rgCbEnabled", "lowPpsBoostEnabled"].some((key) => form[key] === true);
-/** The request of a side that plays RG-CB: it asks for the root child values as well. */
-const withRootValues = (request) => ({ ...request, diagnostics: { rootChildValues: true } });
+/** Whether PPS BAND AUTO chooses its form for the champion in an untimed match (Sold Slear 1.7.2): none of the settings that stop it. */
+const untimedRgCb = (form) => form.ppsBandAutoEnabled !== false && !["multithreadEnabled", "rgCbEnabled", "lowPpsBoostEnabled"].some((key) => form[key] === true);
+/** The request of a side in that form: it asks for the root child values as well, and has the PER-MOVE BUDGET keys where they are admitted. */
+const untimedForm = (request) => ({ ...request, diagnostics: { rootChildValues: true }, execution: request.execution.budget.mode === "time" ? request.execution
+  : { ...request.execution, weightOverrides: { ...request.execution.weightOverrides, ...BUDGET_GAP_CHAMPION_KEYS } } });
 const TURN_MATCH = { turnMatch: { enabled: true, order: "simultaneous" } };
 /** Each form of the settings with the digests its requests had before REAL SPAWN existed: the four static
  * requests, the first INPUT request, and the first one of an INPUT turn match. */
@@ -158,13 +159,15 @@ test("Sold Slear 1.6 and the champion with it OFF send the requests of the build
       const label = `${type} ${JSON.stringify(parameters)}`, { requests } = await staticRequests(parameters, type);
       assert.equal(requests.length, 4, label);
       const auto = type === TYPE && untimedRgCb(form);
-      assert.deepEqual(requests, type === TYPE ? [...former.slice(0, 2), auto ? withRootValues(former[2]) : former[2], keyed(former[3])] : former, label);
+      assert.deepEqual(requests, type === TYPE ? [...former.slice(0, 2), auto ? untimedForm(former[2]) : former[2], keyed(former[3])] : former, label);
       const round = await firstInputRequest(parameters, {}, type), turn = await firstInputRequest(parameters, TURN_MATCH, type);
       assert.equal(digest([round.request]), input, label);
       assert.equal(Object.hasOwn(round.execution, "realSpawn"), false);
-      if (auto) assert.deepEqual(turn.request.diagnostics, { rootChildValues: true }, label);
-      const { diagnostics: _diagnostics, ...plainTurn } = turn.request;
-      assert.equal(digest([auto ? plainTurn : turn.request]), turns, label);
+      if (auto) {
+        const plain = await firstInputRequest({ ...parameters, ppsBandAutoEnabled: false }, TURN_MATCH, type);
+        assert.equal(digest([plain.request]), turns, label);
+        assert.deepEqual(turn.request, untimedForm(plain.request), label);
+      } else assert.equal(digest([turn.request]), turns, label);
       if (untimedRgCb(form)) assert.equal(turn.execution.ppsBandAuto, auto ? "rg-cb-untimed" : "none", label);
       rounds.push([round.execution, ...(untimedRgCb(form) ? [] : [turn.execution])]);
     }

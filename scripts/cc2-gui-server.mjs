@@ -651,7 +651,7 @@ const server = createServer(async (request, response) => {
       const types = { left: leftType, right: rightType }, rgCbSides = matchRgCbSides({ types, parameters: botParameters, humanSide, turnMatch });
       // PPS BAND AUTO does not ask it of a pinned `--f14-champion` binary, which need not report the root child values RG-CB reads.
       for (const id of Object.keys(rgCbSides)) if (rgCbSides[id] === "auto" && engineForParameters(cc2Engines[types[id]], botParameters[id]).f14Compat) delete rgCbSides[id];
-      const rgCb = createMatchRgCb({ sides: rgCbSides, round: matchRgPools.round });
+      const rgCb = createMatchRgCb({ sides: rgCbSides, types, parameters: botParameters, round: matchRgPools.round });
       if (rgCb !== null) {
         let refused = null;
         try { await rgCb.start(); } catch (error) { refused = error; }
@@ -1042,7 +1042,7 @@ function botLockCadenceFrames(session, botId) {
  */
 async function searchForBot(session, match, bot, dueCount) {
   const type = session.types[bot.id];
-  const parameters = session.botParameters[bot.id];
+  const parameters = session.rgCb?.parameters(bot.id) ?? session.botParameters[bot.id];
   if (type === "s2-simple") {
     return {
       botId: bot.id,

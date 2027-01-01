@@ -148,7 +148,14 @@ test("outside TTRM INPUT the tooltip is the RG-CB counts alone, without a reuse 
   assert.deepEqual(auto({ auto: "rg-cb-untimed" }).map((line) => line.slice(0, 25)), ["PPS BAND AUTO: 1 手の時間を数えな", "RG-CB（実験的）: 判断 14回 / 手を変え"].map((line) => line.slice(0, 25)));
   assert.match(auto({ auto: "fallback", fallback: { atTurn: 4, reason: "x" } })[0], /5 手目から OFF のときと同じ動きに切り替えました/);
   assert.deepEqual(auto({ auto: "unavailable" }), ["PPS BAND AUTO: RG-CB の探索を起動できなかったため、この対局は OFF のときと同じ動きです"]);
-  assert.match(formatInputExecutionTooltip({ plannedLocks: 1, lastFallback: null, ppsBandAuto: "rg-cb-untimed" }), /1 手の時間を数えない対局/);
+  const perMoveBudget = { half: 9, same: 1, double: 4 }, both = "PPS BAND AUTO: 1 手の時間を数えない対局 → RG-CB（実験的）+ PER-MOVE BUDGET の動き", tiers = "PER-MOVE BUDGET: 探索 14回 / 半分 9 / そのまま 1 / 2倍 4";
+  assert.equal(auto({ auto: "rg-cb-untimed" })[0], "PPS BAND AUTO: 1 手の時間を数えない対局 → RG-CB（実験的）の動き");
+  const lines = auto({ auto: "rg-cb-untimed", perMoveBudget });
+  assert.deepEqual([lines.length, lines[0], lines[2]], [3, both, tiers]);
+  assert.equal(auto({ auto: "unavailable", perMoveBudget: { half: 0, same: 0, double: 0 } }).length, 1);
+  assert.equal(auto({ auto: "unavailable", perMoveBudget })[1], tiers);
+  const input = formatInputExecutionTooltip({ plannedLocks: 1, lastFallback: null, ppsBandAuto: "rg-cb-untimed", perMoveBudget }).split("\n");
+  assert.ok(input.includes(both) && input.includes(tiers));
 });
 
 test("input execution tooltip shows PER-MOVE BUDGET's per-move tiers, only while it is ON", () => {

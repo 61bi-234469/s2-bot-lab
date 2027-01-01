@@ -71,12 +71,14 @@ tuned and why, and how it plays.
   search's near-equal candidates with RG-CB (EXPERIMENTAL), and at 1 or below it also uses FRESH
   INCOMING. Above PPS LIMIT 10, with PPS off, in turn matches and in analysis it plays as Sold
   Slear 1.5
-- Sold Slear 1.7.1 — real spawn entry, RG-CB in untimed matches (current champion): Sold Slear 1.7
-  with RG-CB also where the time of a move does not count, in fixed-search matches between two bots
-  and in turn matches (chosen by PPS BAND AUTO, on by default). In self-play with fixed selections it
-  won 374 games and lost 296 against the same search without RG-CB, at about 1.6 times the time per
-  move; games of 180 locks or more were not separated, and turn matches were not compared. Sold Slear
-  1.7 is Sold Slear 1.6's evaluation and settings with REAL SPAWN on by default: the search brings each piece in at the
+- Sold Slear 1.7.2 — real spawn entry, RG-CB + per-move budget in untimed matches (current champion):
+  Sold Slear 1.7 with RG-CB (1.7.1) and the PER-MOVE BUDGET search (1.7.2) where the time of a move
+  does not count, in fixed-search matches between two bots and in turn matches (chosen by PPS BAND
+  AUTO, on by default). In self-play with fixed selections the form of 1.7.1 won 374 games and lost
+  296 against that of 1.7, at about 1.6 times the time per move, and the form of 1.7.2 won 742 and lost
+  640 against that of 1.7.1, at about the same mean time per move and about 1.5 times for the slow
+  moves; in neither were games of 180 locks or more separated, and turn matches were not compared.
+  Sold Slear 1.7 is Sold Slear 1.6's evaluation and settings with REAL SPAWN on by default: the search brings each piece in at the
   game's real spawn position instead of row 20, and counts a loss when the next piece cannot spawn,
   as the matches do, instead of when a cell is above row 20, so it still finds moves on boards above
   row 20. With REAL SPAWN off it plays as Sold Slear 1.6. In virtual-time TTRM INPUT self-play it did
@@ -126,8 +128,9 @@ PPS off, in turn matches, under FAIR COMPARISON, or when FRESH INCOMING, LOW PPS
 MULTITHREAD or PER-MOVE BUDGET is already on. If the RG-CB search cannot start, the round plays
 without the band; if it fails during the round, that side plays on without the band from that move.
 With it off and no other opt-in on, Sold Slear 1.6 plays as Sold Slear 1.5. On the current champion it
-also chooses RG-CB where the time of a move does not count: in fixed-search matches between two bots
-and in turn matches. There a spike search that cannot start or fails does not stop the match: the side
+also chooses RG-CB, together with the PER-MOVE BUDGET search where SELECTION LIMIT is 2 or more and THINK
+TIME is off, where the time of a move does not count: in fixed-search matches between two bots and in
+turn matches. There a spike search that cannot start or fails does not stop the match: the side
 plays on without RG-CB, and the tooltip and the match status say so.
 PER-MOVE BUDGET (EXPERIMENTAL) (off by default, on Sold Slear 1.6 and 1.7 only) searches half of
 SELECTION LIMIT, counting search inherited from the previous move, then sets that move's limit from

@@ -182,6 +182,7 @@ export const PPS_BAND_AUTO_CHAMPION_PROFILE_ARGS = CLEAR_SPECULATION_CHAMPION_PR
 // the two.
 // Sold Slear 1.7.1 replaced it with the same profile: PPS BAND AUTO also chooses RG-CB where the time of a move does not count
 // (src-js/gui-input-match.mjs `ppsBandAutoParameters`).
+// Sold Slear 1.7.2 replaced that with the same profile again: there it searches with BUDGET_GAP_CHAMPION_KEYS as well.
 export const CHAMPION_PROFILE_ARGS = PPS_BAND_AUTO_CHAMPION_PROFILE_ARGS;
 
 /** The champion's gated profile at its default budget (the SPSA v11 champion's profile: 2,048 selections, tree reuse). */

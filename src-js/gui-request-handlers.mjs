@@ -221,7 +221,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       session = null;
       await Promise.all([cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] }), previousSession?.rgCb?.end()]);
       if (generation !== sessionGeneration) return fail(409, { error: "match-replaced" });
-      rgCb = createMatchRgCb({ sides: matchRgCbSides({ types: { left, right }, parameters: botParameters, humanSide, turnMatch }), round: matchRgPools?.round ?? null, now });
+      const types = { left, right };
+      rgCb = createMatchRgCb({ sides: matchRgCbSides({ types, parameters: botParameters, humanSide, turnMatch }), types, parameters: botParameters, round: matchRgPools?.round ?? null, now });
       if (rgCb !== null) {
         await rgCb.start();
         if (generation !== sessionGeneration) { await rgCb.end(); return fail(409, { error: "match-replaced" }); }
@@ -700,7 +701,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
      their configured THINK TIME (up to seconds) would otherwise be waited out
      for every lock of a fast PPS, stalling the round at COMPUTE LIMITED. */
   function championMatchParameters(activeSession, botId, dueCount) {
-    const parameters = activeSession.botParameters[botId];
+    const parameters = activeSession.rgCb?.parameters(botId) ?? activeSession.botParameters[botId];
     const { thinkMs } = cc2MatchSearchBudget(activeSession, botId, dueCount);
     return thinkMs === null || thinkMs === parameters.thinkMs ? parameters : { ...parameters, thinkMs };
   }

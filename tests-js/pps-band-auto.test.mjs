@@ -68,15 +68,19 @@ test("nothing changes above 10, with PPS OFF, or with another of the six setting
   }
 });
 
-// Sold Slear 1.7.1: a turn match, and a match of two bots outside TTRM INPUT.
-test("where the time of a move does not count the current champion plays exactly RG-CB (EXPERIMENTAL) ON, whatever its PPS; Sold Slear 1.6 does not", () => {
+// Sold Slear 1.7.1 (RG-CB) and 1.7.2 (PER-MOVE BUDGET as well): a turn match, and a match of two bots outside TTRM INPUT.
+test("where the time of a move does not count the current champion plays exactly RG-CB and PER-MOVE BUDGET (EXPERIMENTAL) ON, whatever its PPS; Sold Slear 1.6 does not", () => {
   const untimed = { untimed: true };
-  for (const input of [{}, { pps: 10 }, { pps: 20 }, { ppsEnabled: false }, { selectionLimit: 512 }, { realSpawnEnabled: false }]) {
-    assert.deepEqual(band(input, untimed), { parameters: side({ ...input, rgCbEnabled: true }), band: "rg-cb-untimed" }, JSON.stringify(input));
+  for (const input of [{}, { pps: 10 }, { pps: 20 }, { ppsEnabled: false }, { selectionLimit: 512 }, { selectionLimit: 2 }, { realSpawnEnabled: false }, { perMoveBudgetEnabled: true }]) {
+    assert.deepEqual(band(input, untimed), { parameters: side({ ...input, rgCbEnabled: true, perMoveBudgetEnabled: true }), band: "rg-cb-untimed" }, JSON.stringify(input));
     const former = normalizeBotParameters("cc2-s2-champion-pps-band-auto", (({ realSpawnEnabled: _spawn, ...rest }) => ({ ppsEnabled: true, pps: 1, ...rest }))(input));
     assert.deepEqual(ppsBandAutoParameters("cc2-s2-champion-pps-band-auto", former, untimed), { parameters: former, band: "none" });
   }
-  for (const setting of ["freshIncomingEnabled", "lowPpsBoostEnabled", "rgEnabled", "rgCbEnabled", "multithreadEnabled", "perMoveBudgetEnabled"]) {
+  // What PER-MOVE BUDGET does not admit leaves RG-CB alone.
+  for (const input of [{ thinkTimeEnabled: true }, { thinkTimeEnabled: true, selectionEnabled: false }, { selectionLimit: 1 }]) {
+    assert.deepEqual(band(input, untimed), { parameters: side({ ...input, rgCbEnabled: true }), band: "rg-cb-untimed" }, JSON.stringify(input));
+  }
+  for (const setting of ["freshIncomingEnabled", "lowPpsBoostEnabled", "rgEnabled", "rgCbEnabled", "multithreadEnabled"]) {
     assert.deepEqual(band({ [setting]: true }, untimed), { parameters: side({ [setting]: true }), band: "none" }, setting);
   }
   assert.equal(band({ ppsBandAutoEnabled: false }, untimed).band, null);

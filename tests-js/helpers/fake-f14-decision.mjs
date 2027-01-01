@@ -1,7 +1,8 @@
 import { canonicalize } from "../../scripts/cs1.mjs";
 import { cc2MoveToCanonicalPlacement } from "../../src-js/cc2-s2-adapter.mjs";
 
-/** What the core answers when it picks `location`, by default the first piece of the queue on the floor of an empty board. */
+/** What the core answers when it picks `location`, by default the first piece of the queue on the floor of an empty board. With the
+ * PER-MOVE BUDGET keys it reports a move of the middle tier. */
 export function fakeF14Decision({ request }, location = null) {
   const piece = location?.type ?? request.start.queue[0];
   const selectedMove = { location: location ?? {
@@ -17,6 +18,7 @@ export function fakeF14Decision({ request }, location = null) {
     execution: structuredClone(request.execution),
     boundaryAudit: { externalStrategicReselectCalls: 0, legacyF14RescueCalls: 0, legacyF14SelectionCalls: 0 },
     search: { requestedSelections: request.execution.budget.selections, actualSelections: request.execution.budget.selections,
+      ...(request.execution.weightOverrides?.budget_gap_t4 === undefined ? {} : { budgetGap: { tier: request.execution.budget.selections, limit: request.execution.budget.selections } }),
       ...(request.start.queue.length > 14 ? { queueLength: request.start.queue.length } : {}) },
     selectedMove, selectedIdentity, selectedPlacement,
     ...(gated ? { diagnostics: { finalOrderPolicyId: "cc2-rank-order/1", postStageConversionComputeCalls: 0,

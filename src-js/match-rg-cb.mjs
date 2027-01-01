@@ -2,14 +2,14 @@
 // local server (scripts/cc2-gui-server.mjs). No Node imports.
 //
 // A side plays it with its own setting RG-CB (EXPERIMENTAL) (`rgCbEnabled`) ON, or because PPS BAND AUTO chose it: by default for the
-// current champion since Sold Slear 1.7.1 (src-js/gui-input-match.mjs `ppsBandAutoParameters`). It is the form that was measured:
+// current champion since Sold Slear 1.7.1, with the PER-MOVE BUDGET keys since 1.7.2 (src-js/gui-input-match.mjs `ppsBandAutoParameters`). It is the form that was measured:
 // the core is asked for its root child values, its answer is verified as
 // always, and rule RG-CB may play another of the core's root moves. RG-CB sees the champion request alone (src-js/rg-input.mjs
 // `rgStateFromRequest`: garbage as row counts).
-// Measured in self-play with fixed selections, where time costs nothing. So it
+// Measured in self-play with fixed selections, with and without the budget keys, where time costs nothing. So it
 // works only where the time of a move does not count: between two bots, and in a turn match. A 1P match in real time ignores it.
 import { applyChampionPlacement, isF14CoreType, resolveChampionDecision } from "./champion-parameters.mjs";
-import { ppsBandAutoParameters } from "./gui-input-match.mjs";
+import { ppsBandAutoParameters, tallyPerMoveBudget } from "./gui-input-match.mjs";
 import { rgStateFromRequest } from "./rg-input.mjs";
 import { createRgRule } from "./rg-spike-rerank.mjs";
 
@@ -27,19 +27,22 @@ export function matchRgCbSides({ types, parameters, humanSide, turnMatch }) {
 }
 
 /**
- * RG-CB of one match, or null when no side plays it. `round(id)` gives a side's spike client with close() (src-js/rg-pool-keeper.mjs);
+ * RG-CB of one match, or null when no side plays it. `types` and `parameters` are those of `matchRgCbSides`. `round(id)` gives a side's spike client with close() (src-js/rg-pool-keeper.mjs);
  * null on a host without one. `start()` opens every side's client. `release()` gives the clients back, and the next decision opens them
  * again (the local server's idle time, a failed step). `end()` does so for good.
  *
  * What does not work: on a side with its own setting ON the match is refused, or its decision fails. A side that PPS BAND AUTO chose plays
- * on without RG-CB instead, from that move to the end of the match, as with PPS BAND AUTO OFF; its counts then say so (`auto`:
- * "unavailable" from the start, "fallback" with `fallback: { atTurn, reason }` later). A failure of the core is never taken for one of RG-CB.
+ * on without the form instead, from that move to the end of the match, as with PPS BAND AUTO OFF: the move keeps what the core answered, and
+ * the next searches have the side's own parameters again. Its counts then say so (`auto`: "unavailable" from the start, "fallback" with
+ * `fallback: { atTurn, reason }` later). A failure of the core is never taken for one of RG-CB.
  */
-export function createMatchRgCb({ sides, round, now = () => performance.now() }) {
+export function createMatchRgCb({ sides, types, parameters, round, now = () => performance.now() }) {
   const ids = Object.keys(sides);
   if (ids.length === 0) return null;
+  const played = Object.fromEntries(ids.map((id) => [id, sides[id] === "auto" ? ppsBandAutoParameters(types[id], parameters[id], { untimed: true }).parameters : parameters[id]]));
   const counts = Object.fromEntries(ids.map((id) => [id, { mode: "rg-cb", ...(sides[id] === "auto" ? { auto: "rg-cb-untimed" } : {}),
-    decisions: 0, applicable: 0, changed: 0, cbInvoked: 0, cbChanged: 0, ms: 0 }]));
+    decisions: 0, applicable: 0, changed: 0, cbInvoked: 0, cbChanged: 0, ms: 0,
+    ...(played[id].perMoveBudgetEnabled === true ? { perMoveBudget: { half: 0, same: 0, double: 0 } } : {}) }]));
   const open = new Map(), without = new Set();
   let ended = false;
   const client = (id) => {
@@ -72,6 +75,8 @@ export function createMatchRgCb({ sides, round, now = () => performance.now() })
     /** Whether side `id` has RG-CB in this match, also after it was given up. */
     has: (id) => Object.hasOwn(counts, id),
     counts: (id) => (Object.hasOwn(counts, id) ? structuredClone(counts[id]) : null),
+    /** The parameters side `id` searches its next move with; null on a side without RG-CB. */
+    parameters: (id) => (!Object.hasOwn(counts, id) ? null : without.has(id) ? parameters[id] : played[id]),
     async start() {
       const opened = await Promise.allSettled(ids.map(async (id) => client(id)));
       let refused = null;
@@ -81,7 +86,12 @@ export function createMatchRgCb({ sides, round, now = () => performance.now() })
     release,
     end() { ended = true; return release(); },
     /** The decision of side `id`: `ask(request)` asks the core. `response` is the core's own answer, `resolved` the move played. */
-    async decide(id, { state, gui, request, parameters, type, ask }) {
+    async decide(id, { state, gui, request, parameters, type, ask: askCore }) {
+      const ask = async (sent) => {
+        const response = await askCore(sent);
+        tallyPerMoveBudget(counts[id].perMoveBudget, sent, response);
+        return response;
+      };
       const verified = (response) => ({ response, resolved: resolveChampionDecision({ state, gui, request, response, parameters, type }) });
       if (without.has(id)) return verified(await ask(request));
       const atTurn = state.time.piecesPlaced;
