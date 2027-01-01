@@ -435,13 +435,26 @@ function shownInputOffset(value) {
     : "—";
 }
 
+/** RG / RG-CB (EXPERIMENTAL): how often the spike re-rank changed the core's move, and the time it added; "" on a side without it.
+ * `cached` is absent outside TTRM INPUT, where nothing is computed ahead. */
+function formatRgTooltip(rg) {
+  if (rg === null || typeof rg !== "object" || !Number.isFinite(rg.decisions)) return "";
+  const share = rg.decisions > 0 ? ` (${(100 * rg.changed / rg.decisions).toFixed(1)}%)` : "";
+  const wait = rg.decisions > 0 ? `${(rg.ms / rg.decisions).toFixed(1)}ms` : "—";
+  const reused = rg.cached === undefined ? "" : ` / 計算結果の再利用 ${rg.cached}回`;
+  const counterattack = rg.mode === "rg-cb" ? `（うち CB ${rg.cbChanged ?? 0}回 / CB 発動 ${rg.cbInvoked ?? 0}回）` : "";
+  return `${rg.mode === "rg-cb" ? "RG-CB" : "RG"}（実験的）: 判断 ${rg.decisions}回 / 手を変えた ${rg.changed}回${share}${counterattack} / 待ち 平均 ${wait}${reused}`;
+}
+
 /**
  * Keep the input execution details available from the compact ATK readout.
  * The match view owns the data, while this formatter keeps the tooltip's
  * labels and missing-value behavior in one small, testable display helper.
+ * `{ matchRg }` is a side outside TTRM INPUT, where only the RG-CB counts exist.
  */
 export function formatInputExecutionTooltip(inputExecution) {
   if (inputExecution === null || typeof inputExecution !== "object") return "";
+  if (Object.hasOwn(inputExecution, "matchRg")) return formatRgTooltip(inputExecution.matchRg);
   const lines = [
     `入力計画と接地: 計画 ${shownInputCount(inputExecution.plannedLocks)}手 / 代替 ${shownInputCount(inputExecution.fallbackLocks)}手 / 自然接地 ${shownInputCount(inputExecution.naturalLocks)}手`,
     `公開状態の不一致 ${shownInputCount(inputExecution.publicStateMismatches)}回 / 遅延応答 ${shownInputCount(inputExecution.lateResponses)}回 / 再計画 ${shownInputCount(inputExecution.replans)}回`,
@@ -501,17 +514,8 @@ export function formatInputExecutionTooltip(inputExecution) {
     lines.push(`網（実験）: 方式 ${network.backend} / 先読み ${network.moves}回 / 訪問 ${mean} / 時間 平均 ${thought} / 時間で打ち切り ${network.timeCuts}回`);
     lines.push(`網（実験）: 入力なし ${hold + unplayable + candidates + unreached}回（届く置き場所なし ${unreached} / 扱えない盤面 ${unplayable} / 候補なし ${candidates} / HOLD 使用済み ${hold}） / 取り消し ${network.cancelled}回 / 相手を仮定 ${network.assumedScreens}回`);
   }
-  // RG / RG-CB (EXPERIMENTAL): how often the spike re-rank changed the core's move, and the time it added.
-  const rg = inputExecution.rg;
-  if (rg && typeof rg === "object" && Number.isFinite(rg.decisions)) {
-    const share = rg.decisions > 0 ? ` (${(100 * rg.changed / rg.decisions).toFixed(1)}%)` : "";
-    const wait = rg.decisions > 0 ? `${(rg.ms / rg.decisions).toFixed(1)}ms` : "—";
-    if (rg.mode === "rg-cb") {
-      lines.push(`RG-CB（実験的）: 判断 ${rg.decisions}回 / 手を変えた ${rg.changed}回${share}（うち CB ${rg.cbChanged ?? 0}回 / CB 発動 ${rg.cbInvoked ?? 0}回） / 待ち 平均 ${wait} / 計算結果の再利用 ${rg.cached}回`);
-    } else {
-      lines.push(`RG（実験的）: 判断 ${rg.decisions}回 / 手を変えた ${rg.changed}回${share} / 待ち 平均 ${wait} / 計算結果の再利用 ${rg.cached}回`);
-    }
-  }
+  const rg = formatRgTooltip(inputExecution.rg);
+  if (rg !== "") lines.push(rg);
   if (fallback === null || typeof fallback !== "object") return lines.join("\n");
 
   const candidate = fallback.preferredCandidate ?? {};

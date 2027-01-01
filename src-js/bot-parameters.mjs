@@ -69,7 +69,8 @@ export const RG_PARAMETER = Object.freeze({
 });
 // RG-CB (EXPERIMENTAL): RG followed by the 12-lock Balanced counter-attack beam (spike 0, objective "balanced")
 // when RG does not intervene and at least one non-topping-out alternative has F <= sel.F. Off by default and left
-// out while off. Mutually exclusive with RG (EXPERIMENTAL) on the same side.
+// out while off. Mutually exclusive with RG (EXPERIMENTAL) on the same side. Besides TTRM INPUT it works in the other matches
+// between two bots and in turn matches (src-js/match-rg-cb.mjs), where the time of a move does not count.
 export const RG_CB_PARAMETER = Object.freeze({
   key: "rgCbEnabled",
   label: "RG-CB (EXPERIMENTAL)",
@@ -77,7 +78,7 @@ export const RG_CB_PARAMETER = Object.freeze({
   type: "boolean",
   defaultValue: false,
   omitDefault: true,
-  description: "実験的な機能です。既定は OFF で、TTRM INPUT の対局でのみ動きます。RG が手を変えなかった局面で、20段せり上がり耐性が落ちない候補（F <= 基準手）を対象に、実戦の予告量（spike 0）で B2B と地形を保ちながら反撃火力を伸ばす 12 手ビーム探索（RG-CB）を行い、スコア差 +30 以上なら切り替えます。開発用の自己対戦では、1・3・10 PPS で RG なしの既定より強い結果でした。最高速では置く速さが落ちました。RG (EXPERIMENTAL) との強さの比較はしていません。RG (EXPERIMENTAL) と同時には ON にできません。待ち時間が増えるため PPS が速いと遅延することがあります。",
+  description: "実験的な機能です。既定は OFF です。実時間 .ttrm（TTRM INPUT）の対局のほか、固定探索 .json では bot 同士の対局とターン制の対局で動きます（固定探索 .json の、ターン制でない 1P の対局では動きません）。まず RG と同じ方法で受けに強い手を選び直し、RG が手を変えなかった局面で、20段せり上がり耐性が落ちない候補（F <= 基準手）を対象に、実戦の予告量（spike 0）で B2B と地形を保ちながら反撃火力を伸ばす 12 手ビーム探索（RG-CB）を行い、スコア差 +30 以上なら切り替えます。開発用の自己対戦では、1・3・10 PPS で RG なしの既定より強い結果でした。最高速では置く速さが落ちました。1 手の時間を数えない、探索数を固定した自己対戦でも、RG-CB なしより強い結果でした。RG (EXPERIMENTAL) との強さの比較はしていません。RG (EXPERIMENTAL) と同時には ON にできません。待ち時間が増えるため PPS が速いと遅延することがあります。",
 });
 // FRESH INCOMING (2026-11-12): in TTRM INPUT, a plan made before the incoming rows changed is decided again while
 // at least 8 frames remain before its start (src-js/gui-input-match.mjs PRODUCT_FRESH_INCOMING). Off by default and
@@ -466,7 +467,7 @@ export function fairComparisonBotParameters(botType, input = {}) {
   // FAIR keeps the single-thread search: MULTITHREAD changes how the search draws (batches of 8).
   const multithread = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === MULTITHREAD_PARAMETER.key)
     ? { [MULTITHREAD_PARAMETER.key]: false } : {};
-  // FAIR runs the plain search: RG (EXPERIMENTAL) and RG-CB (EXPERIMENTAL) are TTRM INPUT only.
+  // FAIR runs the plain search: RG (EXPERIMENTAL) is TTRM INPUT only, and RG-CB (EXPERIMENTAL) replaces the search's move.
   const rg = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === RG_PARAMETER.key)
     ? { [RG_PARAMETER.key]: false } : {};
   const rgCb = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === RG_CB_PARAMETER.key)

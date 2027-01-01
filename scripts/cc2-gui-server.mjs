@@ -16,6 +16,8 @@ import { BOT_PARAMETER_DEFINITIONS, defaultBotParameters } from "../src-js/bot-p
 import { isInputBotType } from '../src-js/input-bot-contract.mjs';
 import { createNativeInputRuntime } from '../src-js/native-input-runtime.mjs';
 import { createNodeSpikePool } from './rg-wasm/node-spike-pool.mjs';
+import { createMatchRgCb, matchRgCbSides } from '../src-js/match-rg-cb.mjs';
+import { createRgPoolKeeper } from '../src-js/rg-pool-keeper.mjs';
 import {
   classifyGuiProposalError,
   noPlacementError,
@@ -357,6 +359,8 @@ const analysisExtension = await loadAnalysisExtension(options.analysisExtension)
 const runId = randomUUID();
 let nextRequestId = 1;
 let matchSession = null;
+// Counts the starts and closes of a match, so a start whose RG-CB pools were still starting can tell that it was overtaken.
+let matchGeneration = 0;
 /* Every mutation of the live match snapshot runs through this chain. A human
    player locks whenever they press the key, which can land while a bot proposal
    is still being computed, and two overlapping advances would each build their
@@ -421,6 +425,8 @@ async function rgSpikePool() {
   return createNodeSpikePool({ wasm: await compiledWasmModule(rgSpikeWasm), workers: 3 });
 }
 const inputMatches = createGuiInputMatchHandlers({ runtime: inputRuntime, championRgSpikeFactory: rgSpikePool });
+// The final-placement matches keep pools of their own for RG-CB (EXPERIMENTAL) (src-js/match-rg-cb.mjs).
+const matchRgPools = createRgPoolKeeper(() => rgSpikePool());
 const server = createServer(async (request, response) => {
   try {
     if (request.url.startsWith('/api/input-match/')) {
@@ -609,7 +615,8 @@ const server = createServer(async (request, response) => {
       } catch (error) {
         return sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
       }
-      await closeCc2MatchSessions(matchSession);
+      const generation = ++matchGeneration;
+      await Promise.all([closeCc2MatchSessions(matchSession), matchSession?.rgCb?.end()]);
       if (body.ttrmCompatible === true) return sendJson(response, 409, { error: 'Use /api/input-match/start for .ttrm input execution' });
       const ttrmCompatible = false;
       const queueModel = QUEUE_MODE_LEGACY_LCG;
@@ -641,6 +648,19 @@ const server = createServer(async (request, response) => {
           },
         }),
       });
+      const rgCb = createMatchRgCb({ sides: matchRgCbSides({ types: { left: leftType, right: rightType }, parameters: botParameters, humanSide, turnMatch }), round: matchRgPools.round });
+      if (rgCb !== null) {
+        let refused = null;
+        try { await rgCb.start(); } catch (error) { refused = error; }
+        if (generation !== matchGeneration) {
+          await rgCb.end();
+          return sendJson(response, 409, { error: "match-replaced" });
+        }
+        if (refused !== null) {
+          matchSession = null;
+          return sendJson(response, 400, { error: refused.message });
+        }
+      }
       matchSession = {
         types: { left: leftType, right: rightType },
         humanSide,
@@ -650,6 +670,7 @@ const server = createServer(async (request, response) => {
         ttrmCompatible,
         queueModel,
         cc2Sessions: new Map(),
+        rgCb,
         inFlightStep: null,
         queueSeeds: { left: scenario.bagSeed, right: scenario.bagSeed },
         match,
@@ -668,6 +689,8 @@ const server = createServer(async (request, response) => {
         }) }),
         finishedRound: null,
       };
+      // Its spike workers must not wait for ever for a first search: the idle time gives them back, and the search opens them again.
+      if (rgCb !== null) scheduleEngineIdleTimeout(matchSession);
       return sendJson(response, 200, matchView(matchSession));
     }
     if (request.method === "POST" && request.url === "/api/match/step") {
@@ -750,7 +773,8 @@ const server = createServer(async (request, response) => {
       await readJson(request);
       const session = matchSession;
       matchSession = null;
-      await closeCc2MatchSessions(session);
+      matchGeneration += 1;
+      await Promise.all([closeCc2MatchSessions(session), session?.rgCb?.end()]);
       return sendJson(response, 200, { closed: true });
     }
     if (request.method === "GET" && request.url === "/api/match/round") {
@@ -1050,8 +1074,8 @@ async function searchForBot(session, match, bot, dueCount) {
       const request = createChampionRequest(bot.state, champion, {
         requestId: `gui-${bot.id}-${bot.stats.turns + 1}`, generation: bot.stats.turns + 1, type,
       });
-      const response = await cc2Session.decideF14({ request, profile: request.execution });
-      const resolved = resolveChampionDecision({ state: bot.state, gui, request, response, parameters: champion, type });
+      const ask = (sent) => cc2Session.decideF14({ request: sent, profile: request.execution });
+      const resolved = await matchDecision(session, bot, { gui, request, parameters: champion, type, ask });
       return { botId: bot.id, type, nativeResolved: resolved, searchedState: bot.state,
         proposalResult: successfulProposal({ diagnostics: { botId: bot.id, engineType: type }, latencyMs: performance.now() - searchStartedAt }) };
     }
@@ -1059,8 +1083,7 @@ async function searchForBot(session, match, bot, dueCount) {
       const request = createChampionRequest(bot.state, nativeChampionParameters(parameters), {
         requestId: `gui-${bot.id}-${bot.stats.turns + 1}`, generation: bot.stats.turns + 1, type,
       });
-      const response = await cc2Session.decide({ request });
-      const resolved = resolveChampionDecision({ state: bot.state, gui, request, response, parameters, type });
+      const resolved = await matchDecision(session, bot, { gui, request, parameters, type, ask: (sent) => cc2Session.decide({ request: sent }) });
       return { botId: bot.id, type, nativeResolved: resolved, searchedState: bot.state,
         proposalResult: successfulProposal({ diagnostics: { botId: bot.id, engineType: type }, latencyMs: performance.now() - searchStartedAt }) };
     }
@@ -1105,6 +1128,14 @@ async function searchForBot(session, match, bot, dueCount) {
     info: cc2.suggestion.move_info,
     proposalResult: successfulProposal({ diagnostics: { botId: bot.id, engineType: type }, latencyMs }),
   };
+}
+
+/** The verified move of an F14-core bot: the core's own, or on a side with RG-CB (EXPERIMENTAL) ON the one its rule plays. */
+async function matchDecision(session, bot, { gui, request, parameters, type, ask }) {
+  if (session.rgCb?.has(bot.id) === true) {
+    return (await session.rgCb.decide(bot.id, { state: bot.state, gui, request, parameters, type, ask })).resolved;
+  }
+  return resolveChampionDecision({ state: bot.state, gui, request, response: await ask(request), parameters, type });
 }
 
 /** Turns a searched proposal into a submission against the current position, or into the forfeit of `s2-simple` without a placement. */
@@ -1293,6 +1324,7 @@ async function closeCc2MatchSessions(session) {
   // Whoever closes the sessions first wins: a pending timeout has nothing left
   // to release, and a new match must not be torn down by the old match's timer.
   cancelEngineIdleTimeout();
+  void session?.rgCb?.release();
   if (!(session?.cc2Sessions instanceof Map)) return;
   for(const source of session.cc2Sessions.values())source.discardUncommittedTerminalChoice?.();
   const entries=[...session.cc2Sessions.entries()];
@@ -1515,6 +1547,7 @@ function matchView(session, submissions = [], preLockMatch = null) {
       }),
       lastWasClear: bot.state.movement.lastWasClear,
       toppedOut: session.toppedOut.includes(bot.id),
+      ...(session.rgCb?.has(bot.id) ? { rg: session.rgCb.counts(bot.id) } : {}),
     };
   });
   const outcome = session.forcedOutcome ?? matchOutcome(bots, session.match.turnNumber, session.config.maxTurns);

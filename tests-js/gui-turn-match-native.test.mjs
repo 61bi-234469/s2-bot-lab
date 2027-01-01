@@ -3,26 +3,29 @@ import test from "node:test";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 import { createGame, toS2GuiState } from "../cc2-gui/game.mjs";
 import { guiStateToCanonical } from "../src-js/gui-state.mjs";
 import { analyzeSimpleS2FinalPlacements } from "../src-js/simple-s2-bot.mjs";
 import { TURN_MATCH_ID } from "../src-js/gui-turn-match.mjs";
 import { playHuman } from "./helpers/human-match-player.mjs";
+import { createNodeSpikePool } from "../scripts/rg-wasm/node-spike-pool.mjs";
+import { createCc2WasmSession } from "../src-js/cc2-wasm-engine.mjs";
+import { createGuiRequestHandlers } from "../src-js/gui-request-handlers.mjs";
 
 /* `npm start` serves the native local server, which owns its own legacy match
    handlers. Reading its source would not prove which side is allowed to move,
    so this exercises the real endpoints. `You (1P)` against the S2 placement bot
    needs no CC2 binary, so the canary runs everywhere the suite runs. */
-async function withNativeServer(run) {
+async function withNativeServer(run, extraArguments = []) {
   const reservation = createServer();
   reservation.listen(0, "127.0.0.1");
   await once(reservation, "listening");
   const port = reservation.address().port;
   await new Promise((resolve) => reservation.close(resolve));
 
-  const server = spawn(process.execPath, ["scripts/cc2-gui-server.mjs", `--port=${port}`],
+  const server = spawn(process.execPath, ["scripts/cc2-gui-server.mjs", `--port=${port}`, ...extraArguments],
     { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   const exited = once(server, "exit");
   let output = "";
@@ -183,6 +186,65 @@ test("the native local server's match goes on when the person locks while a Sold
       assert.deepEqual(stepped.body.bots.map(({ stats }) => stats.turns), [1, 1], right);
     }
   });
+});
+
+const SPIKE_WASM = engineFile("cc2-spike-wasm", "wasm32-unknown-unknown/release/cc2_spike_wasm.wasm");
+
+test("RG-CB outside TTRM INPUT: the local server and the static handlers play the same moves, and a turn match uses it", {
+  skip: [CORE_WASM, SPIKE_WASM].some((file) => !existsSync(file)) && "core or spike WASM not built", timeout: 120_000,
+}, async () => {
+  const [core, spike] = await Promise.all([CORE_WASM, SPIKE_WASM].map((file) => WebAssembly.compile(readFileSync(file)))), sessions = new Map();
+  const staticHost = createGuiRequestHandlers({ rgSpikePool: async () => createNodeSpikePool({ wasm: spike, workers: 2 }), cc2: {
+    async decideF14({ sessionKey, request, profile }) {
+      if (!sessions.has(sessionKey)) sessions.set(sessionKey, await createCc2WasmSession({ wasmModule: core, selectionLimit: null }));
+      return sessions.get(sessionKey).decideF14({ request, profile });
+    },
+    async closeSessions({ sessionKeys }) { for (const key of sessionKeys) { void sessions.get(key)?.close(); sessions.delete(key); } },
+  } });
+  const bot = (rgCbEnabled) => ({ selectionLimit: 512, ...(rgCbEnabled ? { rgCbEnabled } : {}) });
+  const body = { left: "cc2-s2-champion", right: "cc2-s2-champion", leftParameters: bot(true), rightParameters: bot(false), seed: SEED, maxTurns: null, firstTo: 1 };
+  /** The first moves of the match, and what RG-CB did in them. */
+  const play = async (call) => {
+    const ok = async (path, sent) => { const { status, body: answer } = await call(path, sent); assert.equal(status, 200, JSON.stringify(answer)); return answer; };
+    let view = await ok("/api/match/start", body);
+    const moves = [];
+    for (let step = 0; step < 24; step += 1) { view = await ok("/api/match/step", {}); moves.push(view.bots.map(({ move, board }) => ({ move, board }))); }
+    const { ms, ...counts } = view.bots[0].rg;
+    assert.ok(ms > 0);
+    assert.equal(Object.hasOwn(view.bots[1], "rg"), false);
+    await ok("/api/match/close", {});
+    return JSON.parse(JSON.stringify({ moves, counts })); // as an answer of the server comes: no -0
+  };
+  try {
+    const local = await play((path, sent) => staticHost.handle({ method: "POST", path, body: sent }));
+    assert.equal(local.counts.decisions, 24);
+    assert.ok(local.counts.changed > 0);
+    await withNativeServer(async (call) => {
+      assert.deepEqual(await play(call), local);
+      const turn = { left: "human", right: "cc2-s2-champion", rightParameters: bot(true), seed: SEED, maxTurns: null, firstTo: 1 };
+      await call("/api/match/start", { ...turn, turnMatch: { enabled: true, order: "bot-first" } });
+      const played = await call("/api/match/step", {});
+      assert.equal(played.status, 200, JSON.stringify(played.body));
+      assert.equal(played.body.bots[1].rg.decisions, 1);
+      const realtime = await call("/api/match/start", turn);
+      assert.equal(realtime.body.pacing.authority, "realtime-1p");
+      assert.equal(Object.hasOwn(realtime.body.bots[1], "rg"), false);
+      // A match closed while its pools start is not published afterwards.
+      const starting = call("/api/match/start", body);
+      await call("/api/match/close", {});
+      const late = await starting;
+      if (late.status === 200) await call("/api/match/close", {}); // the close came first or last: then it is the ordinary order
+      else assert.deepEqual([late.status, late.body.error], [409, "match-replaced"]);
+      assert.equal((await call("/api/match/step", {})).status, 409);
+    });
+    await withNativeServer(async (call) => {
+      const refused = await call("/api/match/start", body);
+      assert.equal(refused.status, 400);
+      assert.match(refused.body.error, /RG-CB \(EXPERIMENTAL\) could not start: RG spike search WASM artifact not found/);
+      assert.equal((await call("/api/match/step", {})).status, 409);
+      assert.equal((await call("/api/match/start", { ...body, leftParameters: bot(false) })).status, 200);
+    }, ["--spike-wasm=target/no-such-spike.wasm"]);
+  } finally { await staticHost.dispose(); }
 });
 
 test("the native local server keeps a bot-versus-bot round paced", { timeout: 60_000 }, async () => {

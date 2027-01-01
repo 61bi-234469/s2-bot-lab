@@ -982,7 +982,7 @@ const parameterSummaries = {
   perMoveBudgetEnabled: "候補手の評価差に応じて、1手ごとの探索数を調整します。",
   realSpawnEnabled: "実際の出現位置からミノを動かして探索します。",
   rgEnabled: "大きなせり上がりを想定し、盤面を低く保てる手を選び直します。",
-  rgCbEnabled: "RG が手を変えない場合に、反撃の火力を伸ばせる手を探します。",
+  rgCbEnabled: "受けに強い手（RG）と、反撃の火力を伸ばせる手（CB）に選び直します。",
   freshIncomingEnabled: "置き始める前にガベージの予告量が変わると、手を選び直します。",
   lowPpsBoostEnabled: "3 PPS 以下で探索数の上限を最低 4,096 に引き上げます。",
   crisisPaceEnabled: "3 PPS 以下で、危険な局面に備えて置くタイミングを調整します。",
@@ -4830,7 +4830,8 @@ function paintMatchView(view) {
     const side = bot.id;
     renderMatchName(side, bot.type);
     elements[`match-${side}-stats`].textContent = `${bot.stats.attack} ATK · ${bot.stats.garbageCancelled} CNL · ${bot.stats.garbageSent} SENT · ${bot.stats.garbageReceived} RECV`;
-    renderInputExecutionTooltip(side, bot.inputExecution && bot.type !== "human" ? bot.inputExecution : null);
+    // Outside TTRM INPUT a side has no input execution, only what RG-CB (EXPERIMENTAL) did on it (`rg`, present while it plays there).
+    renderInputExecutionTooltip(side, bot.type === "human" ? null : bot.inputExecution ?? (bot.rg ? { matchRg: bot.rg } : null));
     const clear = bot.lastClear;
     renderClearInfo(`match-${side}`, bot.b2b, bot.combo, clear === null
       ? ""

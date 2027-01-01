@@ -40,6 +40,8 @@ import { matchOutcome, normalizeBotMatchOptions, ppsForCc2Parameters } from "./b
 import { realtimeCc2ThinkMs } from "./bot-match-options.mjs";
 import { runBotProposals } from "./bot-proposal-runner.mjs";
 import { createLiveMatchMutationQueue } from "./live-match-mutation.mjs";
+import { createMatchRgCb, matchRgCbSides } from "./match-rg-cb.mjs";
+import { createRgPoolKeeper } from "./rg-pool-keeper.mjs";
 import { realtimeDeadlineDelayMs, realtimeScheduledLockFrame } from "./realtime-match-pacing.mjs";
 import { RULESET_IDS, resolvePlacementRules } from "./ruleset-profiles.mjs";
 import { NO_MOVE, SCREEN_NETWORK, placementOf, questionState, request as networkRequest } from "./nn-analysis-request.mjs";
@@ -66,8 +68,10 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
   let sessionGeneration = 0;
   let publicRequestSequence = 0;
   // `rgSpikePool()` starts the spike worker pool of RG (EXPERIMENTAL) for one INPUT side (the Pages host's Web Workers).
+  // The matches outside INPUT keep pools of their own from it, for RG-CB (EXPERIMENTAL) (src-js/match-rg-cb.mjs).
   // `nnAnalysis` is the experimental network bot where the host has it: `{ bot, arm, ask(request) }`. `networkBot` is the
   // same bot for real-time INPUT matches (src-js/gui-input-match.mjs), and for no other kind of match.
+  const matchRgPools = rgSpikePool === null ? null : createRgPoolKeeper((id) => rgSpikePool(id));
   const inputMatches = createGuiInputMatchHandlers({ runtime: cc2Runtime, now, championRgSpikeFactory: rgSpikePool, networkBot });
 
   return Object.freeze({
@@ -155,8 +159,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       if (method === "POST" && path === "/api/replay/import") return importReplay(String(body ?? ""));
       return fail(404, { error: "not-found" });
     },
-    // Ends what the INPUT matches keep between rounds (the RG spike pools); the Pages host calls it on pagehide.
-    dispose: () => inputMatches.dispose?.(),
+    // Ends what the matches keep between rounds (the RG spike pools); the Pages host calls it on pagehide.
+    dispose: () => Promise.all([inputMatches.dispose?.(), matchRgPools?.dispose()]),
   });
 
   /** The network bot's move, in the shape the local server's analysis extension answers in. `nnAnalysis.ask` is handed the
@@ -178,6 +182,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
   }
 
   async function startMatch(body) {
+    let rgCb = null;
     try {
       if (body.ttrmCompatible === true) throw new Error('Use /api/input-match/start for .ttrm input execution');
       const left = staticBotType(body.left ?? "s2-simple");
@@ -214,8 +219,13 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       const generation = ++sessionGeneration;
       if (previousSession !== null) previousSession.invalidated = true;
       session = null;
-      await cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] });
+      await Promise.all([cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] }), previousSession?.rgCb?.end()]);
       if (generation !== sessionGeneration) return fail(409, { error: "match-replaced" });
+      rgCb = createMatchRgCb({ sides: matchRgCbSides({ types: { left, right }, parameters: botParameters, humanSide, turnMatch }), round: matchRgPools?.round ?? null, now });
+      if (rgCb !== null) {
+        await rgCb.start();
+        if (generation !== sessionGeneration) { await rgCb.end(); return fail(409, { error: "match-replaced" }); }
+      }
       const ttrmCompatible = false;
       const queueModel = QUEUE_MODE_LEGACY_LCG;
       const scenario = createGame(config.seed, { queueModel });
@@ -245,7 +255,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         }),
       });
       session = {
-        types: { left, right }, humanSide, botParameters, config, ttrmCompatible, queueModel, invalidated: false, turnMatch, toppedOut: [],
+        types: { left, right }, humanSide, botParameters, config, rgCb, ttrmCompatible, queueModel, invalidated: false, turnMatch, toppedOut: [],
         handicap: handicapStart?.record ?? { id: HANDICAP_GARBAGE_ID, enabled: false },
         mutations: createLiveMatchMutationQueue(), inFlightStep: null,
         queueSeeds: { left: scenario.bagSeed, right: scenario.bagSeed }, match, recording: createMatchRecording({
@@ -263,7 +273,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         }), finishedRound: null, lastSubmissions: [],
       };
       return ok(matchView(session));
-    } catch (error) { return fail(400, { error: messageOf(error) }); }
+    } catch (error) { void rgCb?.end(); return fail(400, { error: messageOf(error) }); }
   }
 
   async function stepMatch(body = {}, humanTurn = null) {
@@ -320,7 +330,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       );
     } catch (error) {
       if (session !== activeSession || activeSession.invalidated) return fail(409, { error: "match-replaced" });
-      await cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] });
+      await Promise.all([cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] }), activeSession.rgCb?.release()]);
       return fail(422, { error: messageOf(error) });
     }
 
@@ -347,7 +357,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         const currentView = matchView(activeSession);
         if (currentView.outcome.complete) return fail(409, { error: "match-complete", outcome: currentView.outcome });
         if (prepared.match !== activeSession.match) return ok(currentView);
-        await cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] });
+        await Promise.all([cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] }), activeSession.rgCb?.release()]);
         return fail(422, { error: failed.proposalResult.failure.message });
       });
     }
@@ -427,7 +437,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       });
     } catch (error) {
       if (session !== activeSession || activeSession.invalidated) return fail(409, { error: "match-replaced" });
-      await cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] });
+      await Promise.all([cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] }), activeSession.rgCb?.release()]);
       return fail(422, { error: messageOf(error) });
     }
   }
@@ -544,7 +554,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     sessionGeneration += 1;
     if (activeSession !== null) activeSession.invalidated = true;
     session = null;
-    await cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] });
+    await Promise.all([cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] }), activeSession?.rgCb?.end()]);
     return ok({ closed: true });
   }
 
@@ -561,7 +571,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     try {
       if (isF14CoreType(type)) {
         const decision = await decideChampion(bot.id, canonicalState, gui,
-          championMatchParameters(activeSession, bot.id, dueCount), type);
+          championMatchParameters(activeSession, bot.id, dueCount), type, { rgCb: activeSession.rgCb });
         return { botId: bot.id, type, moves: [decision.response.selectedMove], publicDecision: decision, searchedState: bot.state };
       }
       proposal = await cc2Runtime.propose({ sessionKey: bot.id, engine: type, state,
@@ -648,7 +658,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     );
   }
 
-  async function decideChampion(sessionKey, state, gui, parameters, type, { rootChildValues = false, closeBetween = false } = {}) {
+  async function decideChampion(sessionKey, state, gui, parameters, type, { rootChildValues = false, closeBetween = false, rgCb = null } = {}) {
     if (typeof cc2Runtime?.decideF14 !== "function") throw new Error("CC2 F14 WASM decision is unavailable");
     const request = createChampionRequest(state, parameters, {
       requestId: `f14-wasm-${++publicRequestSequence}`,
@@ -661,6 +671,9 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       if (closeBetween && asked++ > 0) await cc2Runtime.closeSessions?.({ sessionKeys: [sessionKey] });
       return cc2Runtime.decideF14({ sessionKey, type, engine: publicEngine(type), request: sent, profile: request.execution });
     };
+    if (rgCb?.has(sessionKey) === true) {
+      return { request, ...await rgCb.decide(sessionKey, { state, gui, request, parameters, type, ask: decide }), rootChildValues: null };
+    }
     const decided = rootChildValues
       ? await decideWithRootChildValues(decide, request)
       : { response: await decide(request), rootChildValues: null };
@@ -754,7 +767,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         lines: last?.result?.transition?.lockResult?.lines ?? 0, lastClear: last?.result?.transition?.lockResult ?? null,
         outgoing: last?.result?.transition?.cancelResult?.outgoingAfterCancel ?? 0, score: last?.score ?? null, move: last?.move ?? null,
         stats: bot.stats, metrics: calculatePlayerMetrics({ pieces: bot.stats.turns, attack: bot.stats.attack, garbageCleared: bot.stats.garbageCleared, elapsedFrames: activeSession.match.clock.logicalFrame }),
-        lastWasClear: bot.state.movement.lastWasClear, toppedOut: activeSession.toppedOut.includes(bot.id) };
+        lastWasClear: bot.state.movement.lastWasClear, toppedOut: activeSession.toppedOut.includes(bot.id),
+        ...(activeSession.rgCb?.has(bot.id) ? { rg: activeSession.rgCb.counts(bot.id) } : {}) };
     });
     const outcome = activeSession.forcedOutcome ??
       matchOutcome(bots, activeSession.match.turnNumber, activeSession.config.maxTurns);
@@ -775,6 +789,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     if (activeSession.finishedRound !== null) return;
     const outcome = matchView(activeSession).outcome;
     if (outcome.complete) {
+      void activeSession.rgCb?.end();
       activeSession.finishedRound = finishMatchRecording(activeSession.recording, {
         outcome,
         match: activeSession.match,

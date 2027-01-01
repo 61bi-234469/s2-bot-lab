@@ -98,7 +98,7 @@ test("input execution tooltip shows CRISIS PACE's early locks and banked frames,
 
 test("renderMatch uses the input execution formatter for the ATK readout tooltip", () => {
   // The title is rebuilt from the view's diagnostics whenever they differ from the ones it was built from.
-  assert.match(app, /renderInputExecutionTooltip\(side, bot\.inputExecution && bot\.type !== "human" \? bot\.inputExecution : null\);/);
+  assert.match(app, /renderInputExecutionTooltip\(side, bot\.type === "human" \? null : bot\.inputExecution \?\? \(bot\.rg \? \{ matchRg: bot\.rg \} : null\)\);/);
   assert.match(app, /node\.title = source === null \? "" : formatInputExecutionTooltip\(source\);/);
 });
 
@@ -124,6 +124,11 @@ test("RESET clears the previous round's diagnostics tooltip and its cache key", 
   assert.equal(keys.left, "");
   render("left", diagnostics);
   assert.match(node.title, /計画 3手/);
+});
+
+test("outside TTRM INPUT the tooltip is the RG-CB counts alone, without a reuse count", () => {
+  const counts = { mode: "rg-cb", decisions: 14, applicable: 14, changed: 3, cbInvoked: 5, cbChanged: 1, ms: 700 };
+  assert.equal(formatInputExecutionTooltip({ matchRg: counts }), "RG-CB（実験的）: 判断 14回 / 手を変えた 3回 (21.4%)（うち CB 1回 / CB 発動 5回） / 待ち 平均 50.0ms");
 });
 
 test("input execution tooltip shows PER-MOVE BUDGET's per-move tiers, only while it is ON", () => {

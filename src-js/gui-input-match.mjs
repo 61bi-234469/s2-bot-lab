@@ -18,6 +18,7 @@ import { HANDICAP_GARBAGE_ID, handicapColumnHeights, handicapGarbageCells,
 import { normalizeTurnMatch } from './gui-turn-match.mjs';
 import { championInputMoves, createChampionInputRequest, predictChampionNextRequest } from './input-champion-decision.mjs';
 import { F14_CORE_BOT_TYPES, PROFILE_B_PROFILE_ID, assertChampionParameters, assertF14CoreResponse, championVisibleState, createChampionProfile, f14CoreBaseProfile } from './champion-parameters.mjs';
+import { createRgPoolKeeper } from './rg-pool-keeper.mjs';
 import { createInputRg, normalizeRgWait, rgGuessIncoming, rgH1OpponentInput, rgInputMoves } from './rg-input.mjs';
 import { rgH1SpikeRows } from './rg-spike-rerank.mjs';
 import { matchRequest } from './nn-analysis-request.mjs';
@@ -352,48 +353,11 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   let generation = 0;
   const ok = body => ({ status: 200, body });
   // RG (EXPERIMENTAL) pools kept between rounds (see `championRgSpikeFactory` above): one per side, from that side's
-  // factory call. After dispose() no pool is kept: one whose lease drains later is closed.
-  const idleRgPools = { left: null, right: null };
-  let rgPoolsDisposed = false;
-  function parkRgPool(id, pool) {
-    if (rgPoolsDisposed || pool.isBroken()) { void pool.close(); return; }
-    const idle = { pool, timer: null };
-    idle.timer = setTimeout(() => {
-      if (idleRgPools[id] === idle) { idleRgPools[id] = null; void pool.close(); }
-    }, rgPoolIdleMs);
-    idle.timer.unref?.();
-    if (idleRgPools[id] !== null) { clearTimeout(idleRgPools[id].timer); void idleRgPools[id].pool.close(); }
-    idleRgPools[id] = idle;
-  }
-  // A side's spike client for one round: a lease on that side's kept pool or a new one, or the factory's client as it is.
-  async function roundRgPool(id) {
-    let pool = null;
-    const idle = idleRgPools[id];
-    idleRgPools[id] = null;
-    if (idle !== null) {
-      clearTimeout(idle.timer);
-      if (idle.pool.isBroken()) void idle.pool.close(); else pool = idle.pool;
-    }
-    pool ??= await championRgSpikeFactory(id);
-    if (typeof pool?.lease !== 'function' || typeof pool.isBroken !== 'function') return pool;
-    const lease = pool.lease();
-    let released = false;
-    return Object.freeze({ workers: lease.workers, request: lease.request,
-      // The round does not wait for the drain: the pool is kept when its sent lines have answered, or closed.
-      async close() {
-        if (released) return;
-        released = true;
-        void lease.close().then(() => parkRgPool(id, pool));
-      } });
-  }
+  // factory call.
+  const rgPoolKeeper = createRgPoolKeeper((id) => championRgSpikeFactory(id), { idleMs: rgPoolIdleMs });
   return {
     /** Closes the RG pools kept between rounds, and from then on keeps none (a page that goes away, a check that ends). */
-    async dispose() {
-      rgPoolsDisposed = true;
-      const idle = IDS.map(id => idleRgPools[id]).filter(entry => entry !== null);
-      for (const id of IDS) idleRgPools[id] = null;
-      await Promise.allSettled(idle.map(entry => { clearTimeout(entry.timer); return entry.pool.close(); }));
-    },
+    dispose: () => rgPoolKeeper.dispose(),
     async handle({ method, path, body = {} }) {
       try {
         const queryAt = path.indexOf('?');
@@ -506,7 +470,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 throw new Error(`${rgLabel} is unavailable on this host`);
               }
               let pool;
-              try { pool = await roundRgPool(id); }
+              try { pool = await rgPoolKeeper.round(id); }
               catch (error) {
                 if (id in unbanded) { withoutBand(); continue; }
                 throw new Error(`${rgLabel} could not start: ${error instanceof Error ? error.message : String(error)}`);

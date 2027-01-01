@@ -171,6 +171,12 @@ export function resolveChampionDecision({ state, gui, request, response, paramet
     if (error.message === "public compat error: empty-candidates") error.nativeDecision = response;
     throw error;
   }
+  return applyChampionPlacement({ state, request, response, placement });
+}
+
+/** `placement` applied to the full position, as the result of `resolveChampionDecision`: the core's own selection, or (`witness`)
+ * another of its root moves that a re-rank plays (src-js/match-rg-cb.mjs). */
+export function applyChampionPlacement({ state, request, response, placement, witness = "native-selected-placement" }) {
   const applicationState = state.pieces.holdAvailable === undefined
     ? { ...state, pieces: { ...state.pieces, holdAvailable: request.selector.pieces.holdAvailable } }
     : state;
@@ -180,7 +186,7 @@ export function resolveChampionDecision({ state, gui, request, response, paramet
   const features = extractEvaluationFeatures(transition);
   const comparison = { source: request.execution.profileId, status: "degraded",
     reasons: ["movement-model-unavailable"], positionFingerprint,
-    rulesetId: state.rulesetId, witness: { kind: "native-selected-placement", placement },
+    rulesetId: state.rulesetId, witness: { kind: witness, placement },
     evaluator: evaluatorModelIdentity(), scoreSemantics: EVALUATION_SCORE_SEMANTICS,
     features, score: scoreEvaluationFeatures(features) };
   return { placement, transition, positionFingerprint, nativeDecision: response, score: comparison.score, comparison,
