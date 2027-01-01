@@ -3470,6 +3470,8 @@ async function finishSeriesGame(view) {
       view.outcome.reason === "proposal-failure") {
     matchAutoplay = false;
     matchStopped = true;
+    // The round is not scored and must not be resumed: its seed would only play it again.
+    if (matchSeries !== null) matchSeries.failed = true;
     setMatchSettingsDisabled(false);
     const code = view.outcome.proposalResult?.failure?.code ?? "proposal-failure";
     elements["match-status"].textContent = `bot が手を返せませんでした（${code}）`;
@@ -3618,8 +3620,10 @@ function renderMatchPreLockPreview(view) {
   }
 }
 
+/* The failed round ends the series. Its finished rounds stay, so they can still
+   be saved and opened; a series without one is dropped. */
 function handleMatchError(error) {
-  const completedInputSeries = inputModeActive() && (matchSeries?.rounds?.length ?? 0) > 0 ? matchSeries : null;
+  const completedSeries = (matchSeries?.rounds?.length ?? 0) > 0 ? matchSeries : null;
   const failedInputSession = inputMatchState?.sessionId;
   matchClock = setMatchClockRunning(matchClock, false, performance.now());
   matchAutoplay = false;
@@ -3627,7 +3631,7 @@ function handleMatchError(error) {
   matchStarting = false;
   matchStopped = true;
   preparedSeriesGame = null;
-  matchSeries = completedInputSeries;
+  matchSeries = completedSeries;
   if (matchSeries) matchSeries.failed = true;
   cancelHumanMatchBotStep();
   cancelStartCountdown();
@@ -4213,7 +4217,7 @@ async function saveMatchReplay() {
     return true;
   } catch (error) {
     // Only the save failed: the match and its completed rounds stay, so it can
-    // be tried again. handleMatchError would drop them.
+    // be tried again. handleMatchError would end it.
     setMatchExportMessage("failed", `保存できませんでした: ${error.message}`);
   } finally {
     matchSaveInFlight = false;
