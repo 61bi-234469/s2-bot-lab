@@ -633,8 +633,8 @@ export function createStaticNnAnalysis({ assets = globalThis.__CC2_NN_ASSETS__ ?
     id: BOT_ID,
     label: BOT_LABEL,
     description: "自己対戦で学習した網です。2 人のリプレイから開いた局面では相手の画面も見て、それ以外の局面では相手を空の盤面と仮定して答えます。強さは未確認です",
-    // One line under the list, cut where it ends: the size of the download comes first.
-    summary: `初回に${downloadSize(assets.bytes)} をダウンロード · ${SETTINGS.visits} 訪問 · 強さは未確認`,
+    // One line under the list. The analysis has no time limit, so only in a match does the speed of the device count.
+    summary: `初回に${downloadSize(assets.bytes)} ダウンロード · 最大 ${SETTINGS.visits.toLocaleString("en-US")} 訪問 · 強さは未確認（対戦では、遅い端末ほど先読みが時間で打ち切られます）`,
   } };
 }
 

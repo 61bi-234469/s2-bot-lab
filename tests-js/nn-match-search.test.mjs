@@ -7,22 +7,22 @@ import test from "node:test";
 import { NN_MATCH_STATUS_EVENT } from "../cc2-gui/nn-analysis.mjs";
 import { MATCH_WORKER, SILENT_LIMIT_MS, createNnMatchBot } from "../cc2-gui/nn-match.mjs";
 import { matching } from "../cc2-gui/nn-worker.mjs";
-import { LEAST_VISITS, armOf, openSearch } from "../src-js/nn-search-bridge.mjs";
+import { LEAST_VISITS, armOf, openSearch, winRateOf } from "../src-js/nn-search-bridge.mjs";
 
 const WASM = "bot/s2-nn-search-wasm/target/wasm32-unknown-unknown/release/s2_nn_search_wasm.wasm";
 const skip = !existsSync(WASM) && "search WASM not built: cargo build --release --target wasm32-unknown-unknown --manifest-path bot/s2-nn-search-wasm/Cargo.toml";
 const lines = (file) => readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-const positions = lines("bot/s2-nn-search-wasm/tests/positions.jsonl"), expected = lines("bot/s2-nn-search-wasm/tests/expected.jsonl");
+const positions = lines("bot/s2-nn-search-wasm/tests/positions.jsonl"), expected = lines("bot/s2-nn-search-wasm/tests/expected.jsonl"), larger = lines("bot/s2-nn-search-wasm/tests/expected-32.jsonl");
 
 /** A module on a clock that moves only while the network computes: `cost(call)` milliseconds a call. */
 async function clocked(cost = () => 10) {
   const clock = { at: 0, calls: 0 }, { search, standIn } = await openSearch(readFileSync(WASM), () => clock.at);
   const network = async (rows, count) => { clock.at += cost(clock.calls += 1); return standIn(rows, count); };
   /** One live search from now on: its result, and the visits it told after each call. */
-  const ask = async (request, { visits = 500, ms = null, stopped = async () => false } = {}) => {
+  const ask = async (request, { visits = 500, ms = null, stopped = async () => false, rows } = {}) => {
     const told = [], since = clock.at;
     clock.calls = 0;
-    const { ms: _, ...result } = await search(request, network, { visits, ms, since, progress: (done) => told.push(done), stopped });
+    const { ms: _, ...result } = await search(request, network, { visits, ms, since, progress: (done) => told.push(done), stopped }, rows);
     return { result, told, took: clock.at - since };
   };
   return { search, network, clock, ask };
@@ -34,16 +34,22 @@ test("a live search without a limit is the analysis's search, and VISITS of any 
     const { result, told } = await ask(request);
     assert.deepEqual(result, { ...expected[i], cut: false }, `position ${i}`);
     assert.equal(told.length, result.calls);
+    assert.deepEqual((await ask(request, { visits: 2000 })).result, { ...larger[i], cut: false }, `position ${i}, 2,000 visits`);
   }
+  // A network whose calls take 8 rows gets no more, whatever VISITS is.
+  const narrow = await ask(positions[1], { visits: 2000, rows: 8 });
+  assert.equal(narrow.result.visits, 2000);
+  assert.ok(narrow.told.every((done, call) => done - (narrow.told[call - 1] ?? 0) <= 8 + 1), "8 leaves a call");
+  assert.ok(narrow.result.calls > 2000 / 8 - 1);
   for (const visits of [50, 200, 1200]) {
     const { result, told } = await ask({ ...positions[1], arm: armOf(visits) }, { visits });
     assert.equal(result.visits, visits);
     assert.equal(result.cut, false);
     assert.equal(told.at(-1), visits);
   }
-  // The analysis asks as before beside it: 500 visits, whatever a request says, and no word of a cut.
+  // The analysis asks as before beside it: its own visits, whatever a request says, and no word of a cut.
   const { ms, ...analysed } = await search(positions[1], network);
-  assert.deepEqual(analysed, expected[1]);
+  assert.deepEqual(analysed, larger[1]);
   assert.equal(typeof ms.total, "number");
 });
 
@@ -87,26 +93,31 @@ test("a search is not cut before 32 visits, nor in the middle of a call, however
   assert.deepEqual([result.visits, result.cut], [20, false]);
 });
 
-test("a board the search has no place for is an answer, never a trap, and only a match asks for it", { skip }, async () => {
+test("a side without a move is an answer, never a trap, and a board above the visible field is searched, in a match and in an analysis", { skip }, async () => {
   const { search, network, ask } = await clocked();
-  const with_ = (rows) => {
+  const with_ = (rows, lastWasClear = false) => {
     const cells = Array(400).fill("_");
     for (const [y, row] of rows) cells.splice(y * 10, 10, ...row);
-    return { ...positions[0], before: { ...positions[0].before, cells: cells.join("").replace(/_+$/u, "") } };
+    return { ...positions[0], before: { ...positions[0].before, cells: cells.join("").replace(/_+$/u, ""), lastWasClear } };
   };
-  const full = "LLLLLLLLL_", block = { cannotHandle: "a block in row 20 or above" };
+  const full = "LLLLLLLLL_", none = { cannotHandle: "no legal move" };
   const wall = (from, to, row = full) => Array.from({ length: to - from }, (_, i) => [from + i, row]);
-  const boards = {
-    "the spawn is taken": wall(0, 22), "a block over an open spawn": [...wall(0, 19), [20, "L_________"]], "columns beside an open spawn": wall(0, 23, "LLL____LLL"),
-    "a lock above row 23 in reach": [...wall(0, 22, "LLL____LLL"), [22, "LLLLLLLLL_"]], "the top row": [[39, "_________L"]],
-  };
-  for (const [name, rows] of Object.entries(boards)) assert.deepEqual((await ask(with_(rows))).result, block, name);
+  // After a clear a blocked piece rises; here to where every lock is too high for the policy.
+  const blocked = { "the spawn is taken": [wall(0, 22)], "no place that the policy knows": [[...wall(0, 24), [24, "_________L"]], true] };
+  for (const [name, board] of Object.entries(blocked)) {
+    assert.deepEqual((await ask(with_(...board))).result, none, name);
+    assert.deepEqual(await search(with_(...board), network), none, name);
+  }
   // The module goes on after each: the next position gets its saved answer.
   assert.deepEqual((await ask(positions[2])).result, { ...expected[2], cut: false });
-  // Up to row 19 a board is searched.
-  assert.ok(Number.isSafeInteger((await ask(with_(wall(0, 20)), { visits: 50 })).result.move));
-  // An analysis opens such a board as it always did.
-  assert.ok(Number.isSafeInteger((await search(with_([[20, "L_________"]]), network)).move));
+  const boards = {
+    "a block over an open spawn": [[...wall(0, 19), [20, "L_________"]]], "columns beside an open spawn": [wall(0, 23, "LLL____LLL")], "the top row": [[[39, "_________L"]]],
+    "a piece that rises": [wall(0, 22), true], "up to row 19": [wall(0, 20)],
+  };
+  for (const [name, board] of Object.entries(boards)) {
+    assert.ok(Number.isSafeInteger((await ask(with_(...board), { visits: 50 })).result.move), name);
+    assert.ok(Number.isSafeInteger((await search(with_(...board), network)).move), name);
+  }
 });
 
 test("nothing of a question stays in the module: another order, a cut and a taken back search change no later answer", { skip }, async () => {
@@ -122,15 +133,15 @@ test("nothing of a question stays in the module: another order, a cut and a take
 
 // --- the worker of one side ----------------------------------------------------------------------------------------------------
 /** `matching` with what it posts, on the clock of the test. `during(call)` runs while the network computes its `call`-th call. */
-async function side({ cost = () => 10, during = () => {}, load } = {}) {
+async function side({ cost = () => 10, during = () => {}, load, rows = 8 } = {}) {
   const clock = { at: 0, calls: 0 }, posted = [], computed = [], { search, standIn } = await openSearch(readFileSync(WASM), () => clock.at);
   const network = async (rows, count) => { clock.at += cost(clock.calls += 1); computed.push(count); await during(clock.calls); return standIn(rows, count); };
   const send = matching({ post: (message) => { posted.push(structuredClone(message)); }, turn: () => Promise.resolve(), now: () => clock.at,
-    load: load ?? (async (loading) => { loading("WebGPU"); return { search, network, backend: "WebGPU" }; }) });
+    load: load ?? (async (loading) => { loading("WebGPU"); return { search, network, backend: "WebGPU", rows }; }) });
   return { send, posted, computed, clock, answers: () => posted.filter(({ answer }) => answer !== undefined) };
 }
 const question = (id, i, limits = { visits: 500, ms: null }) => ({ id, request: positions[i], limits });
-const answerOf = (i) => ({ move: expected[i].move, ranking: expected[i].ranking.map(([index]) => index), visits: expected[i].visits, cut: false, backend: "WebGPU" });
+const answerOf = (i, answers = expected) => ({ move: answers[i].move, ranking: answers[i].ranking.map(([index]) => index), winRate: winRateOf(answers[i].ranking), visits: answers[i].visits, cut: false, backend: "WebGPU" });
 
 test("the worker computes every number of rows once before a match, and answers with the move and the order of the others", { skip }, async () => {
   const { send, posted, computed, clock } = await side();
@@ -147,6 +158,15 @@ test("the worker computes every number of rows once before a match, and answers 
   assert.equal(posted.length, clock.calls + 1);
   for (const message of posted.slice(0, -1)) assert.deepEqual(Object.keys(message), ["id", "visits"]);
   assert.equal(posted.at(-2).visits, 500);
+  // One whose calls take 32 rows is warmed up to those, and VISITS 2,000 is then the search with 32 leaves.
+  const wide = await side({ rows: 32 });
+  await wide.send({ warm: true });
+  assert.deepEqual(wide.computed, Array.from({ length: 32 }, (_, i) => i + 1));
+  wide.computed.length = 0;
+  await wide.send(question(1, 1, { visits: 2000, ms: null }));
+  const { ms: _, ...larger32 } = wide.posted.at(-1).answer;
+  assert.deepEqual(larger32, answerOf(1, larger));
+  assert.equal(Math.max(...wide.computed), 32);
 });
 
 test("the time of a move runs from the arrival of its question", { skip }, async () => {
@@ -203,7 +223,7 @@ function page() {
     terminate() { this.terminated += 1; }
     say(data) { this.dispatchEvent(Object.assign(new Event("message"), { data })); }
   }
-  const bot = createNnMatchBot({ type: "nn-screen-o", label: "Nold Nlear", assets: ASSETS, network: "Q", WorkerType: Quiet, notify: (text) => said.push(text) });
+  const bot = createNnMatchBot({ type: "nn-screen-o", label: "Nold Nlear", assets: ASSETS, network: "R", WorkerType: Quiet, notify: (text) => said.push(text) });
   const opened = async (name) => { const player = bot.open(name); await flush(); workers.at(-1).say({ ready: "WebGPU" }); return player; };
   return { bot, workers, said, opened };
 }
@@ -267,7 +287,7 @@ test("a worker that is silent for 10 seconds while an answer is waited for has s
   assert.deepEqual(await between.answer, { move: 5 });
 
   // A question that is taken back still waits for the worker, which has to be free first, and for not much longer than that.
-  const taken = player.ask(REQUEST, { visits: 500, ms: null }), failed = assert.rejects(taken.answer, /網 Q の worker が 10 秒のあいだ何も答えない/u);
+  const taken = player.ask(REQUEST, { visits: 500, ms: null }), failed = assert.rejects(taken.answer, /網 R の worker が 10 秒のあいだ何も答えない/u);
   taken.cancel();
   assert.deepEqual(workers[0].received.at(-1), { cancel: 5 });
   clock.tick(999);

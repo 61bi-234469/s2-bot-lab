@@ -49,7 +49,8 @@ export const HUMAN_HANDLING_FIELDS = Object.freeze([
     description: "横移動とソフトドロップが同時に連射されるとき、先にソフトドロップを適用します。",
   }),
   Object.freeze({
-    key: "irs", label: "IRS / 出現時の先行回転", type: "select", defaultValue: "off",
+    // Only the Engine of TTRM INPUT applies it, so the GUI shows it only while that path is selected.
+    key: "irs", inputOnly: true, label: "IRS / 出現時の先行回転", type: "select", defaultValue: "off",
     choices: Object.freeze([{ value: "off", label: "OFF" }, { value: "tap", label: "TAP" }, { value: "hold", label: "HOLD" }]),
     description: "HOLDは出現時に押し続けている回転を先行適用します（TTRM INPUT）。TAPは出現待ち用で、S2のARE 0では効果がありません。",
   }),
@@ -135,14 +136,15 @@ export function actionForCode(controls, code) {
   return HUMAN_ACTIONS.find((action) => keys[action.key] === code)?.key ?? null;
 }
 
-export function describeHumanControls(controls) {
+/** `irs: false` leaves IRS out, for a match on the path that does not apply it. */
+export function describeHumanControls(controls, { irs = true } = {}) {
   const { handling, keys } = sanitizeHumanControls(controls);
   return [
     `DAS ${handling.dasFrames}F`,
     `ARR ${handling.arrFrames}F`,
     `DCD ${handling.dcdFrames}F`,
     `SDF ${handling.sdf === SDF_INFINITE ? "∞" : handling.sdf}`,
-    `IRS ${handling.irs.toUpperCase()}`,
+    ...(irs ? [`IRS ${handling.irs.toUpperCase()}`] : []),
     `HARD DROP ${formatKeyCode(keys.HardDrop)}`,
   ].join(" · ");
 }

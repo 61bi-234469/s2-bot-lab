@@ -654,7 +654,7 @@ test("static champion match admission accepts the F14 core's SELECTION, THINK TI
 test("static match records name both sides as the local server does", async () => {
   for (const [left, right, names] of [
     ["human", "cc2-raw", ["LEFT · You (1P)", "RIGHT · Raw CC2 — MinusKelvin upstream (deterministic port)"]],
-    ["s2-simple", "cc2-s2-champion", ["LEFT · S2 placement bot", "RIGHT · Sold Slear 1.7 — real spawn entry and spawn block-out root (current champion)"]],
+    ["s2-simple", "cc2-s2-champion", ["LEFT · S2 placement bot", "RIGHT · Sold Slear 1.7.2 — real spawn entry, RG-CB + per-move budget in untimed matches (current champion)"]],
   ]) {
     const handlers = createGuiRequestHandlers({ cc2: { async closeSessions() {} } });
     const start = await request(handlers, "POST", "/api/match/start", { left, right, seed: 42 });

@@ -27,6 +27,7 @@ import {
   shownB2b,
   shownCombo,
 } from "./field-render.mjs";
+import { moveEvaluationCursor, renderEvaluationGraph, renderIdleEvaluationGraph } from "./evaluation-graph.mjs";
 import { calculatePlayerMetrics } from "./player-metrics.mjs";
 import { replayAnalysisPosition, replayAnalysisTurn } from "/shared/replay-analysis-position.mjs";
 import { replayOpponentScreen } from "/shared/replay-opponent-screen.mjs";
@@ -57,6 +58,9 @@ const MAX_TICK_MS = 250;
 const elements = {};
 
 let ir = null;
+/* What the bots thought of each round, by round and player id, of a match this page has just played: no file has it. */
+let evaluations = null;
+let evaluationWidth = 0;
 let fileName = "";
 let roundIndex = 0;
 let selfId = null;
@@ -148,6 +152,23 @@ export function initReplayView({ onAnalyze = null, onOpenRecent = null, shortNam
   bands.addEventListener("pointermove", (event) => {
     if (bands.hasPointerCapture(event.pointerId)) seekTo(bandFrameAt(event.clientX));
   });
+  for (const [id, graph] of [["replay-metrics-figures-button", false], ["replay-metrics-graph-button", true]]) {
+    elements[id].addEventListener("click", (event) => {
+      if (event.detail > 0) elements[id].blur();
+      const toggle = elements["replay-metrics-graph"];
+      toggle.checked = graph;
+      elements["replay-metrics-panel"].open = true;
+      renderDetailForm();
+      // The page saves it, as every choice.
+      toggle.dispatchEvent(new Event("change"));
+    });
+  }
+  // Also when the panel opens or the graph is chosen: it has no width before.
+  new ResizeObserver(([{ contentRect }]) => {
+    evaluationWidth = Math.floor(contentRect.width);
+    renderEvaluation();
+  }).observe(elements["replay-evaluation-graph"]);
+  renderDetailForm();
   elements["replay-play"].addEventListener("click", togglePlayback);
   elements["replay-first"].addEventListener("click", () => stepToPoint(0));
   elements["replay-last"].addEventListener("click", () => {
@@ -191,6 +212,8 @@ function handleKeyDown(event) {
       event.target.closest("input, select, textarea, [contenteditable='true'], [role='tab']") !== null) {
     return;
   }
+  // Reached by the keyboard, 詳細指標 and グラフ are pressed with Space like any button. A press with the mouse leaves no focus there.
+  if (event.code === "Space" && event.target instanceof Element && event.target.closest(".metrics-scope") !== null) return;
   if (event.code === "Space") {
     event.preventDefault();
     togglePlayback();
@@ -204,13 +227,14 @@ function handleKeyDown(event) {
 }
 
 /* A finished match's `.ttrm` is imported like a picked file, opening on the
-   latest round that verified; a dropped file opens like a picked one. */
-export function openReplayFile(file, { latestRound = true } = {}) {
+   latest round that verified; a dropped file opens like a picked one.
+   `evaluations` are those of the rounds of a match this page has played. */
+export function openReplayFile(file, { latestRound = true, evaluations: known = null } = {}) {
   elements["replay-file"].value = "";
-  return importFile(file, { latestRound });
+  return importFile(file, { latestRound, known });
 }
 
-async function importFile(file, { latestRound = false } = {}) {
+async function importFile(file, { latestRound = false, known = null } = {}) {
   const id = (importId += 1);
   pausePlayback();
   if (file.size > MAX_REPLAY_BYTES) {
@@ -241,7 +265,7 @@ async function importFile(file, { latestRound = false } = {}) {
     } catch (error) {
       return fail(id, "schema", error instanceof Error ? error.message : String(error));
     }
-    return adopt(parsed, file.name, latestRound);
+    return adopt(parsed, file.name, { latestRound, known });
   }
 
   let response;
@@ -258,12 +282,12 @@ async function importFile(file, { latestRound = false } = {}) {
   }
   if (id !== importId) return undefined;
   if (!response.ok) return fail(id, body.stage ?? "server", body.message ?? "import failed");
-  return adopt(body.ir, file.name, latestRound);
+  return adopt(body.ir, file.name, { latestRound, known });
 }
 
 /* A finished match hands its ReplayIR over directly, so the viewer opens it
    without a file round trip, on the latest round that verified. */
-export function openReplayDocument(doc, name) {
+export function openReplayDocument(doc, name, { evaluations: known = null } = {}) {
   const id = (importId += 1);
   pausePlayback();
   elements["replay-file"].value = "";
@@ -272,12 +296,13 @@ export function openReplayDocument(doc, name) {
   } catch (error) {
     return fail(id, "schema", error instanceof Error ? error.message : String(error));
   }
-  return adopt(doc, name, true);
+  return adopt(doc, name, { latestRound: true, known });
 }
 
 function fail(id, stage, message) {
   if (id !== importId) return undefined;
   ir = null;
+  evaluations = null;
   renderFileState();
   setStatus("FAILED", `開けませんでした（${stage}）: ${message}`);
   renderRoundView();
@@ -285,8 +310,9 @@ function fail(id, stage, message) {
   return undefined;
 }
 
-function adopt(imported, name, latestRound = false) {
+function adopt(imported, name, { latestRound, known }) {
   ir = imported;
+  evaluations = known;
   fileName = name;
   // A round the engine could not reproduce is still listed, but the first one
   // that verified is what the viewer opens on (the latest, for a match handoff).
@@ -315,6 +341,7 @@ function clearReplay() {
   importId += 1;
   pausePlayback();
   ir = null;
+  evaluations = null;
   fileName = "";
   elements["replay-file"].value = "";
   renderFileState();
@@ -429,6 +456,7 @@ function renderRoundView() {
   renderSideHeading("left", selfPlayer());
   renderSideHeading("right", opponentPlayer());
   renderMarkers();
+  renderEvaluation();
 }
 
 function renderRounds() {
@@ -683,6 +711,36 @@ function render() {
   const preLock = turnStop ? preLockPointAt(self, selfIndex) : undefined;
   renderSide("left", self, preLock?.visual, preLock?.confirmedIndex, frame);
   if (opponent !== undefined) renderSide("right", opponent, undefined, undefined, frame);
+  moveEvaluationCursor(elements["replay-evaluation-graph"], frame);
+}
+
+/* 詳細指標 / グラフ, as in a match. */
+function renderDetailForm() {
+  const graph = elements["replay-metrics-graph"].checked;
+  elements["replay-metrics-figures-button"].setAttribute("aria-pressed", String(!graph));
+  elements["replay-metrics-graph-button"].setAttribute("aria-pressed", String(graph));
+  elements["replay-metrics-figures"].hidden = graph;
+  elements["replay-evaluation-graph"].hidden = !graph;
+}
+
+/* The lines of the whole round, on the axis of the seek bar. Only its place moves with the cursor (`render`). The rounds of a played match
+   name their players by the side they were on, which is how their evaluations are kept: a swap takes them along. */
+function renderEvaluation() {
+  const container = elements["replay-evaluation-graph"];
+  if (evaluationWidth === 0) return;
+  if (ir === null) {
+    renderIdleEvaluationGraph(container, "「リプレイで見る」で直前の対戦を開くと、bot の評価の線が出ます。");
+    return;
+  }
+  const known = evaluations?.[roundIndex] ?? null;
+  if (known === null || !playable()) {
+    renderIdleEvaluationGraph(container, known === null ? "このリプレイには評価の記録がありません（「リプレイで見る」で開いた直前の対戦だけ表示できます）。" : "このラウンドは再生できません。");
+    return;
+  }
+  const sides = Object.fromEntries([["left", selfPlayer()], ["right", opponentPlayer()]].map(([side, player]) =>
+    [side, { name: player === undefined ? "—" : playerName(player), unit: null, scale: null, missing: null, points: [], ...known[player?.id] }]));
+  renderEvaluationGraph(container, { sides, width: evaluationWidth, round: `${importId} ${roundIndex} ${selfId}`, narrow: matchMedia("(max-width: 720px)").matches,
+    replay: { end: endFrame(), frame: cursorFrame, seek: seekTo } });
 }
 
 /* What the file is and how far it was checked. The file name is above it and

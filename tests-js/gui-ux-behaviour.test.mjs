@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import { BOT_PARAMETER_DEFINITIONS, defaultBotParameters, fairComparisonBotParameters } from "../src-js/bot-parameters.mjs";
+import { HUMAN_ACTIONS, HUMAN_HANDLING_FIELDS, SDF_INFINITE, SDF_MAX, SDF_MIN, defaultHumanControls, describeHumanControls, formatKeyCode,
+  sanitizeHumanControls } from "../cc2-gui/human-controls.mjs";
+import { BOT_PARAMETER_DEFINITIONS, defaultBotParameters, fairComparisonBotParameters, normalizeBotParameters } from "../src-js/bot-parameters.mjs";
+import { createChampionProfile } from "../src-js/champion-parameters.mjs";
+import { ppsBandAutoParameters } from "../src-js/gui-input-match.mjs";
+import { matchRgCbSides } from "../src-js/match-rg-cb.mjs";
 
 const source = readFileSync(new URL("../cc2-gui/app.mjs", import.meta.url), "utf8");
 const page = readFileSync(new URL("../cc2-gui/index.html", import.meta.url), "utf8");
@@ -26,8 +31,8 @@ test("the compact bot line shows active limits, opt-ins and fair overrides", () 
     elements: { "left-bot": { value: bot }, "left-bot-settings-summary": summary,
       "match-fair-comparison": { checked: false } },
     lastMatchView: {}, botCapabilities: new Map(), BOT_PARAMETER_DEFINITIONS, fairComparisonBotParameters,
-    botParameters: { left: { [bot]: values } },
-  }, "renderBotSettingsSummary", "fairComparisonEnabled", "ppsIsOverridden", "effectivePps");
+    botParameters: { left: { [bot]: values } }, inputModeSelected: () => true,
+  }, "renderBotSettingsSummary", "settingShown", "hiddenSettingsOn", "fairComparisonEnabled", "ppsIsOverridden", "effectivePps");
   app.renderBotSettingsSummary("left");
   assert.equal(summary.textContent, "1.00 PPS · 2,048 SEL · Q14");
   assert.match(summary.title, /SELECTION LIMIT 2048 selections/);
@@ -285,4 +290,142 @@ test("an INPUT round that hits MAX TURNS says so instead of showing the raw erro
   app.matchStopped = false;
   app.renderMatchStatus();
   assert.equal(app.elements["match-status"].textContent, "2手 · 180f");
+});
+
+// --- the settings dialog by execution path ------------------------------------------------------------------------------------------------
+const CHAMPION = "cc2-s2-champion", SLEAR_1_6 = "cc2-s2-champion-pps-band-auto";
+const INPUT_ONLY = ["freshIncomingEnabled", "lowPpsBoostEnabled", "rgEnabled", "crisisPaceEnabled"];
+
+/** The page's dialog functions over a stand-in document with the few DOM calls they use. */
+function settingsDialog({ bot, values = {}, controls = defaultHumanControls(), inputMode }) {
+  class Node {
+    constructor(tag) { Object.assign(this, { tag, children: [], dataset: {}, hidden: false, disabled: false, checked: false, value: "", textContent: "", className: "", listeners: {},
+      classList: { toggle() {} } }); }
+    append(...added) { this.children.push(...added); }
+    replaceChildren(...added) { this.children = added; }
+    setAttribute() {}
+    addEventListener(type, listener) { (this.listeners[type] ??= []).push(listener); }
+    change() { for (const listener of this.listeners.change ?? []) listener(); }
+    checkValidity() { return true; }
+    showModal() {}
+    close(value) { this.closed = value; }
+    get all() { return this.children.flatMap((child) => (child instanceof Node ? [child, ...child.all] : [])); }
+    querySelectorAll(selector) {
+      return this.all.filter((node) => (selector.startsWith(".") ? node.className === selector.slice(1)
+        : selector === "input, select" ? ["input", "select"].includes(node.tag) : node.tag === "input" && node.type === "checkbox"));
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  }
+  const elements = new Proxy({}, { get: (all, id) => (all[id] ??= new Node(id)) });
+  const form = elements["bot-settings-form"];
+  form.append(elements["bot-settings-fields"], elements["human-settings-fields"]);
+  elements["human-settings-fields"].append(elements["human-handling-fields"], elements["human-key-fields"]);
+  form.elements = { namedItem: (name) => form.all.find((node) => node.name === name) ?? null };
+  elements["left-bot"].value = bot;
+  const constant = (name) => source.match(new RegExp(`^const ${name} = [\\s\\S]*?;$`, "m"))[0];
+  const app = run({ elements, HTMLInputElement: Node, document: { createElement: (tag) => new Node(tag), getElementById: (id) => form.all.find((node) => node.id === id) ?? null },
+    settingsSide: null, humanRulesAtOpen: null, humanControls: controls, lastMatchView: {}, botCapabilities: new Map(), botParameters: { left: { [bot]: values } },
+    BOT_PARAMETER_DEFINITIONS, HUMAN_ACTIONS, HUMAN_HANDLING_FIELDS, SDF_INFINITE, SDF_MAX, SDF_MIN, INPUT_QUEUE_DEPTH_MINIMUM: 2, INPUT_QUEUE_DEPTH_MAXIMUM: 20,
+    describeHumanControls, formatKeyCode, sanitizeHumanControls, normalizeBotParameters, fairComparisonBotParameters,
+    inputModeSelected: () => app.inputMode, inputMode, ...Object.fromEntries(["inputHumanActive", "fairComparisonEnabled"].map((name) => [name, () => false])),
+    ...Object.fromEntries(["humanTurnMatchSummary", "humanHandicapSummary", "humanStallSummary"].map((name) => [name, () => "OFF"])),
+    ...Object.fromEntries(["savePreferences", "applyMultithreadIsolation", "renderMatchKeyLine"].map((name) => [name, () => {}])) },
+  "openBotSettings", "settingShown", "hiddenSettingsOn", "hiddenSettingLock", "botSettingsFields", "groupBotParameters", "botSettingsSection", "syncBotSettingsSection", "botParameterCard",
+  "botParameterRow", "botParameterStateElement", "botParameterStateText", "botParameterDescription", "settingsDetails", "botSettingsHeading", "botSettingsNote", "searchBudgetSummaryElement",
+  "setBotParameterState", "syncBotSettingsForm", "controlledLimitStateText", "setBotSettingsValidation", "renderSearchBudgetSummary", "humanHandlingRows", "humanKeyRows", "captureKeyBinding",
+  "reportPanelValidity", "saveHumanSettings", "saveBotSettings", "selectHumanSettingsTab", "ppsIsOverridden", "effectivePps", "renderBotSettingsSummary", "sideName");
+  vm.runInContext(["BOT_PARAMETER_GROUPS", "BOT_PARAMETER_SECTIONS", "HUMAN_SETTINGS_TABS", "HUMAN_RULE_CONTROLS", "SEARCH_BUDGET_VALIDATION_NOTE", "parameterSummaries"].map(constant).join("\n"), app);
+  const field = (key) => form.elements.namedItem(key);
+  return {
+    open(mode = app.inputMode) { app.inputMode = mode; app.openBotSettings("left"); return this; },
+    save() { elements["bot-settings-dialog"].closed = undefined; app.saveBotSettings({ submitter: { value: "save" }, preventDefault() {} });
+      assert.equal(elements["bot-settings-dialog"].closed, "save", elements["bot-settings-description"].textContent); return this; },
+    field, keys: () => elements["bot-settings-fields"].all.filter((node) => node.name !== undefined).map((node) => node.name).sort(),
+    headings: () => elements["bot-settings-fields"].all.filter((node) => node.className === "deck-label").map((node) => node.textContent),
+    count: () => elements["bot-settings-fields"].querySelector(".bot-parameter-section-count")?.textContent,
+    state: (key) => form.all.find((node) => node.id === `bot-parameter-state-${key}`)?.textContent,
+    summary: () => { app.renderBotSettingsSummary("left"); return elements["left-bot-settings-summary"]; },
+    stored: () => plain(app.botParameters.left[bot]), controls: () => plain(app.humanControls),
+  };
+}
+
+test("a setting is marked for TTRM INPUT alone exactly when a fixed search plays the same with it ON", () => {
+  const plays = (bot, extra) => {
+    const parameters = normalizeBotParameters(bot, { ppsBandAutoEnabled: false, ...extra });
+    return JSON.stringify([createChampionProfile(parameters, bot), matchRgCbSides({ types: { left: bot, right: "cc2-raw" }, parameters: { left: parameters, right: {} }, humanSide: null, turnMatch: { enabled: false } })]);
+  };
+  for (const [bot, { parameters }] of Object.entries(BOT_PARAMETER_DEFINITIONS)) {
+    const marked = parameters.filter((parameter) => parameter.inputOnly === true).map(({ key }) => key);
+    if (bot !== CHAMPION && bot !== SLEAR_1_6) { assert.deepEqual(marked, [], bot); continue; }
+    const toggles = parameters.filter(({ type, key }) => type === "boolean" && !["ppsEnabled", "selectionEnabled", "thinkTimeEnabled"].includes(key));
+    assert.deepEqual(marked, toggles.filter(({ key }) => plays(bot, { [key]: false }) === plays(bot, { [key]: true })).map(({ key }) => key), bot);
+    assert.deepEqual([...marked].sort(), [...INPUT_ONLY, ...(bot === SLEAR_1_6 ? ["ppsBandAutoEnabled"] : [])].sort(), bot);
+  }
+  // What the champion's PPS BAND AUTO names is what it gives way to there.
+  const { parameters } = BOT_PARAMETER_DEFINITIONS[CHAMPION], toggles = parameters.filter(({ omitDefault }) => omitDefault === true).map(({ key }) => key);
+  assert.deepEqual([...parameters.find(({ key }) => key === "ppsBandAutoEnabled").yieldsTo].sort(),
+    toggles.filter((key) => ppsBandAutoParameters(CHAMPION, normalizeBotParameters(CHAMPION, { [key]: true }), { untimed: true }).band === "none").sort());
+});
+
+test("the bot dialog shows the settings of the selected path, and the other set after a change of path", () => {
+  for (const bot of Object.keys(BOT_PARAMETER_DEFINITIONS).filter((id) => id.startsWith("cc2-"))) {
+    const all = BOT_PARAMETER_DEFINITIONS[bot].parameters, page = settingsDialog({ bot, values: { ...defaultBotParameters(bot) }, inputMode: true });
+    assert.deepEqual(page.open().keys(), all.map(({ key }) => key).sort(), bot);
+    assert.deepEqual(page.open(false).keys(), all.filter(({ inputOnly }) => inputOnly !== true).map(({ key }) => key).sort(), bot);
+    assert.deepEqual(page.open(true).keys(), all.map(({ key }) => key).sort(), bot);
+  }
+  const page = settingsDialog({ bot: CHAMPION, values: { ...defaultBotParameters(CHAMPION) }, inputMode: true });
+  assert.deepEqual([page.open().headings().includes("TTRM INPUT"), page.count()], [true, "7 件 · すべて OFF"]);
+  assert.deepEqual([page.open(false).headings().includes("TTRM INPUT"), page.count()], [false, "3 件 · すべて OFF"]);
+});
+
+test("saving the bot dialog on either path keeps the stored values of both, and changes only what was edited", () => {
+  for (const bot of [CHAMPION, SLEAR_1_6, "cc2-s2-champion-clear-speculation", "cc2-raw"]) {
+    const keys = BOT_PARAMETER_DEFINITIONS[bot].parameters.map(({ key }) => key);
+    for (const extra of [{}, { freshIncomingEnabled: true, lowPpsBoostEnabled: true, rgEnabled: true, crisisPaceEnabled: true, ppsBandAutoEnabled: false, multithreadEnabled: true, realSpawnEnabled: true },
+      { rgCbEnabled: true, crisisPaceEnabled: true, perMoveBudgetEnabled: true }]) {
+      const values = plain(normalizeBotParameters(bot, { ...defaultBotParameters(bot), pps: 2.5, queueDepth: 7, ...Object.fromEntries(Object.entries(extra).filter(([key]) => keys.includes(key))) }));
+      for (const mode of [true, false]) {
+        const page = settingsDialog({ bot, values, inputMode: mode });
+        assert.deepEqual(page.open().save().stored(), values, `${bot} ${mode}`);
+        page.open().field("pps").value = "3";
+        assert.deepEqual(page.save().stored(), { ...values, pps: 3 }, `${bot} ${mode}`);
+      }
+    }
+  }
+});
+
+test("a real-time setting that is ON and not shown is named where it holds a fixed-search setting back", () => {
+  const values = plain(normalizeBotParameters(CHAMPION, { freshIncomingEnabled: true, rgEnabled: true, crisisPaceEnabled: true }));
+  const page = settingsDialog({ bot: CHAMPION, values, inputMode: false });
+  assert.match(page.open().state("ppsBandAutoEnabled"), /^実時間 \.ttrm 用の FRESH INCOMING・RG \(EXPERIMENTAL\) が ON の間は働きません。/);
+  assert.equal(page.field("ppsBandAutoEnabled").disabled, false);
+  // RG and RG-CB cannot both be ON, and RG is not there to be turned off.
+  assert.match(page.state("rgCbEnabled"), /RG \(EXPERIMENTAL\) が ON の間は、同時に ON にできません/);
+  assert.equal(page.field("rgCbEnabled").disabled, true);
+  assert.deepEqual(page.save().stored(), values);
+  assert.match(page.summary().textContent, / · AUTO 停止$/);
+  assert.match(page.summary().title, /PPS BAND AUTO ON（FRESH INCOMING・RG \(EXPERIMENTAL\) が ON のため停止）/);
+  assert.doesNotMatch(page.summary().title, /CRISIS PACE/);
+  // Where they are shown nothing is said, as before.
+  page.open(true);
+  assert.deepEqual([page.state("ppsBandAutoEnabled"), page.state("rgCbEnabled"), page.field("rgCbEnabled").disabled], ["", "", false]);
+  assert.match(page.summary().textContent, / · FRESH INCOMING · RG \(EXPERIMENTAL\) · CRISIS PACE$/);
+  const plainPage = settingsDialog({ bot: CHAMPION, values: { ...defaultBotParameters(CHAMPION) }, inputMode: false }).open();
+  assert.deepEqual([plainPage.state("ppsBandAutoEnabled"), plainPage.state("rgCbEnabled"), plainPage.field("rgCbEnabled").disabled], ["", "", false]);
+  assert.equal(plainPage.summary().textContent, "1.00 PPS · 2,048 SEL · Q14");
+});
+
+test("the 1P dialog has IRS on the real-time path only, and saving without it keeps the stored choice", () => {
+  const controls = sanitizeHumanControls({ handling: { irs: "hold", dasFrames: 8 } });
+  const page = settingsDialog({ bot: "human", controls, inputMode: true });
+  assert.equal(page.open().field("human-handling-irs").value, "hold");
+  assert.match(page.summary().textContent, /IRS HOLD/);
+  assert.deepEqual(page.save().controls(), plain(controls));
+  page.open(false);
+  assert.equal(page.field("human-handling-irs"), null);
+  for (const { key } of HUMAN_HANDLING_FIELDS.filter(({ key }) => key !== "irs")) assert.ok(page.field(`human-handling-${key}`), key);
+  assert.doesNotMatch(page.summary().textContent, /IRS/);
+  page.field("human-handling-dasFrames").value = "6";
+  assert.deepEqual(page.save().controls(), { ...plain(controls), handling: { ...plain(controls).handling, dasFrames: 6 } });
 });

@@ -3,8 +3,8 @@
    it in nn/ (scripts/build-pages.mjs), onnxruntime-web unbundled: its threads load its own files again.
    A worker started under the name MATCH_WORKER plays one side of real-time matches (`matching`), any other one answers the
    analysis (`answering`): they are never the same worker. */
-import { ROW, agreeing, gpuNetworkOf, networkOf } from "../src-js/nn-network-rows.mjs";
-import { SETTINGS, openSearch } from "../src-js/nn-search-bridge.mjs";
+import { ROW, agreeing, gpuNetworkOf, networkOf, rowsOf } from "../src-js/nn-network-rows.mjs";
+import { SETTINGS, SMALL, openSearch, winRateOf } from "../src-js/nn-search-bridge.mjs";
 import { MATCH_WORKER } from "./nn-match.mjs";
 
 const THREADS = 4;
@@ -31,9 +31,9 @@ export function answering({ load, post }) {
     queue = queue.then(async () => {
       try {
         parts ??= load((loading) => post({ loading })).then((opened) => { post({ ready: true }); return opened; });
-        const { search, network, backend } = await parts;
-        const { move, visits, evaluations } = await search(request, network);
-        post({ id, answer: { move, visits, evaluations, backend } });
+        const { search, network, backend, rows } = await parts;
+        const answer = await search(request, network, null, rows), { move, visits, evaluations } = answer;
+        post({ id, answer: answer.cannotHandle ? answer : { move, visits, evaluations, backend } });
       } catch (error) { post({ id, error: String(error?.message ?? error) }); }
     });
     return queue;
@@ -54,17 +54,17 @@ export function matching({ load, post, turn, now = () => performance.now() }) {
   const asked = new Set();
   let parts = null, queue = Promise.resolve();
   async function move({ id, request, limits: { visits, ms } }, since) {
-    const { search, network, backend } = await parts;
+    const { search, network, backend, rows } = await parts;
     const live = { visits, ms, since, progress: (done) => post({ id, visits: done }), stopped: async () => { await turn(); return !asked.has(id); } };
-    const answer = await live.stopped() ? { cancelled: true } : await search(request, network, live);
+    const answer = await live.stopped() ? { cancelled: true } : await search(request, network, live, rows);
     asked.delete(id);
     if (answer.cancelled || answer.cannotHandle) { post({ id, answer }); return; }
-    post({ id, answer: { move: answer.move, ranking: answer.ranking.map(([index]) => index), visits: answer.visits, cut: answer.cut, ms: answer.ms.total, backend } });
+    post({ id, answer: { move: answer.move, ranking: answer.ranking.map(([index]) => index), winRate: winRateOf(answer.ranking), visits: answer.visits, cut: answer.cut, ms: answer.ms.total, backend } });
   }
   async function warm() {
     parts ??= load((loading) => post({ loading }));
-    const { network, backend } = await parts;
-    for (let rows = 1; rows <= SETTINGS.leaves; rows += 1) await network(new Uint8Array(rows * ROW), rows);
+    const { network, backend, rows } = await parts;
+    for (let count = 1; count <= rows; count += 1) await network(new Uint8Array(count * ROW), count);
     post({ ready: backend });
   }
   return (message) => {
@@ -84,12 +84,13 @@ async function bytesOf(path) {
 }
 /** The ways of computing on WebGPU other than the plain one (inputs and outputs as arrays, any number of rows), in the order
  *  they are tried, with what their sessions are opened with. Both keep the inputs and outputs on the GPU (gpuNetworkOf) and take
- *  exactly SETTINGS.leaves rows. `capture` also records the GPU's commands at the first call and plays them again after it.
+ *  exactly as many rows as a call may have. `capture` also records the GPU's commands at the first call and plays them again after it.
  *  Its provider has to be named in an object: onnxruntime-web 1.31.1 tells the provider to capture only then, and with the
  *  name alone the session answers something else from its second call on, or stops the runtime. */
 const OTHER_WAYS = { capture: { executionProviders: [{ name: "webgpu" }], enableGraphCapture: true }, buffers: { preferredOutputLocation: "gpu-buffer" } };
 
-/** The network of one backend, and how it computes. On WebGPU another way is used only once it has answered as the plain one
+/** The network of one backend, how it computes, and the most rows a call of it gets (`rowsOf`): on the CPU the time grows with
+ *  them, so there they are those of the small search. On WebGPU another way is used only once it has answered as the plain one
  *  does (agreeing): with a graph whose policy ends in a Reshape, `capture` answers another policy without failing. When a way
  *  that failed has stopped the plain one too, this backend has no network, and `load` goes on to the next. */
 async function sessionOf(name, network, way) {
@@ -99,18 +100,19 @@ async function sessionOf(name, network, way) {
   // Errors only: the runtime warns on every start that it keeps shape operations on the CPU.
   const open = (more) => ort.InferenceSession.create(network, { executionProviders: [provider], graphOptimizationLevel: "all", logSeverityLevel: 3, ...more });
   const session = await open({}), plain = networkOf(ort, session);
-  if (name !== "WebGPU") return { network: plain, backend: ort.env.wasm.numThreads > 1 ? `${name} ${ort.env.wasm.numThreads} threads` : name };
+  if (name !== "WebGPU") return { network: plain, rows: SMALL.leaves, backend: ort.env.wasm.numThreads > 1 ? `${name} ${ort.env.wasm.numThreads} threads` : name };
+  const rows = await rowsOf(plain, { few: SMALL.leaves, many: SETTINGS.leaves });
   const ways = Object.entries(OTHER_WAYS).filter(([key]) => way === null || way === key).map(([key, options]) => ({ name: key, async open() {
-    const fixed = await open({ ...options, freeDimensionOverrides: { batch: SETTINGS.leaves } });
+    const fixed = await open({ ...options, freeDimensionOverrides: { batch: rows } });
     try {
-      const { network: computed, close } = await gpuNetworkOf(ort, fixed, SETTINGS.leaves);
+      const { network: computed, close } = await gpuNetworkOf(ort, fixed, rows);
       return { network: computed, close: async () => { close(); await fixed.release(); } };
     } catch (error) { await fixed.release(); throw error; }
   } }));
-  const found = await agreeing(ways, plain, { most: SETTINGS.leaves, refused: (key, reason) => console.warn(`the network is not computed by ${key}: ${reason}`) });
-  if (found === null) return { network: plain, backend: name };
+  const found = await agreeing(ways, plain, { most: rows, refused: (key, reason) => console.warn(`the network is not computed by ${key}: ${reason}`) });
+  if (found === null) return { network: plain, rows, backend: name };
   await session.release();
-  return { network: found.network, backend: `${name} ${found.name}` };
+  return { network: found.network, rows, backend: `${name} ${found.name}` };
 }
 async function load(loading) {
   // ?backend=WASM keeps to one backend, ?way=plain (or buffers, capture) to one way of computing on WebGPU. For checks: the page

@@ -31,7 +31,7 @@ export const CHAMPION_QUEUE_MAXIMUM = 28;
  * (2026-12-16..12-19), which runs the SPSA v11 profile and differs from 1.4
  * only in TTRM INPUT, and Sold Slear 1.6 (2026-12-19..12-30), which runs it
  * too and differs from 1.5 only by PPS BAND AUTO in TTRM INPUT. The current
- * champion (Sold Slear 1.7) has the same base profile; REAL SPAWN, on by
+ * champion (Sold Slear 1.7.2) has the same base profile; REAL SPAWN, on by
  * default, adds two keys to it (`createChampionProfile`). */
 const F14_CORE_BASE_PROFILES = Object.freeze({
   "cc2-s2-champion-profile-b": () => createPublicCompatProfile(),
@@ -171,6 +171,12 @@ export function resolveChampionDecision({ state, gui, request, response, paramet
     if (error.message === "public compat error: empty-candidates") error.nativeDecision = response;
     throw error;
   }
+  return applyChampionPlacement({ state, request, response, placement });
+}
+
+/** `placement` applied to the full position, as the result of `resolveChampionDecision`: the core's own selection, or (`witness`)
+ * another of its root moves that a re-rank plays (src-js/match-rg-cb.mjs). */
+export function applyChampionPlacement({ state, request, response, placement, witness = "native-selected-placement" }) {
   const applicationState = state.pieces.holdAvailable === undefined
     ? { ...state, pieces: { ...state.pieces, holdAvailable: request.selector.pieces.holdAvailable } }
     : state;
@@ -180,7 +186,7 @@ export function resolveChampionDecision({ state, gui, request, response, paramet
   const features = extractEvaluationFeatures(transition);
   const comparison = { source: request.execution.profileId, status: "degraded",
     reasons: ["movement-model-unavailable"], positionFingerprint,
-    rulesetId: state.rulesetId, witness: { kind: "native-selected-placement", placement },
+    rulesetId: state.rulesetId, witness: { kind: witness, placement },
     evaluator: evaluatorModelIdentity(), scoreSemantics: EVALUATION_SCORE_SEMANTICS,
     features, score: scoreEvaluationFeatures(features) };
   return { placement, transition, positionFingerprint, nativeDecision: response, score: comparison.score, comparison,

@@ -11,7 +11,7 @@ import { sanitizePreferences } from "../cc2-gui/preferences.mjs";
 import { BOT_PARAMETER_DEFINITIONS, REAL_SPAWN_PARAMETER, botParameterCapability, defaultBotParameters, fairComparisonBotParameters,
   normalizeBotParameters } from "../src-js/bot-parameters.mjs";
 import { createCc2WasmSession } from "../src-js/cc2-wasm-engine.mjs";
-import { SPAWN_RULE_CHAMPION_KEYS } from "../src-js/champion-identity.mjs";
+import { BUDGET_GAP_CHAMPION_KEYS, SPAWN_RULE_CHAMPION_KEYS } from "../src-js/champion-identity.mjs";
 import { createChampionProfile, createChampionRequest, isF14CoreType, resolveChampionDecision } from "../src-js/champion-parameters.mjs";
 import { canonicalize } from "../src-js/cs1-core.mjs";
 import { createGuiInputMatchHandlers, lowPpsBoostedParameters, ppsBandAutoParameters } from "../src-js/gui-input-match.mjs";
@@ -55,7 +55,9 @@ test("REAL SPAWN is a default-on setting of the current champion, always present
 });
 
 test("Sold Slear 1.6 has every setting of the champion but REAL SPAWN, with the same defaults", () => {
-  const settings = (type) => botParameterCapability(type).parameters;
+  // What the page says of PPS BAND AUTO differs, and the marks it goes by: only the champion's works in untimed matches (since Sold Slear 1.7.1).
+  const settings = (type) => botParameterCapability(type).parameters.map(({ description, inputOnly, yieldsTo, ...parameter }) =>
+    ({ ...parameter, ...(parameter.key === "ppsBandAutoEnabled" ? {} : { description, inputOnly, yieldsTo }) }));
   assert.deepEqual(settings(FORMER), settings(TYPE).filter(({ key }) => key !== "realSpawnEnabled"));
   assert.deepEqual({ ...defaultBotParameters(FORMER), ...ON }, defaultBotParameters(TYPE));
 });
@@ -93,10 +95,12 @@ test("the statistics tooltip names REAL SPAWN while it is ON", () => {
 
 // ---- the requests of both hosts' shared handlers ----
 
+/** The spike pool that RG-CB needs to start; no search is asked of it. */
+const rgSpikePool = async () => ({ request: () => new Promise(() => {}), close: async () => {} });
 /** The requests of the static host: two analyses (plain, with the candidate list), a match and a FAIR COMPARISON match. */
 async function staticRequests(parameters, type = TYPE) {
   const requests = [], views = [];
-  const handlers = createGuiRequestHandlers({ cc2: { decideF14: async ({ request }) => { requests.push(request); throw new Error("captured"); }, closeSessions: async () => {} } });
+  const handlers = createGuiRequestHandlers({ cc2: { decideF14: async ({ request }) => { requests.push(request); throw new Error("captured"); }, closeSessions: async () => {} }, rgSpikePool });
   const ask = (path, body) => handlers.handle({ method: "POST", path, body });
   const state = toS2GuiState(createGame(42));
   await ask("/api/suggest", { engine: type, state, parameters });
@@ -124,6 +128,11 @@ async function firstInputRequest(parameters, extra = {}, type = TYPE) {
 
 const keyed = (request) => ({ ...request, execution: withSpawnKeys(request.execution) });
 const digest = (value) => createHash("sha256").update(canonicalize(value)).digest("hex").slice(0, 16);
+/** Whether PPS BAND AUTO chooses its form for the champion in an untimed match (Sold Slear 1.7.2): none of the settings that stop it. */
+const untimedRgCb = (form) => form.ppsBandAutoEnabled !== false && !["multithreadEnabled", "rgCbEnabled", "lowPpsBoostEnabled"].some((key) => form[key] === true);
+/** The request of a side in that form: it asks for the root child values as well, and has the PER-MOVE BUDGET keys where they are admitted. */
+const untimedForm = (request) => ({ ...request, diagnostics: { rootChildValues: true }, execution: request.execution.budget.mode === "time" ? request.execution
+  : { ...request.execution, weightOverrides: { ...request.execution.weightOverrides, ...BUDGET_GAP_CHAMPION_KEYS } } });
 const TURN_MATCH = { turnMatch: { enabled: true, order: "simultaneous" } };
 /** Each form of the settings with the digests its requests had before REAL SPAWN existed: the four static
  * requests, the first INPUT request, and the first one of an INPUT turn match. */
@@ -143,16 +152,25 @@ const FORMS = [
 test("Sold Slear 1.6 and the champion with it OFF send the requests of the build before it, in analysis, matches and TTRM INPUT; under FAIR the champion adds the keys", async () => {
   for (const [form, hosted, input, turns] of FORMS) {
     const rounds = [], former = (await staticRequests(form, FORMER)).requests;
-    assert.equal(digest(former), hosted, JSON.stringify(form));
+    // Since 2026-12-31 RG-CB works in this match as well: its request, the third, also asks for the root child values, as in TTRM INPUT.
+    const asked = former.map(({ diagnostics, ...request }) => request);
+    assert.deepEqual(former.map(({ diagnostics }) => diagnostics?.rootChildValues === true), [false, true, form.rgCbEnabled === true, false], JSON.stringify(form));
+    assert.equal(digest(former.map((request, i) => (i === 2 ? asked[2] : request))), hosted, JSON.stringify(form));
     for (const [type, parameters] of [[FORMER, form], [TYPE, { ...form, ...OFF }]]) {
       const label = `${type} ${JSON.stringify(parameters)}`, { requests } = await staticRequests(parameters, type);
       assert.equal(requests.length, 4, label);
-      assert.deepEqual(requests, type === TYPE ? [...former.slice(0, 3), keyed(former[3])] : former, label);
+      const auto = type === TYPE && untimedRgCb(form);
+      assert.deepEqual(requests, type === TYPE ? [...former.slice(0, 2), auto ? untimedForm(former[2]) : former[2], keyed(former[3])] : former, label);
       const round = await firstInputRequest(parameters, {}, type), turn = await firstInputRequest(parameters, TURN_MATCH, type);
       assert.equal(digest([round.request]), input, label);
       assert.equal(Object.hasOwn(round.execution, "realSpawn"), false);
-      assert.equal(digest([turn.request]), turns, label);
-      rounds.push([round.execution, turn.execution]);
+      if (auto) {
+        const plain = await firstInputRequest({ ...parameters, ppsBandAutoEnabled: false }, TURN_MATCH, type);
+        assert.equal(digest([plain.request]), turns, label);
+        assert.deepEqual(turn.request, untimedForm(plain.request), label);
+      } else assert.equal(digest([turn.request]), turns, label);
+      if (untimedRgCb(form)) assert.equal(turn.execution.ppsBandAuto, auto ? "rg-cb-untimed" : "none", label);
+      rounds.push([round.execution, ...(untimedRgCb(form) ? [] : [turn.execution])]);
     }
     // The round treats the two alike as well: the same band, the same speculation and due count.
     assert.deepEqual(rounds[0], rounds[1], JSON.stringify(form));
@@ -173,7 +191,7 @@ test("by default the champion is the ON side of that self-play, and Sold Slear 1
 /** The bot's first request in a turn match outside TTRM INPUT. */
 async function firstHostedTurnRequest(parameters) {
   const requests = [];
-  const handlers = createGuiRequestHandlers({ cc2: { decideF14: async ({ request }) => { requests.push(request); throw new Error("captured"); }, closeSessions: async () => {} } });
+  const handlers = createGuiRequestHandlers({ cc2: { decideF14: async ({ request }) => { requests.push(request); throw new Error("captured"); }, closeSessions: async () => {} }, rgSpikePool });
   const start = await handlers.handle({ method: "POST", path: "/api/match/start", body: { left: "human", right: TYPE, seed: 42, rightParameters: parameters, turnMatch: { enabled: true, order: "bot-first" } } });
   assert.equal(start.body.turnMatch.enabled, true, JSON.stringify(start.body));
   await handlers.handle({ method: "POST", path: "/api/match/step", body: {} });

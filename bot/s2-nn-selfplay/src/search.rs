@@ -3,7 +3,7 @@
 //! `advance` runs visits until `Rules::leaves` of them need the network, or no more can be chosen without an answer, or the
 //! search ends; `supply` hands the first of the waiting visits its answer. Nothing is chosen while any of them waits, so the
 //! search is the same however the caller spreads them over batches.
-use crate::env::{advance_pieces, legal, piece_of, Core, FRAMES_PER_LOCK, MAX_LOCKS, SENT_HISTORY};
+use crate::env::{advance_pieces, legal, piece_of, playable, Core, Rule, FRAMES_PER_LOCK, MAX_LOCKS, SENT_HISTORY};
 use crate::moves;
 use crate::trace::Random;
 use crate::view::{Input, PublicView};
@@ -45,6 +45,25 @@ pub struct Rules {
     pub leaves: u32,
 }
 pub const STAGE0: Rules = Rules { visits: VISITS, c: 1.5, value: true, chain: false, rain: 0.0, leaves: 1 };
+
+/// What ends the game for a search. It is no part of `Rules`: a match has one end rule for both sides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ahead {
+    /// A match under `Rule::Row20`, and a search that reads it so.
+    #[default]
+    Row20,
+    /// A match under `Rule::Spawn`, and a search that reads it so.
+    Spawn,
+    /// A match under `Rule::Spawn`, and a search that takes its own side for lost once a cell is left in row 20 or above. This
+    /// is all that sets it apart from `Spawn`: the moves, where a piece spawns and what an answer means are the same.
+    SpawnButRow20,
+}
+impl Ahead {
+    /// The rule of the match.
+    pub fn rule(self) -> Rule {
+        match self { Ahead::Row20 => Rule::Row20, Ahead::Spawn | Ahead::SpawnButRow20 => Rule::Spawn }
+    }
+}
 
 /// The B2B to expect `locks` later of any side that has `b2b` now: it goes to 10, 3% of the way a lock. The average of
 /// self-play; it knows nothing of who the opponent is.
@@ -92,6 +111,8 @@ struct Node {
     value: f32,
     /// A terminal, or a node past the visible pieces once evaluated: visits stop here with `value`.
     closed: bool,
+    /// Of a node that is lost because every lock there is too high for a policy index: how many those are. Else 0.
+    stuck: u32,
     visits: u32,
     /// Visits through here that wait for the network.
     out: u32,
@@ -115,6 +136,8 @@ pub fn multipliers() -> Vec<f64> {
 
 pub struct Tree<'a> {
     pub rules: Rules,
+    /// Set before `start`, as `rules` is.
+    pub ahead: Ahead,
     multipliers: &'a [f64],
     view: Option<PublicView>,
     nodes: Vec<Node>,
@@ -130,6 +153,17 @@ pub struct Tree<'a> {
     /// Times that leaves were handed out: the network's calls, when each answers all that wait.
     pub calls: u32,
     pub chosen: Option<u16>,
+    /// The side has no move at all, so nothing was searched and `chosen` stays None. Never under `Ahead::Row20`.
+    pub no_move: bool,
+    /// Locks without a policy index that were left out of the moves: at the root, and at the positions the search came to. Like
+    /// `stuck` and `unknown`, the second counts each position below the root once, when a visit first reaches it; the look at
+    /// every root move in `supply`, for a root where all of them lose at once, is no visit and counts nothing.
+    pub outside: [u32; 2],
+    /// Positions that the search took for lost because nothing but such locks was left there.
+    pub stuck: u32,
+    /// Positions where the next piece had nothing else left either, but the piece that a HOLD would bring out is not visible: the
+    /// network's value stands there.
+    pub unknown: u32,
     chance: Option<Chance>,
     /// The moves of each visit from the root, when asked for.
     pub log: Option<Vec<Vec<u16>>>,
@@ -137,8 +171,8 @@ pub struct Tree<'a> {
 
 impl<'a> Tree<'a> {
     pub fn new(multipliers: &'a [f64]) -> Self {
-        Self { rules: STAGE0, multipliers, view: None, nodes: Vec::new(), edges: Vec::new(), pending: VecDeque::new(), spare: Vec::new(),
-            visits: 0, evaluations: 0, calls: 0, chosen: None, chance: None, log: None }
+        Self { rules: STAGE0, ahead: Ahead::default(), multipliers, view: None, nodes: Vec::new(), edges: Vec::new(), pending: VecDeque::new(), spare: Vec::new(),
+            visits: 0, evaluations: 0, calls: 0, chosen: None, no_move: false, outside: [0; 2], stuck: 0, unknown: 0, chance: None, log: None }
     }
 
     /// An empty slot: no search, no network calls.
@@ -148,6 +182,7 @@ impl<'a> Tree<'a> {
         self.edges.clear();
         self.pending.clear();
         self.chosen = None;
+        (self.no_move, self.outside, self.stuck, self.unknown) = (false, [0; 2], 0, 0);
         self.chance = None;
         self.visits = 0;
         self.evaluations = 0;
@@ -162,14 +197,17 @@ impl<'a> Tree<'a> {
         let packets = [(view.due, frame - 600), (view.pending - view.due, frame + 40)].into_iter().filter(|p| p.0 > 0)
             .map(|(amount, frame)| Packet { amount, frame }).collect();
         let garbage = GarbageQueue { packets, rng: Rng::new(HOLE_SEED), last_column: None, has_changed_column: false, sent: 0, received: 0 };
-        let core = Core { board: view.board, g: view.g, chain: view.chain, garbage, frame, pieces: view.pieces };
-        self.nodes.push(Node { core, at: 0, hold: view.hold, sent: view.sent, given: 0, value: 0.0, closed: false, visits: 0, out: 0, first: 0, count: 0 });
+        let core = Core { board: view.board, g: view.g, chain: view.chain, garbage, frame, pieces: view.pieces, cleared: view.cleared };
+        self.nodes.push(Node { core, at: 0, hold: view.hold, sent: view.sent, given: 0, value: 0.0, closed: false, stuck: 0, visits: 0, out: 0, first: 0, count: 0 });
         let mut leaf = self.spare.pop().unwrap_or_default();
         leaf.node = 0;
         leaf.path.clear();
-        legal(&view.board, &view.queue, 0, view.hold, &mut leaf.legal);
-        assert!(!leaf.legal.is_empty(), "no legal move on a live board");
-        if leaf.legal.len() == 1 {
+        self.outside[0] = self.moves(&self.nodes[0], &view.queue, &mut leaf.legal);
+        assert!(!leaf.legal.is_empty() || self.ahead != Ahead::Row20, "no legal move on a live board");
+        if leaf.legal.is_empty() {
+            self.no_move = true;
+            self.spare.push(leaf);
+        } else if leaf.legal.len() == 1 {
             self.chosen = Some(leaf.legal[0]);
         } else {
             self.pending.push_back(leaf);
@@ -234,6 +272,18 @@ impl<'a> Tree<'a> {
             due: node.core.due(), opponent_b2b, sent: &node.sent, screen: view.screen.as_ref().map(|s| (s, (node.core.pieces - view.pieces) as u32, node.given)) }
     }
 
+    /// The moves at a node into `out`; returns how many locks were left out.
+    fn moves(&self, node: &Node, queue: &[Piece], out: &mut Vec<u16>) -> u32 {
+        match self.ahead.rule() {
+            Rule::Row20 => { legal(&node.core.board, queue, node.at as usize, node.hold, out); 0 }
+            Rule::Spawn => playable(&node.core.board, node.core.cleared, queue, node.at as usize, node.hold, out),
+        }
+    }
+    /// Whether the visible pieces tell both pieces that the side can play at `at`: the next one, and the one a HOLD brings out.
+    fn both_known(queue: &[Piece], at: usize, hold: Option<Piece>) -> bool {
+        at < queue.len() && (hold.is_some() || at + 1 < queue.len())
+    }
+
     /// The node a move leads to. A terminal comes back closed.
     fn child(&self, parent: &Node, index: u16) -> Node {
         let queue = &self.view.as_ref().unwrap().queue;
@@ -251,9 +301,22 @@ impl<'a> Tree<'a> {
         let mut sent = parent.sent;
         sent.rotate_right(1);
         sent[0] = result.sent;
+        let at = parent.at + used as u8;
+        let lost = match self.ahead {
+            Ahead::Row20 | Ahead::SpawnButRow20 => core.topped_out(),
+            // Past the visible pieces nobody knows what is to spawn.
+            Ahead::Spawn => queue.get(at as usize).is_some_and(|&next| moves::spawn_row(&core.board, next, core.cleared).is_none()),
+        };
         // At the match's lock cap a live side draws: whether the opponent dies on that lock is not known.
-        let end = if core.topped_out() { Some(LOSS) } else if core.pieces >= MAX_LOCKS as u64 { Some(DRAW) } else { None };
-        Node { core, at: parent.at + used as u8, hold: held, sent, given: parent.given + result.sent, value: end.unwrap_or(0.0), closed: end.is_some(), visits: 0, out: 0, first: 0, count: 0 }
+        let end = if lost { Some(LOSS) } else if core.pieces >= MAX_LOCKS as u64 { Some(DRAW) } else { None };
+        let mut node = Node { core, at, hold: held, sent, given: parent.given + result.sent, value: end.unwrap_or(0.0), closed: end.is_some(), stuck: 0, visits: 0, out: 0, first: 0, count: 0 };
+        // Only on a board as high as this can every lock be too high. The next round begins with the loss of a side without a move.
+        if !node.closed && self.ahead != Ahead::Row20 && node.core.topped_out() && Self::both_known(queue, at as usize, held) {
+            let mut moves = Vec::new();
+            let outside = self.moves(&node, queue, &mut moves);
+            if moves.is_empty() { (node.stuck, node.value, node.closed) = (outside, LOSS, true) }
+        }
+        node
     }
 
     fn edges(&self, node: usize) -> &[Edge] {
@@ -312,9 +375,9 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// Runs visits until the network has to answer (true) or the move is chosen (false).
+    /// Runs visits until the network has to answer (true) or the move is chosen (false). False too when there is no move.
     pub fn advance(&mut self) -> bool {
-        if self.waiting() || self.chosen.is_some() || self.view.is_none() {
+        if self.waiting() || self.chosen.is_some() || self.no_move || self.view.is_none() {
             return self.waiting();
         }
         while self.pending.len() < self.rules.leaves as usize && self.visits + (self.pending.len() as u32) < self.rules.visits {
@@ -374,11 +437,19 @@ impl<'a> Tree<'a> {
             self.edges[edge].child = self.nodes.len() as u16;
             at = self.nodes.len();
             let closed = child.closed;
+            if child.stuck > 0 {
+                self.stuck += 1;
+                self.outside[1] += child.stuck;
+            }
             self.nodes.push(child);
             if !closed {
                 let (n, queue) = (&self.nodes[at], &self.view.as_ref().unwrap().queue);
-                legal(&n.core.board, queue, n.at as usize, n.hold, &mut leaf.legal);
-                assert!(!leaf.legal.is_empty() || n.at as usize >= queue.len(), "no legal move on a live board");
+                let outside = self.moves(n, queue, &mut leaf.legal);
+                // With a piece unknown that the side could play, the network's value stands, as past the visible pieces.
+                let unknown = leaf.legal.is_empty() && (n.at as usize) < queue.len();
+                assert!(!unknown || (self.ahead != Ahead::Row20 && !Self::both_known(queue, n.at as usize, n.hold)), "no legal move on a live board");
+                self.outside[1] += outside;
+                self.unknown += u32::from(unknown);
                 leaf.node = at as u32;
                 for &(node, edge) in &leaf.path {
                     self.nodes[node as usize].out += 1;

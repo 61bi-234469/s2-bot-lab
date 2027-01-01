@@ -40,6 +40,15 @@ export const DETAIL_METRICS = metricDefinitions([
   ["Inf DS", "infDs", 2],
 ]);
 
+/** The grid of a live match has the counts of the side's attack and garbage as well. */
+export const MATCH_DETAIL_METRICS = metricDefinitions([
+  ...DETAIL_METRICS,
+  ["ATK", "attack", 0],
+  ["CNL", "cancelled", 0],
+  ["SENT", "sent", 0],
+  ["RECV", "received", 0],
+]);
+
 /* The rate columns beside a field. The live match and the replay lead with
    the placement count; the single-player analysis field has no PCS column. */
 export const RATE_LEFT_WITH_PIECES = metricDefinitions([
@@ -74,8 +83,8 @@ const gaugeCache = new WeakMap();
 const miniSpecs = new Map();
 const frozenSignatures = new WeakMap();
 
-export function renderDetailMetrics(container, metrics) {
-  renderMetricRows(container, metrics, DETAIL_METRICS, detailCache, {
+export function renderDetailMetrics(container, metrics, definitions = DETAIL_METRICS) {
+  renderMetricRows(container, metrics, definitions, detailCache, {
     rowElement: "div",
     valueElement: "dd",
     termElement: "dt",
@@ -435,13 +444,48 @@ function shownInputOffset(value) {
     : "—";
 }
 
+/** RG / RG-CB (EXPERIMENTAL): how often the spike re-rank changed the core's move, and the time it added; "" on a side without it.
+ * `auto` (outside TTRM INPUT) is what PPS BAND AUTO made of it: "rg-cb-untimed", "unavailable" or "fallback" (src-js/match-rg-cb.mjs).
+ * `cached` is absent outside TTRM INPUT, where nothing is computed ahead. */
+function formatRgTooltip(rg) {
+  if (rg === null || typeof rg !== "object" || !Number.isFinite(rg.decisions)) return "";
+  const share = rg.decisions > 0 ? ` (${(100 * rg.changed / rg.decisions).toFixed(1)}%)` : "";
+  const wait = rg.decisions > 0 ? `${(rg.ms / rg.decisions).toFixed(1)}ms` : "—";
+  const reused = rg.cached === undefined ? "" : ` / 計算結果の再利用 ${rg.cached}回`;
+  const counterattack = rg.mode === "rg-cb" ? `（うち CB ${rg.cbChanged ?? 0}回 / CB 発動 ${rg.cbInvoked ?? 0}回）` : "";
+  const lines = rg.auto === undefined ? [] : [rg.auto === "rg-cb-untimed" ? untimedBandText(rg.perMoveBudget)
+    : rg.auto === "fallback" ? bandFallbackText(rg.fallback) : BAND_UNAVAILABLE_TEXT];
+  if (rg.auto !== "unavailable") lines.push(`${rg.mode === "rg-cb" ? "RG-CB" : "RG"}（実験的）: 判断 ${rg.decisions}回 / 手を変えた ${rg.changed}回${share}${counterattack} / 待ち 平均 ${wait}${reused}`);
+  // Without the form only the side's own PER-MOVE BUDGET still counts.
+  if (rg.auto !== "unavailable" || rg.perMoveBudget?.half + rg.perMoveBudget?.same + rg.perMoveBudget?.double > 0) lines.push(...perMoveBudgetLines(rg.perMoveBudget));
+  return lines.join("\n");
+}
+/** PER-MOVE BUDGET (present only while it is on): the per-move limits the core's searches took. */
+function perMoveBudgetLines(perMove) {
+  if (!perMove || typeof perMove !== "object" || !Number.isFinite(perMove.half)) return [];
+  return [`PER-MOVE BUDGET: 探索 ${perMove.half + perMove.same + perMove.double}回 / 半分 ${perMove.half} / そのまま ${perMove.same} / 2倍 ${perMove.double}`];
+}
+// PPS BAND AUTO in the tooltip: `atTurn` counts the pieces placed before the first move without RG-CB.
+const untimedBandText = (perMove) => `PPS BAND AUTO: 1 手の時間を数えない対局 → RG-CB（実験的）${perMove ? "+ PER-MOVE BUDGET " : ""}の動き`;
+const BAND_UNAVAILABLE_TEXT = "PPS BAND AUTO: RG-CB の探索を起動できなかったため、この対局は OFF のときと同じ動きです";
+const bandFallbackText = (fallback) =>
+  `PPS BAND AUTO: RG-CB の探索が対局の途中で失敗したため、${Number.isSafeInteger(fallback?.atTurn) ? `${fallback.atTurn + 1} 手目から` : "途中から"} OFF のときと同じ動きに切り替えました`;
+
+/** What a side's tooltip is made from, null on a person's side. Outside TTRM INPUT a side has no input execution, only what RG-CB
+ * (EXPERIMENTAL) did on it (`rg`, present while it plays there). */
+export function inputExecutionSource(bot) {
+  return bot.type === "human" ? null : bot.inputExecution ?? (bot.rg ? { matchRg: bot.rg } : null);
+}
+
 /**
- * Keep the input execution details available from the compact ATK readout.
+ * Keep the input execution details available from the tooltip of a side's name.
  * The match view owns the data, while this formatter keeps the tooltip's
  * labels and missing-value behavior in one small, testable display helper.
+ * `{ matchRg }` is a side outside TTRM INPUT, where only the RG-CB counts exist.
  */
 export function formatInputExecutionTooltip(inputExecution) {
   if (inputExecution === null || typeof inputExecution !== "object") return "";
+  if (Object.hasOwn(inputExecution, "matchRg")) return formatRgTooltip(inputExecution.matchRg);
   const lines = [
     `入力計画と接地: 計画 ${shownInputCount(inputExecution.plannedLocks)}手 / 代替 ${shownInputCount(inputExecution.fallbackLocks)}手 / 自然接地 ${shownInputCount(inputExecution.naturalLocks)}手`,
     `公開状態の不一致 ${shownInputCount(inputExecution.publicStateMismatches)}回 / 遅延応答 ${shownInputCount(inputExecution.lateResponses)}回 / 再計画 ${shownInputCount(inputExecution.replans)}回`,
@@ -461,6 +505,8 @@ export function formatInputExecutionTooltip(inputExecution) {
     lines.push(`次候補選択 / 経路判定: ${rate(counts.fallback, decisions)}`);
     lines.push(`経路未発見 ${counts.notFound}回 / 予測失効 ${counts.stale}回`);
     lines.push(`PPS期限超過 / PPS有効接地: ${rate(inputExecution.deadlineExceededLocks, inputExecution.pacedLocks)}`);
+    // Before the frame the pace asks for, whatever the reason; CRISIS PACE's own early locks have their row below.
+    if (Number.isFinite(inputExecution.earlyLocks)) lines.push(`PPS期限より早い接地 / PPS有効接地: ${rate(inputExecution.earlyLocks, inputExecution.pacedLocks)}`);
   }
   // FRESH INCOMING: plans dropped and decided again because the incoming rows changed (present only while ON).
   if (Number.isFinite(inputExecution.incomingRedecisions)) {
@@ -476,8 +522,9 @@ export function formatInputExecutionTooltip(inputExecution) {
   if (typeof inputExecution.ppsBandAuto === "string") {
     lines.push(inputExecution.ppsBandAuto === "rg-cb-fresh" ? "PPS BAND AUTO: PPS LIMIT 1 以下 → RG-CB（実験的）+ FRESH INCOMING の動き"
       : inputExecution.ppsBandAuto === "rg-cb" ? "PPS BAND AUTO: PPS LIMIT 1 より大きく 10 以下 → RG-CB（実験的）の動き"
-      : inputExecution.ppsBandAuto === "unavailable" ? "PPS BAND AUTO: RG-CB の探索を起動できなかったため、この対局は OFF のときと同じ動きです"
-      : inputExecution.ppsBandAuto === "fallback" ? `PPS BAND AUTO: RG-CB の探索が対局の途中で失敗したため、${Number.isSafeInteger(inputExecution.ppsBandFallback?.atTurn) ? `${inputExecution.ppsBandFallback.atTurn + 1} 手目から` : "途中から"} OFF のときと同じ動きに切り替えました`
+      : inputExecution.ppsBandAuto === "rg-cb-untimed" ? untimedBandText(inputExecution.perMoveBudget)
+      : inputExecution.ppsBandAuto === "unavailable" ? BAND_UNAVAILABLE_TEXT
+      : inputExecution.ppsBandAuto === "fallback" ? bandFallbackText(inputExecution.ppsBandFallback)
       : "PPS BAND AUTO: この設定では働きません");
   }
   // CRISIS PACE (present only where it applies): early locks and banked frames.
@@ -485,11 +532,7 @@ export function formatInputExecutionTooltip(inputExecution) {
   if (crisisPace && typeof crisisPace === "object" && Number.isFinite(crisisPace.earlyLocks)) {
     lines.push(`CRISIS PACE: 早めに置いた手 ${crisisPace.earlyLocks}回（計 ${crisisPace.earlyFrames}F） / 貯めた時間 計 ${crisisPace.savedFrames}F`);
   }
-  // PER-MOVE BUDGET (present only while ON): the per-move limits the core's searches took.
-  const perMove = inputExecution.perMoveBudget;
-  if (perMove && typeof perMove === "object" && Number.isFinite(perMove.half)) {
-    lines.push(`PER-MOVE BUDGET: 探索 ${perMove.half + perMove.same + perMove.double}回 / 半分 ${perMove.half} / そのまま ${perMove.same} / 2倍 ${perMove.double}`);
-  }
+  lines.push(...perMoveBudgetLines(inputExecution.perMoveBudget));
   // REAL SPAWN: present only while ON.
   if (inputExecution.realSpawn === true) lines.push("REAL SPAWN: 実際の出現位置から探索しています");
   // The experimental network bot (present only on its side): how it computes, what its searches came to, and the pieces it left to gravity.
@@ -500,18 +543,13 @@ export function formatInputExecutionTooltip(inputExecution) {
     const { hold = 0, unplayable = 0, candidates = 0, unreached = 0 } = network.noInput ?? {};
     lines.push(`網（実験）: 方式 ${network.backend} / 先読み ${network.moves}回 / 訪問 ${mean} / 時間 平均 ${thought} / 時間で打ち切り ${network.timeCuts}回`);
     lines.push(`網（実験）: 入力なし ${hold + unplayable + candidates + unreached}回（届く置き場所なし ${unreached} / 扱えない盤面 ${unplayable} / 候補なし ${candidates} / HOLD 使用済み ${hold}） / 取り消し ${network.cancelled}回 / 相手を仮定 ${network.assumedScreens}回`);
+    if (Number.isFinite(network.timeShortened)) lines.push(`網（実験）: 自然接地に合わせて先読みを短くした回数 ${network.timeShortened}回`);
+    const { searching = 0, planning = 0, lapsed = 0, noMove = 0, unreached: unreachable = 0, other = 0 } = network.noKeyLocks ?? {};
+    const noKey = searching + planning + lapsed + noMove + unreachable + other;
+    if (noKey > 0) lines.push(`網（実験）: 入力なしの自然接地 ${noKey}回（先読みの答え待ち ${searching} / 経路の計画中 ${planning} / 計画が間に合わず失効 ${lapsed} / 置ける手なし ${noMove} / 届く置き場所なし ${unreachable} / その他 ${other}）`);
   }
-  // RG / RG-CB (EXPERIMENTAL): how often the spike re-rank changed the core's move, and the time it added.
-  const rg = inputExecution.rg;
-  if (rg && typeof rg === "object" && Number.isFinite(rg.decisions)) {
-    const share = rg.decisions > 0 ? ` (${(100 * rg.changed / rg.decisions).toFixed(1)}%)` : "";
-    const wait = rg.decisions > 0 ? `${(rg.ms / rg.decisions).toFixed(1)}ms` : "—";
-    if (rg.mode === "rg-cb") {
-      lines.push(`RG-CB（実験的）: 判断 ${rg.decisions}回 / 手を変えた ${rg.changed}回${share}（うち CB ${rg.cbChanged ?? 0}回 / CB 発動 ${rg.cbInvoked ?? 0}回） / 待ち 平均 ${wait} / 計算結果の再利用 ${rg.cached}回`);
-    } else {
-      lines.push(`RG（実験的）: 判断 ${rg.decisions}回 / 手を変えた ${rg.changed}回${share} / 待ち 平均 ${wait} / 計算結果の再利用 ${rg.cached}回`);
-    }
-  }
+  const rg = formatRgTooltip(inputExecution.rg);
+  if (rg !== "") lines.push(rg);
   if (fallback === null || typeof fallback !== "object") return lines.join("\n");
 
   const candidate = fallback.preferredCandidate ?? {};

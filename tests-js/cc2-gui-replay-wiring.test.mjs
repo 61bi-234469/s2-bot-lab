@@ -232,7 +232,7 @@ test("a swap redraws both detail grids and CLEAR takes the results away", () => 
   const elements = Object.fromEntries(["left", "right"].flatMap((side) =>
     ["name", "result", "cause", "metrics-name"].map((part) => [`replay-${side}-${part}`, cell()])));
   const context = vm.createContext({ elements, ir: null, roundIndex: 0, selfId: "a",
-    lastRenderedIndex: { left: 45, right: 45 }, renderRounds() {}, renderMarkers() {} });
+    lastRenderedIndex: { left: 45, right: 45 }, renderRounds() {}, renderMarkers() {}, renderEvaluation() {} });
   for (const name of ["currentRound", "selfPlayer", "opponentPlayer", "renderSideHeading", "renderRoundView"]) {
     vm.runInContext(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], context);
   }
@@ -244,7 +244,7 @@ test("a swap redraws both detail grids and CLEAR takes the results away", () => 
     assert.equal(elements[`replay-${side}-cause`].textContent, "");
   }
   for (const name of ["clearReplay", "fail"]) {
-    assert.match(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], /ir = null;[\s\S]*renderRoundView\(\)/, name);
+    assert.match(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], /ir = null;\n  evaluations = null;[\s\S]*renderRoundView\(\)/, name);
     assert.match(replayView.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, "m"))[0], /renderFileState\(\)/,
       `${name} empties the boards with the names`);
   }
@@ -409,9 +409,8 @@ test("human input rendering uses one guarded microtask", () => {
 
 test("the deck exports through one button whose format follows the execution path", () => {
   // The save and replay actions share the secondary controls under the boards.
-  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-export-message"'));
+  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-key-line"'));
   assert.equal([...controls.matchAll(/class="match-save-button"/g)].length, 1, "the deck must offer exactly one save button");
-  assert.ok(controls.indexOf('id="match-reset"') < controls.indexOf('id="match-save-replay"'));
   assert.ok(!ids.has("match-save-ttrm"), "a second format-specific export button must not come back");
   assert.match(app, /elements\["match-save-replay"\]\.addEventListener\("click", \(\) => \{\s*if \(elements\["match-save-replay"\]\.getAttribute\("aria-disabled"\) === "true"\) return;\s*saveMatchExport\(\);/);
 
@@ -424,13 +423,13 @@ test("the deck exports through one button whose format follows the execution pat
 
   // A failed save has to report on the line that announced it, or the saving
   // notice would be left standing.
-  assert.equal([...app.matchAll(/setMatchExportMessage\("failed"/g)].length, 3,
-    "both save paths and the REPLAY handoff must report their own failure");
+  assert.equal([...app.matchAll(/setMatchExportMessage\("failed"/g)].length, 4,
+    "both save paths, the text report and the REPLAY handoff must report their own failure");
 });
 
 test("REPLAY opens the finished rounds of the current match in the replay tab", async () => {
   // SAVE and REPLAY share the right end of the transport.
-  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-export-message"'));
+  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-key-line"'));
   const actions = controls.slice(controls.indexOf('class="match-export-actions'));
   assert.ok(actions.indexOf('id="match-save-replay"') < actions.indexOf('id="match-open-replay"'));
   assert.match(app, /elements\["match-open-replay"\]\.addEventListener\("click", \(\) => \{\s*if \(elements\["match-open-replay"\]\.getAttribute\("aria-disabled"\) === "true"\) return;\s*openMatchReplay\(\);/);
@@ -439,7 +438,7 @@ test("REPLAY opens the finished rounds of the current match in the replay tab", 
   // INPUT rounds take the same .ttrm import a saved file does; the legacy path
   // hands over the synthetic ReplayIR that saving .json writes.
   assert.match(open, /if \(selectedExportFormat\(\) === "ttrm"\)[\s\S]*openReplayFile\(new File\(/);
-  assert.match(open, /openReplayDocument\(replay, name\)/);
+  assert.match(open, /openReplayDocument\(replay, name, \{ evaluations \}\)/);
   assert.match(open, /if \(matchRoundFinalization !== null\) await matchRoundFinalization/);
 
   // The size cap mirrors the importer's, and a long series keeps its latest rounds.
@@ -484,6 +483,9 @@ test("REPLAY opens the finished rounds of the current match in the replay tab", 
   }
   assert.deepEqual([keys.played, keys.stepped], [4, 3]);
   assert.equal(press("Space", new Element("input")), false, "other fields keep their keys");
+  assert.equal(press("Space", new Element(".metrics-scope")), false, "詳細指標 / グラフ is pressed with it");
+  assert.equal(press("ArrowRight", new Element(".metrics-scope")), true);
+  assert.deepEqual([keys.played, keys.stepped], [4, 4]);
 
   // A picked file that finishes reading after the handoff must not replace it.
   const importFile = replayView.slice(replayView.indexOf("async function importFile"), replayView.indexOf("function fail("));
@@ -494,7 +496,7 @@ test("each match setting group names the execution path it belongs to", () => {
   const settings = markup.slice(markup.indexOf('class="match-settings"'), markup.indexOf('class="match-fields"'));
   assert.deepEqual([...settings.matchAll(/data-scope="([a-z]+)"/g)].map((match) => match[1]),
     ["execution", "both"]);
-  for (const id of ["match-execution-note", "match-legacy-note", "match-legacy-settings",
+  for (const id of ["match-execution-note", "match-realtime-settings", "match-legacy-note", "match-legacy-settings",
     "match-turn-settings", "match-turn-match", "match-turn-order", "match-turn-note",
     "match-handicap-settings", "match-handicap-note", "match-stall-lock-note"])
     assert.ok(ids.has(id), id);
@@ -511,14 +513,21 @@ test("each match setting group names the execution path it belongs to", () => {
   assert.ok(humanSettings.indexOf('id="match-handicap-garbage"') <
     humanSettings.indexOf('id="match-stall-lock"'), "the initial garbage comes before the stall rule");
   assert.doesNotMatch(settings, /match-turn-settings|match-handicap-settings|match-handicap-scope-note/);
-  assert.ok(settings.indexOf('id="match-ttrm-compatible"') < settings.indexOf('id="match-legacy-settings"'));
-  const legacy = settings.slice(settings.indexOf('id="match-legacy-settings"'), settings.indexOf('id="match-legacy-note"'));
-  assert.match(legacy, /LEGACY ONLY/, "the nested legacy rows keep their own label");
+  // One labelled pull-down, real time first and selected; the page as shipped shows the real-time settings alone.
+  const path = settings.match(/<label class="path-setting">実行方式\s*<select id="match-path" aria-describedby="match-execution-note">([\s\S]*?)<\/select>/);
+  assert.ok(path !== null);
+  assert.deepEqual([...path[1].matchAll(/<option value="(\w+)"[^>]*?( selected)?>([^<]+)</g)].map(([, value, selected, label]) => [value, selected !== undefined, label]),
+    [["ttrm", true, "実時間 .ttrm"], ["json", false, "固定探索 .json"]]);
+  assert.match(settings, /<input id="match-ttrm-compatible" type="checkbox" checked hidden>/);
+  const blocks = ["match-path", "match-realtime-settings", "match-time-progression", "match-no-gravity", "match-legacy-settings",
+    "match-fair-comparison", "match-pre-lock-preview", "match-count"].map((id) => settings.indexOf(`id="${id}"`));
+  assert.ok(blocks.every((at, index) => at > (blocks[index - 1] ?? 0)), "each setting stands in the block of its path");
+  assert.match(settings, /id="match-realtime-settings">/);
+  assert.match(settings, /id="match-legacy-settings" hidden>/);
   assert.match(markup.slice(markup.indexOf('id="bot-settings-dialog"'), markup.indexOf('id="help-dialog"')),
     /value="cancel" formmethod="dialog" formnovalidate/, "CANCEL must not be blocked by a live match-rule field");
 
   const notes = app.slice(app.indexOf("function renderExecutionScopeNotes"), app.indexOf("function syncMaxTurnsControl"));
-  assert.match(notes, /elements\["match-legacy-settings"\]\.dataset\.inactive = String\(inputMode\)/);
   assert.doesNotMatch(notes, /match-handicap-settings.*dataset\.inactive|match-turn-settings.*dataset\.inactive/s);
   assert.doesNotMatch(notes, /match-handicap-scope-note|LEFT BOT に You \(1P\)/);
   // The scope has to be stated while the group is still usable, so no branch of
@@ -537,15 +546,18 @@ test("the settings row opens and closes as one, and its bar keeps the values", (
   const notes = app.slice(app.indexOf("function renderExecutionScopeNotes"), app.indexOf("function syncMaxTurnsControl"));
   assert.match(notes, /elements\["match-settings-state"\]\.textContent = matchSettingsStateText\(inputMode\)/);
   const sheet = inside.slice(0, inside.indexOf("</details>"));
-  for (const id of ["match-settings-state", "match-path-ttrm", "match-path-json"]) {
+  for (const id of ["match-settings-state", "match-path"]) {
     assert.ok(sheet.includes(`id="${id}"`), id);
   }
-  assert.ok(inside.slice(inside.indexOf("</details>")).includes('id="match-run"'));
+  // One row starts, stops, steps and ends the match. Ending it drops the unsaved rounds, so it is the farthest from the run button.
+  const row = inside.slice(inside.indexOf("</details>"));
+  const order = ["match-reset", "match-restart-game", "match-step", "match-run"].map((id) => row.indexOf(`id="${id}"`));
+  assert.ok(order.every((at, index) => at > (order[index - 1] ?? 0)), String(order));
   assert.equal(markup.match(/id="match-run"/g).length, 1);
   // The changing status belongs after the fields so it cannot push them down.
-  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-export-message"'));
+  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-key-line"'));
   assert.ok(markup.indexOf('class="match-controls"') > markup.indexOf('id="match-right-field"'));
-  assert.ok(controls.includes('id="match-strip"'));
+  for (const id of ["match-strip", "match-export-message"]) assert.ok(controls.includes(`id="${id}"`), id);
   assert.doesNotMatch(notes, /`ターン勝負|`初期ガベージ|`ストール判定/);
   assert.match(app, /elements\["human-match-rules"\]\.addEventListener\("change", syncHumanMatchRuleSummary\)/);
   // A closed row must not take its state with it, so every control refreshes it.

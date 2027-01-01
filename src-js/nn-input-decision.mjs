@@ -42,11 +42,13 @@ export function networkAnswerForm(answer, takenBack) {
  * choice (`move`) comes first and is not always the first of those: with one legal move, or when every move loses, it is
  * chosen without them. A move the engine cannot lock is left out and counted. HOLD or not, and another spin of the same pose,
  * are moves of their own to the search but one candidate to the planner: the earlier one stays. `witness` is the first
- * candidate as the search chose it, with its HOLD and its last turn; null when no candidate is left.
+ * candidate as the search chose it, with its HOLD and its last turn; null when no candidate is left. `lastWasClear` is that of
+ * the question (`matchRequest`): where a blocked piece spawns depends on it.
  */
-export function networkMoves({ move, ranking }, decision) {
+export function networkMoves({ move, ranking }, decision, lastWasClear) {
   if (!index(move) || !Array.isArray(ranking) || !ranking.every(index)) throw malformed("the move and the order of the others");
   const state = { ...guiStateToCanonical(decisionStateToSyntheticGui(decision)), rulesetId: decision.rulesetId }, rules = resolvePlacementRules(state.rulesetId);
+  state.movement.lastWasClear = lastWasClear;
   const locks = new Map(), seen = new Set(), moves = [];
   let witness = null, skipped = 0;
   for (const candidate of [move, ...ranking.filter((other) => other !== move)]) {

@@ -69,6 +69,10 @@ const sharedBrowserModules = [
   "src-js/replay/replay-ir-validation.mjs",
   "src-js/replay/replay-opponent-screen.mjs",
   "src-js/opponent-screen-observation.mjs",
+  // The text report of a match and the network bot's notices, modules of the page itself that app.mjs imports.
+  "cc2-gui/match-report.mjs",
+  "cc2-gui/evaluation-graph.mjs",
+  "cc2-gui/nn-notice.mjs",
 ];
 const fixedAssets = [
   ".gitattributes",

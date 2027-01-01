@@ -224,6 +224,55 @@ test(`champion INPUT ${rerankMismatch ? 'falls back on rerank mismatch' : 'reran
   await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
 });
 
+// PPS BAND AUTO's untimed form searches with the PER-MOVE BUDGET keys. When its RG-CB fails the side goes on without them, and the core
+// refuses to rerank the search it made with them: the piece is then searched again and the round goes on.
+test('a turn match whose PPS BAND AUTO form fails searches again, without its keys, when the incoming rows of that piece change', async t => {
+  const tick = Engine.prototype.tick;
+  let receiver;
+  t.mock.method(Engine.prototype, 'tick', function(events) {
+    if (events.some(event => event.type === 'ige' && event.data.type === 'target' && event.data.data.targets[0] === 1)) receiver = this;
+    const extra = this === receiver && this.frame === 0 ? [
+      { frame: 0, type: 'ige', data: { type: 'interaction', data: { type: 'garbage', amt: 4, size: 1, iid: 1, gameid: 1, ackiid: 0 } } },
+      { frame: 0, type: 'ige', data: { type: 'interaction_confirm', data: { type: 'garbage', iid: 1, gameid: 1, frame: 0 } } }] : [];
+    return tick.call(this, [...events, ...extra]);
+  });
+  const searched = [], reranked = [], ahead = [];
+  const budgeted = ({ execution }) => execution.weightOverrides.budget_gap_t4 !== undefined;
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, championRgSpikeFactory: async () => ({ request: () => assert.fail('no root child values, no spike search'), close: async () => {} }), runtime: {
+    propose: () => assert.fail('the champion never asks a CC2 proposal process'),
+    // An answer without root child values is a failure of RG-CB.
+    decideF14: async ({ request }) => { searched.push(request); return fakeCoreDecision(request, 0); },
+    rerankF14: async ({ request }) => {
+      reranked.push(request);
+      return JSON.stringify(request.execution) === JSON.stringify(searched.at(-1).execution) ? fakeCoreDecision(request, 0)
+        : { status: 'unsupported', reason: 'unsupported-version-model-or-profile', profileId: request.execution.profileId };
+    },
+    speculateF14: async ({ request }) => { ahead.push(request); return fakeCoreDecision(request, 0); },
+    // No plan is found before the rows are due, so the piece waits for them.
+    resolveInput: async payload => payload.request.decision.incoming.dueThisLockRows === 0 ? { status: 'stale' } : resolveInputJob(payload),
+    closeSessions: async () => {},
+  } });
+  const { status, body: started } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: {
+    left: 'human', right: 'cc2-s2-champion', seed: 42, maxTurns: null, turnMatch: { enabled: true, order: 'bot-first' } } });
+  assert.equal(status, 200, JSON.stringify(started));
+  assert.equal(started.bots[1].inputExecution.ppsBandAuto, 'rg-cb-untimed');
+  let view = started;
+  for (let frame = 1; frame <= 400 && view.bots[1].stats.turns === 0; frame++) {
+    const result = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId: started.sessionId, frame } });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    view = result.body;
+    await flush();
+  }
+  assert.equal(view.bots[1].stats.turns, 1);
+  assert.equal(view.bots[1].inputExecution.ppsBandAuto, 'fallback');
+  const first = searched.filter(({ selector }) => selector.time.piecesPlaced === 0);
+  assert.deepEqual(first.map(budgeted), [true, false]);
+  assert.ok(first[1].selector.incoming.dueThisLockRows > 0);
+  assert.equal(reranked.some(({ selector }) => selector.time.piecesPlaced === 0), false);
+  // The search of the next piece that the failed move had prepared has the keys the side gave up: it is not started.
+  assert.equal(ahead.some(budgeted), false);
+});
+
 test('champion INPUT answers a speculation hit from the rerank without a fresh search', async () => {
   const fresh = [];
   const reranks = [];
@@ -256,6 +305,59 @@ test('champion INPUT answers a speculation hit from the rerank without a fresh s
   assert.equal(count('rerank'), execution.championReranks);
   assert.equal(reranks.length, count('speculation') + count('rerank'));
   await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
+});
+
+// The evaluation graph. Every search values its position by the turn, and by whether it ran ahead; a rerank reports no values.
+test('a champion round started with the evaluation graph asks every search for its values and keeps those of the search that served each piece', async () => {
+  const play = async (extra, { knows = true } = {}) => {
+    const requests = [], served = new Map(), points = new Map();
+    const searched = (request, ahead) => {
+      if (!knows && request.diagnostics !== undefined) return { status: 'error', reason: 'invalid-input' };
+      const decision = fakeCoreDecision(request, 0);
+      return request.diagnostics === undefined ? decision : { ...decision, diagnostics: { ...decision.diagnostics, rootChildValues: {
+        schema: 'cc2-s2-root-child-values/1', draws: 1, children: [{ identity: decision.selectedIdentity, value: -(request.selector.time.piecesPlaced + 1) - (ahead ? 0.5 : 0), draws: 1 }] } } };
+    };
+    const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: {
+      propose: () => assert.fail('the champion never asks a CC2 proposal process'),
+      decideF14: async ({ request }) => { requests.push(['fresh', request]); return searched(request, false); },
+      speculateF14: async ({ request }) => { requests.push(['ahead', request]); return searched(request, true); },
+      rerankF14: async ({ request }) => { requests.push(['rerank', request]); return fakeCoreDecision(request, 0); },
+      resolveInput: async payload => resolveInputJob(payload),
+      closeSessions: async () => {},
+    }, championDecisionAudit: (id, { request, source }) => {
+      // A rerank of the same piece keeps the values of the search before it.
+      if (source !== 'rerank') served.set(request.selector.time.piecesPlaced + 1, source === 'speculation');
+    } });
+    const { status, body: started } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: {
+      left: 'human', right: 'cc2-s2-champion', rightParameters: { ppsBandAutoEnabled: false }, seed: 42, maxTurns: null, ...extra } });
+    assert.equal(status, 200, JSON.stringify(started));
+    let view = started;
+    for (let frame = 1; frame <= 2000 && view.bots[1].inputExecution.championSpeculationHits < 3; frame++) {
+      const result = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId: started.sessionId, frame } });
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      view = result.body;
+      for (let i = 0; i < 3; i++) await flush();
+      for (const point of view.bots[1].evaluation.points) points.set(point[0], point);
+    }
+    await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
+    return { requests, served, points, view };
+  };
+  const plain = await play({}), graphed = await play({ evaluationGraph: true });
+  assert.ok(plain.requests.length > 0 && plain.requests.every(([, request]) => !Object.hasOwn(request, 'diagnostics')));
+  assert.deepEqual([plain.points.size, plain.view.bots[1].evaluation.missing], [0, 'not-asked']);
+  // The same searches in the same order, each with the flag and nothing else new.
+  assert.deepEqual(graphed.requests.map(([kind, { diagnostics, ...request }]) => [kind, diagnostics, request]),
+    plain.requests.map(([kind, request]) => [kind, { rootChildValues: true }, request]));
+  assert.ok(['fresh', 'ahead', 'rerank'].every(kind => graphed.requests.some(([asked]) => asked === kind)));
+  assert.ok([...graphed.served.values()].filter(Boolean).length >= 2 && graphed.points.size >= 3);
+  for (const [turn, , value] of graphed.points.values()) assert.equal(value, -turn - (graphed.served.get(turn) ? 0.5 : 0));
+  assert.deepEqual([...graphed.points.keys()], Array.from({ length: graphed.points.size }, (_, index) => index + 1));
+  assert.ok(graphed.served.size - graphed.points.size <= 1, 'every accepted decision but one of the last frame has a point');
+  // A core that does not know the flag refuses it once, and plays the same round without a line.
+  const old = await play({ evaluationGraph: true }, { knows: false }), [[kind, { diagnostics, ...first }], ...rest] = old.requests;
+  assert.deepEqual([kind, diagnostics, first], ['fresh', { rootChildValues: true }, plain.requests[0][1]]);
+  assert.deepEqual(rest, plain.requests);
+  assert.deepEqual([old.points.size, old.view.bots[1].evaluation.missing], [0, 'refused']);
 });
 
 test('champion INPUT treats a core with no legal placement as no controller input', async () => {
@@ -1607,5 +1709,177 @@ test(`crisis pace ${label}: the frames the champion locks at`, async t => {
   // A lock at the frame crisis pace aimed at is not late.
   assert.equal(stats.deadlineExceededLocks, 0);
   assert.equal(stats.pacedLocks, 3);
+  // Nor is it early, where that frame lies before the nominal deadline.
+  assert.equal(stats.earlyLocks, 0);
   await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
+});
+
+// NO GRAVITY (`naturalGravity: false` in the start body): no piece of either side falls or locks by itself.
+const noGravity = { naturalGravity: false };
+/** One frame a step, each worker answer taken before the next; `inputs(frame)` are the player's keys. */
+async function playFrames(handlers, body, frames, { inputs = () => [], until = () => false } = {}) {
+  const start = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: { ...config, ...body } });
+  assert.equal(start.status, 200, JSON.stringify(start.body));
+  let view = start.body;
+  const locks = [];
+  for (let frame = 0; frame < frames && !view.outcome.complete && !until(view); frame++) {
+    const step = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: {
+      sessionId: start.body.sessionId, frame: frame + 1, inputs: inputs(frame) } });
+    assert.equal(step.status, 200, JSON.stringify(step.body));
+    view = step.body;
+    if (view.bots[1].stats.turns > locks.length) locks.push(view.bots[1].lastLock.frame);
+    for (let i = 0; i < 3; i++) await flush();
+  }
+  return { view, locks, sessionId: start.body.sessionId };
+}
+
+test('NO GRAVITY reaches the round: a piece left alone stays, and the record exists only while it applies', async () => {
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: {
+    propose: async () => new Promise(() => {}), resolveInput: () => assert.fail('no proposal is pending'), closeSessions: async () => {} } });
+  const still = await playFrames(handlers, noGravity, 1500);
+  assert.equal(still.view.config.naturalGravity, false);
+  assert.deepEqual(still.view.bots.map(bot => bot.stats.turns), [0, 0]);
+  assert.deepEqual(still.view.turnMatch.enabled, false);
+  assert.equal(still.view.pacing.authority, 'realtime-input');
+  const falling = await playFrames(handlers, {}, 1500);
+  assert.equal(Object.hasOwn(falling.view.config, 'naturalGravity'), false);
+  assert.ok(falling.view.bots.every(bot => bot.stats.turns >= 1), 'the default round still locks by itself');
+  // Sending the default, and a turn match (without gravity anyway), leave the record as it is without the setting.
+  for (const [extra, same] of [[{ naturalGravity: true }, {}], [{ ...noGravity, turnMatch: { enabled: true, order: 'bot-first' } }, { turnMatch: { enabled: true, order: 'bot-first' } }]]) {
+    assert.deepEqual((await playFrames(handlers, extra, 0)).view.config, (await playFrames(handlers, same, 0)).view.config);
+  }
+  const invalid = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: { ...config, naturalGravity: 'off' } });
+  for (const value of [null, 0]) {
+    const refused = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: { ...config, naturalGravity: value } });
+    assert.equal(refused.status, 409);
+    assert.match(refused.body.error, /NO GRAVITY/);
+  }
+  assert.equal(invalid.status, 409);
+  assert.match(invalid.body.error, /NO GRAVITY/);
+});
+
+// Columns 3-6 are so high that a piece comes out on the stack; the bot of `leftSidePlayer` places at the open left side.
+const spawnStack = height => Array.from({ length: height * 4 }, (_, index) => [3 + index % 4, Math.floor(index / 4)]);
+const leftSidePlayer = cells => createGuiInputMatchHandlers({ now: () => 0, initialGarbageById: { right: cells }, runtime: {
+    propose: async ({ state }) => {
+      const symbol = state.queue[0];
+      const piece = new Tetromino({ symbol: symbol.toLowerCase(), initialRotation: 0, boardHeight: 20, boardWidth: 10 });
+      piece.x = 0;
+      piece.y = 10;
+      piece.y -= Math.min(...piece.absoluteBlocks.map(([, y]) => y));
+      while (piece.absoluteBlocks.some(([x, y]) => state.board[y]?.[x] != null)) piece.y++;
+      return { moves: [canonicalPlacementToGuiMove({ piece: symbol, rotation: 'spawn', x: 0,
+        y: piece.y - (symbol === 'I' ? 3 : symbol === 'O' ? 1 : 2), usedHold: false,
+        rotationEvidence: { lastInputWasRotation: false, kickIndex: null, kickId: null, kickOffset: null } })] };
+    },
+    resolveInput: async payload => resolveInputJob(payload), closeSessions: async () => {} } });
+
+test('NO GRAVITY: a paced bot locks on its deadlines on a stack where gravity locks it earlier', async () => {
+  const play = body => playFrames(leftSidePlayer(spawnStack(19)),
+  // 0.2 PPS: 300 frames a piece, more than the 120 that one forecast reaches.
+  { ...body, rightParameters: { pps: 0.2 } }, 700, { until: view => view.bots[1].stats.turns >= 2 });
+  const still = await play(noGravity);
+  assert.deepEqual(still.locks, [300, 600]);
+  const stats = still.view.bots[1].inputExecution;
+  assert.deepEqual([stats.plannedLocks, stats.naturalLocks, stats.pacedLocks, stats.deadlineExceededLocks], [2, 0, 2, 0]);
+  const falling = await play({});
+  assert.ok(falling.locks[0] < 300, `gravity locks the same piece early, at frame ${falling.locks[0]}`);
+});
+
+test('a lock before the PPS deadline is counted, whether keys or gravity made it, and one at the deadline or without a pace is not', async () => {
+  const play = async (handlers, rightParameters, turns) => {
+    const { locks, view } = await playFrames(handlers, { rightParameters }, 400, { until: ({ bots }) => bots[1].stats.turns >= turns });
+    const { plannedLocks, naturalLocks, pacedLocks, deadlineExceededLocks, earlyLocks } = view.bots[1].inputExecution;
+    return { locks, counted: { plannedLocks, naturalLocks, pacedLocks, deadlineExceededLocks, earlyLocks } };
+  };
+  const high = await play(leftSidePlayer(spawnStack(20)), { pps: 1 }, 1);
+  assert.ok(high.locks[0] < 60, `frame ${high.locks[0]}`);
+  assert.deepEqual(high.counted, { plannedLocks: 1, naturalLocks: 0, pacedLocks: 1, deadlineExceededLocks: 0, earlyLocks: 1 });
+  const ordinary = await play(leftSidePlayer([]), { pps: 1 }, 3);
+  assert.deepEqual(ordinary.locks, [60, 120, 180]);
+  assert.deepEqual(ordinary.counted, { plannedLocks: 3, naturalLocks: 0, pacedLocks: 3, deadlineExceededLocks: 0, earlyLocks: 0 });
+  const unpaced = await play(leftSidePlayer(spawnStack(20)), { ppsEnabled: false }, 1);
+  assert.deepEqual(unpaced.counted, { plannedLocks: 1, naturalLocks: 0, pacedLocks: 0, deadlineExceededLocks: 0, earlyLocks: 0 });
+  // Without an answer gravity locks the piece.
+  const idle = await play(createGuiInputMatchHandlers({ now: () => 0, initialGarbageById: { right: spawnStack(20) }, runtime: {
+    propose: () => new Promise(() => {}), resolveInput: () => assert.fail('no proposal'), closeSessions: async () => {} } }), { pps: 1 }, 1);
+  assert.deepEqual(idle.counted, { plannedLocks: 0, naturalLocks: 1, pacedLocks: 1, deadlineExceededLocks: 0, earlyLocks: 1 });
+});
+
+// What leaves a bot without input: CC2's searched empty answer, a path search that ran out of its budget, and the F14
+// core's empty answer, here decided on the rows that are due only by the deadline.
+const noInput = {
+  'a searched empty answer': { runtime: { propose: async () => { throw searchedEmpty(); }, resolveInput: () => assert.fail('nothing to resolve') } },
+  'a path budget that ran out': { runtime: { propose: async ({ state }) => ({ moves: [spawnMove(state)] }),
+    resolveInput: async payload => ({ status: 'not-found', boundary: resolveInputJob(payload).boundary, attempts: [{ status: 'not-found', reason: 'node-budget' }] }) } },
+  'an empty answer of the champion': { right: 'cc2-s2-champion', runtime: { propose: () => assert.fail('the champion never asks a CC2 proposal process'),
+    resolveInput: () => assert.fail('nothing to resolve'),
+    decideF14: async () => ({ status: 'error', reason: 'empty-candidates', profileId: 'f14-leaf-conversion-gated-b/1',
+      diagnostics: { finalOrderPolicyId: 'cc2-rank-order/1' } }) } },
+};
+for (const [label, { right = config.right, runtime }] of Object.entries(noInput))
+test(`NO GRAVITY: after ${label} the piece is hard-dropped at its deadline, and the side tops out and exports`, async t => {
+  const tick = Engine.prototype.tick;
+  let receiver;
+  t.mock.method(Engine.prototype, 'tick', function(events) {
+    if (events.some(event => event.type === 'ige' && event.data.type === 'target' && event.data.data.targets[0] === 1)) receiver = this;
+    // Rows that arrive during the first piece and are due before its deadline.
+    return tick.call(this, right === 'cc2-s2-champion' && this === receiver && this.frame === 5 ? [...events,
+      { frame: 5, type: 'ige', data: { type: 'interaction', data: { type: 'garbage', amt: 2, size: 1, iid: 1, gameid: 1, ackiid: 0 } } },
+      { frame: 5, type: 'ige', data: { type: 'interaction_confirm', data: { type: 'garbage', iid: 1, gameid: 1, frame: 5 } } }] : events);
+  });
+  for (const [parameters, interval] of [[{ pps: 1 }, 60], [{ pps: 7 }, 60 / 7], [{ ppsEnabled: false }, null]]) {
+    const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: { ...runtime, closeSessions: async () => {} } });
+    const played = await playFrames(handlers, { ...noGravity, right,
+      rightParameters: { ...(right === 'cc2-s2-champion' ? { ppsBandAutoEnabled: false } : {}), ...parameters } }, 2000);
+    const { view, locks } = played;
+    assert.equal(view.outcome.complete, true, 'a side with nowhere to go ends the round');
+    assert.equal(view.outcome.winnerBotId, 'left');
+    assert.equal(view.bots[1].inputExecution.plannedLocks, 0);
+    if (interval === null) {
+      locks.forEach((frame, index) => assert.ok(frame - (locks[index - 1] ?? 0) <= 5, `without a pace the drop does not wait: ${locks}`));
+    } else assert.deepEqual(locks, locks.map((_, index) => Math.ceil((index + 1) * interval - 1e-9)));
+    // The injected rows are no part of the consumed log, so only the other rounds can be written.
+    if (right === 'cc2-s2-champion') continue;
+    const saved = await handlers.handle({ method: 'GET', path: '/api/input-match/round' });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    for (const { replay: { options } } of parseTtrm(saved.body.executedTtrm.text).replay.rounds[0]) assert.deepEqual([options.g, options.gincrease], [0, 0]);
+    assert.ok(importedRound(saved).players.every(player => player.verification.matched));
+  }
+});
+
+test('NO GRAVITY: rows that arrive after an empty answer do not hold the piece past its deadline', async t => {
+  const tick = Engine.prototype.tick;
+  let receiver;
+  t.mock.method(Engine.prototype, 'tick', function(events) {
+    if (events.some(event => event.type === 'ige' && event.data.type === 'target' && event.data.data.targets[0] === 1)) receiver = this;
+    return tick.call(this, this === receiver && this.frame === 50 ? [...events,
+      { frame: 50, type: 'ige', data: { type: 'interaction', data: { type: 'garbage', amt: 2, size: 1, iid: 1, gameid: 1, ackiid: 0 } } },
+      { frame: 50, type: 'ige', data: { type: 'interaction_confirm', data: { type: 'garbage', iid: 1, gameid: 1, frame: 50 } } }] : events);
+  });
+  const { right, runtime } = noInput['an empty answer of the champion'];
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: { ...runtime, closeSessions: async () => {} } });
+  const { sessionId } = await playFrames(handlers, { ...noGravity, right, rightParameters: { ppsBandAutoEnabled: false, pps: 1 } }, 1);
+  // One step from before the rows to after the deadline, as on a busy computer: no answer on the new rows can come first.
+  const { body: view } = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId, frame: 61 } });
+  assert.equal(view.bots[1].inputExecution.incomingChanges, 1);
+  assert.equal(view.bots[1].lastLock?.frame, 60);
+});
+
+test('NO GRAVITY: a player round with soft drops is saved with its gravity and opens in REPLAY', async () => {
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: {
+    propose: async ({ state }) => ({ moves: [spawnMove(state)] }),
+    resolveInput: async payload => resolveInputJob(payload), closeSessions: async () => {} } });
+  const { view } = await playFrames(handlers, { ...noGravity, timeProgression: true, rightParameters: { pps: 1 } }, 2000,
+    { inputs: frame => frame % 20 === 0 ? tap(frame, 'softDrop') : frame % 20 === 10 ? tap(frame, 'hardDrop') : [] });
+  assert.equal(view.outcome.winnerBotId, 'right');
+  const saved = await handlers.handle({ method: 'GET', path: '/api/input-match/round' });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  for (const { replay: { options } } of parseTtrm(saved.body.executedTtrm.text).replay.rounds[0]) {
+    assert.deepEqual([options.g, options.gincrease], [0, 0]);
+    assert.ok(options.garbageincrease > 0, 'TIME PROGRESSION keeps the rise of damage');
+  }
+  const round = importedRound(saved);
+  assert.equal(round.players[0].locks.length, view.bots[0].stats.turns);
+  assert.ok(round.players.every(player => player.verification.matched));
 });

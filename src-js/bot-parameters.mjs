@@ -21,7 +21,13 @@ const CC2_PPS_ENABLED_PARAMETER = Object.freeze({
 /* `group` and `shortLabel` carry no validation meaning: they only tell the GUI
    which heading a parameter belongs under, and what to call a limit once its own
    toggle already names it. A limit keeps its full `label` for the collapsed
-   summary, which has no card around it to supply that context. */
+   summary, which has no card around it to supply that context.
+
+   `inputOnly`: the setting does something of its own in TTRM INPUT only, so the
+   GUI shows it only while that path is selected. It is no validation rule: a
+   stored value stays, and is sent, on both paths. `yieldsTo` and `excludes`
+   name the settings that keep this one from working, or that cannot be ON with
+   it: the GUI says so where the other one is not shown. */
 const CC2_PARAMETERS = Object.freeze([
   CC2_PPS_ENABLED_PARAMETER,
   Object.freeze({ ...PPS_PARAMETER, label: "PPS LIMIT", shortLabel: "LIMIT", group: "pace", controlledBy: "ppsEnabled" }),
@@ -60,6 +66,7 @@ const CHAMPION_PARAMETERS = Object.freeze([...F14_CORE_PARAMETERS.map((parameter
 // MULTITHREAD. Experimental: no strength claim is made for it, and it waits for RG on every move.
 export const RG_PARAMETER = Object.freeze({
   key: "rgEnabled",
+  inputOnly: true,
   label: "RG (EXPERIMENTAL)",
   group: "experimental",
   type: "boolean",
@@ -69,21 +76,24 @@ export const RG_PARAMETER = Object.freeze({
 });
 // RG-CB (EXPERIMENTAL): RG followed by the 12-lock Balanced counter-attack beam (spike 0, objective "balanced")
 // when RG does not intervene and at least one non-topping-out alternative has F <= sel.F. Off by default and left
-// out while off. Mutually exclusive with RG (EXPERIMENTAL) on the same side.
+// out while off. Mutually exclusive with RG (EXPERIMENTAL) on the same side. Besides TTRM INPUT it works in the other matches
+// between two bots and in turn matches (src-js/match-rg-cb.mjs), where the time of a move does not count.
 export const RG_CB_PARAMETER = Object.freeze({
   key: "rgCbEnabled",
+  excludes: Object.freeze(["rgEnabled"]),
   label: "RG-CB (EXPERIMENTAL)",
   group: "experimental",
   type: "boolean",
   defaultValue: false,
   omitDefault: true,
-  description: "実験的な機能です。既定は OFF で、TTRM INPUT の対局でのみ動きます。RG が手を変えなかった局面で、20段せり上がり耐性が落ちない候補（F <= 基準手）を対象に、実戦の予告量（spike 0）で B2B と地形を保ちながら反撃火力を伸ばす 12 手ビーム探索（RG-CB）を行い、スコア差 +30 以上なら切り替えます。開発用の自己対戦では、1・3・10 PPS で RG なしの既定より強い結果でした。最高速では置く速さが落ちました。RG (EXPERIMENTAL) との強さの比較はしていません。RG (EXPERIMENTAL) と同時には ON にできません。待ち時間が増えるため PPS が速いと遅延することがあります。",
+  description: "実験的な機能です。既定は OFF です。実時間 .ttrm（TTRM INPUT）の対局のほか、固定探索 .json では bot 同士の対局とターン制の対局で動きます（固定探索 .json の、ターン制でない 1P の対局では動きません）。まず RG と同じ方法で受けに強い手を選び直し、RG が手を変えなかった局面で、20段せり上がり耐性が落ちない候補（F <= 基準手）を対象に、実戦の予告量（spike 0）で B2B と地形を保ちながら反撃火力を伸ばす 12 手ビーム探索（RG-CB）を行い、スコア差 +30 以上なら切り替えます。開発用の自己対戦では、1・3・10 PPS で RG なしの既定より強い結果でした。最高速では置く速さが落ちました。1 手の時間を数えない、探索数を固定した自己対戦でも、RG-CB なしより強い結果でした。RG (EXPERIMENTAL) との強さの比較はしていません。RG (EXPERIMENTAL) と同時には ON にできません。待ち時間が増えるため PPS が速いと遅延することがあります。",
 });
 // FRESH INCOMING (2026-11-12): in TTRM INPUT, a plan made before the incoming rows changed is decided again while
 // at least 8 frames remain before its start (src-js/gui-input-match.mjs PRODUCT_FRESH_INCOMING). Off by default and
 // left out of the parameters while off, as MULTITHREAD. Measured at 1 and 3 PPS: a gain at 1 PPS, no clear difference at 3; no strength comparison above 3 PPS.
 export const FRESH_INCOMING_PARAMETER = Object.freeze({
   key: "freshIncomingEnabled",
+  inputOnly: true,
   label: "FRESH INCOMING",
   group: "input-opt-in",
   type: "boolean",
@@ -96,6 +106,7 @@ export const FRESH_INCOMING_PARAMETER = Object.freeze({
 // the parameters while off, as MULTITHREAD. Measured in virtual-time self-play at 1 and 3 PPS only.
 export const LOW_PPS_BOOST_PARAMETER = Object.freeze({
   key: "lowPpsBoostEnabled",
+  inputOnly: true,
   label: "LOW PPS BOOST",
   group: "input-opt-in",
   type: "boolean",
@@ -107,9 +118,11 @@ export const LOW_PPS_BOOST_PARAMETER = Object.freeze({
 // champion Sold Slear 1.6): in TTRM INPUT, a side with none of FRESH INCOMING, LOW PPS BOOST, RG, RG-CB,
 // MULTITHREAD or PER-MOVE BUDGET on plays RG-CB and FRESH INCOMING at PPS LIMIT 1 or below and RG-CB above 1 up to 10
 // (src-js/gui-input-match.mjs `ppsBandAutoParameters`). Always present in the parameters: a
-// document saved before it became the default has no key or `true`, and both read as ON.
+// document saved before it became the default has no key or `true`, and both read as ON. The current champion's also covers the matches
+// where the time of a move does not count (CURRENT_PPS_BAND_AUTO_PARAMETER below).
 export const PPS_BAND_AUTO_PARAMETER = Object.freeze({
   key: "ppsBandAutoEnabled",
+  inputOnly: true,
   label: "PPS BAND AUTO",
   group: "auto",
   type: "boolean",
@@ -123,6 +136,7 @@ export const PPS_BAND_AUTO_PARAMETER = Object.freeze({
 // MULTITHREAD.
 export const CRISIS_PACE_PARAMETER = Object.freeze({
   key: "crisisPaceEnabled",
+  inputOnly: true,
   label: "CRISIS PACE",
   group: "input-opt-in",
   type: "boolean",
@@ -143,7 +157,7 @@ export const PER_MOVE_BUDGET_PARAMETER = Object.freeze({
   type: "boolean",
   defaultValue: false,
   omitDefault: true,
-  description: "実験的な機能です。既定は OFF で、解析・対局・TTRM INPUT のどれでも動きます。前の手から引き継いだ探索の分も数えて SELECTION LIMIT の半分まで探索したところで、評価がいちばん高い候補手と、それより低い中でいちばん高い候補手の差を見て、その手の探索数を決め直します。差が大きければ SELECTION LIMIT の半分で打ち切り（引き継いだ探索があるときは、新しい探索を最低限は行います）、小さければ 2 倍まで探索し、どちらでもなければ SELECTION LIMIT のままです。手ごとの考える時間がばらつきます。SELECTION LIMIT 4,096・MULTITHREAD・RG-CB (EXPERIMENTAL)・REAL SPAWN と一緒に ON にすると、開発用の champion と同じ設定になります（RG-CB は TTRM INPUT でのみ動きます）。開発用の探索数を揃えた自己対戦では勝ち越しましたが、Sold Slear 1.5 に足した形は、TTRM INPUT の最高速では置く速さが落ちて負け、1 PPS でははっきりした差は見られませんでした。THINK TIME と同時には ON にできず、SELECTION LIMIT が 2 以上のときだけ使えます。",
+  description: "実験的な機能です。既定は OFF で、解析・対局・TTRM INPUT のどれでも動きます。前の手から引き継いだ探索の分も数えて SELECTION LIMIT の半分まで探索したところで、評価がいちばん高い候補手と、それより低い中でいちばん高い候補手の差を見て、その手の探索数を決め直します。差が大きければ SELECTION LIMIT の半分で打ち切り（引き継いだ探索があるときは、新しい探索を最低限は行います）、小さければ 2 倍まで探索し、どちらでもなければ SELECTION LIMIT のままです。手ごとの考える時間がばらつきます。SELECTION LIMIT 4,096・MULTITHREAD・RG-CB (EXPERIMENTAL)・REAL SPAWN と一緒に ON にすると、開発用の champion と同じ設定になります（RG-CB は TTRM INPUT の対局と、1 手の時間を数えない対局で動きます）。開発用の探索数を揃えた自己対戦では勝ち越しましたが、Sold Slear 1.5 に足した形は、TTRM INPUT の最高速では置く速さが落ちて負け、1 PPS でははっきりした差は見られませんでした。THINK TIME と同時には ON にできず、SELECTION LIMIT が 2 以上のときだけ使えます。",
 });
 // REAL SPAWN (2026-12-30; on by default since the same day, which is what makes the current champion Sold Slear 1.7): the two
 // spawn-rule keys of the core (SPAWN_RULE_CHAMPION_KEYS, src-js/champion-identity.mjs) on the current champion's searches: moves start
@@ -156,7 +170,7 @@ export const REAL_SPAWN_PARAMETER = Object.freeze({
   group: "search",
   type: "boolean",
   defaultValue: true,
-  description: "既定は ON で、解析・対局・TTRM INPUT のどれでも動きます。探索がミノを実際の出現位置から動かします（OFF のときは、それより低い 20 段目から動かします）。負けるかどうかも、20 段を越えたかではなく、次のミノが出現できるかで見積もります。このため、盤面が 20 段を越えても、置ける手を探せます。ラインを消した直後に、ふさがった出現位置より上へずれて出現できる場合（clutch）は、まだ探索できません。OFF にすると Sold Slear 1.6 と同じ動きになり、盤面が 20 段を越えると置ける手がほとんど見つかりません。FAIR COMPARISON では、ここの設定にかかわらず ON で動きます。SINGLE ANALYSIS は既定の設定で計算するので、OFF にしても変わりません（そこでの通常の場面は 20 段を越えると終わるため、場面を終わらせる手が選ばれることがあります）。時間を仮想的に進める TTRM INPUT の自己対戦では、1 PPS で OFF より強い結果でした。3 PPS でも、参考の計測で同じ向きの結果でした。最高速、10 PPS、TTRM INPUT 以外の対局での強さの比較はしていません。",
+  description: "既定は ON で、解析・対局・TTRM INPUT のどれでも動きます。探索がミノを実際の出現位置から動かします（OFF のときは、それより低い 20 段目から動かします）。負けるかどうかも、20 段を越えたかではなく、次のミノが出現できるかで見積もります。このため、盤面が 20 段を越えても、置ける手を探せます。ラインを消した直後に、ふさがった出現位置より上へずれて出現できる場合（clutch）は、まだ探索できません。OFF にすると探索が Sold Slear 1.6 と同じになり、盤面が 20 段を越えると置ける手がほとんど見つかりません。FAIR COMPARISON では、ここの設定にかかわらず ON で動きます。SINGLE ANALYSIS は既定の設定で計算するので、OFF にしても変わりません（そこでの通常の場面は 20 段を越えると終わるため、場面を終わらせる手が選ばれることがあります）。時間を仮想的に進める TTRM INPUT の自己対戦では、1 PPS で OFF より強い結果でした。3 PPS でも、参考の計測で同じ向きの結果でした。最高速、10 PPS、TTRM INPUT 以外の対局での強さの比較はしていません。",
 });
 // REAL SPAWN of Raw CC2 and the chouhy fork (user decision 2026-12-30): the opt-in start field `real_spawn_entry` of both forks
 // (bot/cold-clear-2-upstream/src/movegen.rs `find_moves`). It moves the entry of a piece alone, not how the bot judges a loss, and is
@@ -179,7 +193,14 @@ export function upstreamSpawnStart(botType, parameters) {
   return (botType === "cc2-raw" || botType === "cc2-chouhy") && parameters?.realSpawnEnabled === true ? { real_spawn_entry: true } : {};
 }
 const PPS_BAND_AUTO_CHAMPION_PARAMETERS = Object.freeze([...CHAMPION_PARAMETERS, FRESH_INCOMING_PARAMETER, LOW_PPS_BOOST_PARAMETER, PPS_BAND_AUTO_PARAMETER, RG_PARAMETER, RG_CB_PARAMETER, CRISIS_PACE_PARAMETER, PER_MOVE_BUDGET_PARAMETER]);
-const CURRENT_CHAMPION_PARAMETERS = Object.freeze([...PPS_BAND_AUTO_CHAMPION_PARAMETERS, REAL_SPAWN_PARAMETER]);
+// The current champion's PPS BAND AUTO also chooses RG-CB (Sold Slear 1.7.1) with PER-MOVE BUDGET (1.7.2) where the time of a move does not count;
+// Sold Slear 1.6 keeps its own, which works in TTRM INPUT only.
+const CURRENT_PPS_BAND_AUTO_PARAMETER = Object.freeze({ ...PPS_BAND_AUTO_PARAMETER,
+  inputOnly: false,
+  yieldsTo: Object.freeze(["freshIncomingEnabled", "lowPpsBoostEnabled", "rgEnabled", "rgCbEnabled", "multithreadEnabled"]),
+  description: "既定は ON です。対局の種類と PPS LIMIT で、使う形を選びます。(1) 1 手の時間を数えない対局（固定探索 .json の bot 同士の対局と、ターン制の対局）では、RG-CB (EXPERIMENTAL) と PER-MOVE BUDGET (EXPERIMENTAL) の両方を ON にしたときと同じ動きになります。THINK TIME が ON のときと SELECTION LIMIT が 1 のときは、RG-CB だけです。(2) 実時間 .ttrm（TTRM INPUT）の対局では、PPS が ON で、開始のときの PPS LIMIT が 1 以下なら RG-CB と FRESH INCOMING の両方を ON にしたとき、1 より大きく 10 以下なら RG-CB を ON にしたときと同じ動きになります。どの形も、使わないときより計算の時間が増えます。固定探索 .json の、ターン制でない 1P の対局、公平比較、解析、実時間の対局で PPS LIMIT が 10 より大きいときや PPS が OFF のとき、FRESH INCOMING・LOW PPS BOOST・RG・RG-CB・MULTITHREAD のどれかが ON のときは何もせず、OFF のときと同じ動きになります。実時間の対局では、PER-MOVE BUDGET が ON のときも同じです。RG-CB の探索を起動できなかった対局や、途中で失敗した対局も、OFF のときと同じ動きで続けます。開発用の自己対戦で RG-CB が勝ち越したのは、実時間では 1・3・10 PPS、時間を数えない対局では探索数を固定した bot 同士の対局です。その bot 同士の対局では、PER-MOVE BUDGET を加えた形が、RG-CB だけの形にさらに勝ち越しました。ターン制の対局での強さは比べていません。最高速では速さが落ちるため使いません。" });
+const CURRENT_CHAMPION_PARAMETERS = Object.freeze([...PPS_BAND_AUTO_CHAMPION_PARAMETERS.map((parameter) =>
+  (parameter === PPS_BAND_AUTO_PARAMETER ? CURRENT_PPS_BAND_AUTO_PARAMETER : parameter)), REAL_SPAWN_PARAMETER]);
 
 /* Each GUI bot's display name and settings introduction, shared by both hosts.
    The project bots run oldest to newest; names describe the design, and only
@@ -331,11 +352,11 @@ export const BOT_PARAMETER_DEFINITIONS = Object.freeze({
     parameters: PPS_BAND_AUTO_CHAMPION_PARAMETERS,
   }),
   "cc2-s2-champion": Object.freeze({
-    label: "Sold Slear 1.7 — real spawn entry and spawn block-out root (current champion)",
+    label: "Sold Slear 1.7.2 — real spawn entry, RG-CB + per-move budget in untimed matches (current champion)",
     description: [
-      "由来：2026年12月30日からの現チャンピオンです。Sold Slear 1.6 を土台にしています。",
-      "調整・意図：1.6 までの探索は、ミノを 20 段目から動かし、20 段を越えたら負けと見積もっていました。実際の対局では、ミノはそれより上に出現し、次のミノが出現できなくなったときに負けます。1.7 は、ミノを実際の出現位置から動かし、負けるかどうかも次のミノが出現できるかで見積もります（REAL SPAWN、既定で ON）。盤面が 20 段を越えても、置ける手を探せます。",
-      "特徴：評価の重み・救済・探索の設定（2,048 selections、tree reuse）と PPS BAND AUTO は 1.6 と同じです。REAL SPAWN を OFF にすると 1.6 と同じ動きです。FAIR COMPARISON では REAL SPAWN が ON のままで、ほかは FAIR COMPARISON の 1.6 と同じです。時間を仮想的に進める TTRM INPUT の自己対戦では、1 PPS で 1.6 より強い結果でした（3 PPS は参考の計測で同じ向きの結果）。最高速、10 PPS、TTRM INPUT 以外の対局での強さは比べていません。開発版で、正式な評価（release-qualified）は受けていません。",
+      "由来：現チャンピオンです。Sold Slear 1.6 を土台にした 1.7（2026年12月30日）に、1.7.1 で RG-CB の使いどころを、1.7.2 で 1 手ごとの探索数の配分を足しました。",
+      "調整・意図：1.6 までの探索は、ミノを 20 段目から動かし、20 段を越えたら負けと見積もっていました。実際の対局では、ミノはそれより上に出現し、次のミノが出現できなくなったときに負けます。1.7 は、ミノを実際の出現位置から動かし、負けるかどうかも次のミノが出現できるかで見積もります（REAL SPAWN、既定で ON）。盤面が 20 段を越えても、置ける手を探せます。1.7.1 は、1 手の時間を数えない対局（固定探索 .json の bot 同士の対局と、ターン制の対局）でも、受けの強さと反撃の火力で手を選び直します（RG-CB）。1.7.2 は、同じ対局で、候補手の評価の差が大きい手の探索数を約半分に、小さい手の探索数を約 2 倍にします（PER-MOVE BUDGET）。探索数の合計はほぼ同じです。どちらも PPS BAND AUTO が選びます。",
+      "特徴：評価の重み・救済・探索の設定（2,048 selections、tree reuse）は 1.6 と同じです。実時間の対局と解析では 1.7 と同じ動きです。PPS BAND AUTO を OFF にすると、自分で ON にしない限り、RG-CB も PER-MOVE BUDGET も使いません。FAIR COMPARISON では REAL SPAWN が ON のままで、ほかは FAIR COMPARISON の 1.6 と同じです。時間を仮想的に進める TTRM INPUT の自己対戦では、1 PPS で 1.6 より強い結果でした（3 PPS は参考の計測で同じ向きの結果）。探索数を固定した自己対戦では、1.7.1 の形が 1.7 の形に 374 勝 296 敗（1 手の時間は約 1.6 倍）、1.7.2 の形が 1.7.1 の形に 742 勝 640 敗でした（1 手の時間の平均はほぼ同じで、長くかかる手は約 1.5 倍）。どちらも、180 手以上の長い対局だけでは差があるとは言えません（135 勝 116 敗、326 勝 282 敗）。ターン制の対局、最高速、10 PPS での強さは比べていません。開発版で、正式な評価（release-qualified）は受けていません。",
     ].join("\n"),
     parameters: CURRENT_CHAMPION_PARAMETERS,
   }),
@@ -366,7 +387,7 @@ export const BOT_PARAMETER_DEFINITIONS = Object.freeze({
  */
 export const EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS = Object.freeze({
   "nn-screen-o": Object.freeze({
-    label: "Nold Nlear（実験）",
+    label: "Nold Nlear 1.3.1（実験）",
     description: [
       "由来：このプロジェクトで、自己対戦だけから学習したニューラルネットワークの bot です。",
       "調整・意図：相手の画面も見て、訪問数（VISITS）ぶんの先読みで手を選びます。",
@@ -378,10 +399,13 @@ export const EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS = Object.freeze({
     }),
     parameters: Object.freeze([
       ...CC2_PARAMETERS.filter(({ key }) => key === "ppsEnabled" || key === "pps"),
-      Object.freeze({ key: "visits", label: "VISITS", group: "budget", type: "integer", minimum: 50, maximum: 2000, step: 10, defaultValue: 500, suffix: "visits",
+      Object.freeze({ key: "visits", label: "VISITS", group: "budget", type: "integer", minimum: 50, maximum: 2000, step: 10, defaultValue: 2000, suffix: "visits",
         description: "先読みで調べる局面の数の上限です。THINK TIME が ON のときは、時間が先に尽きれば、そこまでに調べた分で手を選びます。" }),
       ...CC2_PARAMETERS.filter(({ key }) => key === "thinkTimeEnabled" || key === "thinkMs").map((parameter) => Object.freeze({ ...parameter,
         defaultValue: parameter.key === "thinkMs" ? 500 : true })),
+      // Not `queueDepth`, which counts the current piece too. 14 is what its requests always had, and is left out of the parameters.
+      Object.freeze({ key: "nextPieces", label: "NEXT", group: "input", type: "integer", minimum: 5, maximum: 14, step: 1, defaultValue: 14, omitDefault: true, suffix: "pieces",
+        description: "対戦の先読みに使う、自分の NEXT の数です。操作中のミノと HOLD は数えません。既定は 14 です。14 より短くしたときの強さは未確認です。" }),
     ]),
   }),
 });
@@ -462,11 +486,13 @@ export function normalizeBotParameters(botType, input = {}) {
  * limiter is represented as OFF here. */
 export function fairComparisonBotParameters(botType, input = {}) {
   const normalizedType = botType === "cc2" ? "cc2-raw" : botType;
-  if (!normalizedType.startsWith("cc2-")) return normalizeBotParameters(botType, input);
+  // Any other bot keeps its settings but for those that are left out at their default: they go back to it, as the opt-ins below.
+  if (!normalizedType.startsWith("cc2-")) return normalizeBotParameters(botType, { ...input,
+    ...Object.fromEntries(definitionFor(normalizedType).parameters.filter(({ omitDefault }) => omitDefault === true).map(({ key, defaultValue }) => [key, defaultValue])) });
   // FAIR keeps the single-thread search: MULTITHREAD changes how the search draws (batches of 8).
   const multithread = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === MULTITHREAD_PARAMETER.key)
     ? { [MULTITHREAD_PARAMETER.key]: false } : {};
-  // FAIR runs the plain search: RG (EXPERIMENTAL) and RG-CB (EXPERIMENTAL) are TTRM INPUT only.
+  // FAIR runs the plain search: RG (EXPERIMENTAL) is TTRM INPUT only, and RG-CB (EXPERIMENTAL) replaces the search's move.
   const rg = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === RG_PARAMETER.key)
     ? { [RG_PARAMETER.key]: false } : {};
   const rgCb = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === RG_CB_PARAMETER.key)

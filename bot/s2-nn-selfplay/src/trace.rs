@@ -1,6 +1,7 @@
 //! Replays to compare with the JS Simulator: `replay` plays saved moves, `random` plays random legal ones. Both
-//! write one JSON line per side and round (the state before the lock, the legal moves, the move and its result).
-use crate::env::{Deal, End, Game, LockResult, Side};
+//! write one JSON line per side and round (the state before the lock, the legal moves, the move and its result). `positions` and
+//! `rounds` start from given states: every move of one side, and one round of both.
+use crate::env::{Deal, End, Game, LockResult, Rule, Side};
 use crate::moves;
 use cold_clear_2_s2::data::{Board, Piece, PieceLocation};
 use cold_clear_2_s2::native_s2::{CanonicalSpin, Chain};
@@ -28,34 +29,69 @@ fn state(s: &Side) -> Value {
         "packets": q.packets.iter().map(|p| json!([p.amount, p.frame])).collect::<Vec<_>>(), "rng": q.rng.value,
         "column": q.last_column.map_or(-1, i32::from), "changed": q.has_changed_column, "sent": q.sent, "received": q.received })
 }
+/// `state`, and what only the rule `Spawn` asks for: whether the last lock cleared lines.
+fn state_under(rule: Rule, s: &Side) -> Value {
+    let mut v = state(s);
+    if rule == Rule::Spawn { v["cleared"] = json!(s.core.cleared) }
+    v
+}
+/// The side a `state` is of. What it does not say is as at the start of a game.
+fn side_of(v: &Value) -> Side {
+    let n = |k: &str| v[k].as_u64().unwrap();
+    let columns = |k: &str| Board { cols: std::array::from_fn(|x| u64::from_str_radix(v[k][x].as_str().unwrap(), 16).unwrap()) };
+    let [mut side, _] = Game::new(0).sides;
+    side.core.board = columns("b");
+    side.core.g = columns("g");
+    side.core.chain = Chain { combo: n("combo") as u32, b2b: n("b2b") as u32 };
+    side.core.frame = n("frame") as i64;
+    side.core.pieces = n("pieces");
+    side.core.cleared = v["cleared"] == true;
+    side.core.garbage = GarbageQueue { packets: v["packets"].as_array().unwrap().iter()
+            .map(|p| Packet { amount: p[0].as_u64().unwrap() as u32, frame: p[1].as_i64().unwrap() }).collect(),
+        rng: Rng { value: n("rng") }, last_column: u8::try_from(v["column"].as_i64().unwrap()).ok(),
+        has_changed_column: v["changed"].as_bool().unwrap(), sent: n("sent"), received: n("received") };
+    side.queue = v["q"].as_str().unwrap().chars().map(piece_from).collect();
+    side.hold = v["h"].as_str().map(|h| piece_from(h.chars().next().unwrap()));
+    side
+}
 fn result(r: &LockResult) -> Value {
     json!({ "lines": r.clear.lines, "spin": moves::spin_index(r.clear.spin), "pc": r.clear.perfect_clear, "attack": r.attack,
         "sent": r.sent, "cancelled": r.cancelled, "holes": r.holes })
 }
 
-fn run(id: usize, seed: u32, saved: bool, out: &mut impl Write, mut choose: impl FnMut(&Game, [&[u16]; 2]) -> Option<[u16; 2]>) {
-    let (mut game, mut multiplier) = (Game::new(seed), Multiplier::new());
+/// `choose` gives each side's move, None for a side without one; or None to stop here.
+fn run(id: usize, seed: u32, rule: Rule, saved: bool, out: &mut impl Write, mut choose: impl FnMut(&Game, [&[u16]; 2]) -> Option<[Option<u16>; 2]>) {
+    let (mut game, mut multiplier) = (Game::new(seed).under(rule), Multiplier::new());
     let mut end = None;
     loop {
-        let before = [state(&game.sides[0]), state(&game.sides[1])];
-        let mut legal = [Vec::new(), Vec::new()];
+        let before = [0, 1].map(|s| state_under(rule, &game.sides[s]));
+        let (mut legal, mut outside) = ([Vec::new(), Vec::new()], [0; 2]);
         if end.is_none() || end == Some(End::LockCap) {
             for s in 0..2 {
-                game.sides[s].legal(&mut legal[s]);
+                outside[s] = game.legal(s, &mut legal[s]);
             }
         }
-        let picked = if end.is_none() { choose(&game, [&legal[0], &legal[1]]) } else { None };
+        let mut picked = if end.is_none() { choose(&game, [&legal[0], &legal[1]]) } else { None };
+        if let Some(moves) = picked {
+            end = game.before_locks(moves.map(|m| m.map(moves::uses_hold)));
+            if end.is_some() { picked = None }
+        }
         let Some(picked) = picked else {
-            writeln!(out, "{}", json!({ "id": id, "seed": seed, "round": game.round, "final": before, "end": end.map(|e| format!("{e:?}")),
-                "legal": legal })).unwrap();
+            let mut last = json!({ "id": id, "seed": seed, "round": game.round, "final": before, "end": end.map(|e| format!("{e:?}")),
+                "legal": legal });
+            if rule == Rule::Spawn { last["outside"] = json!(outside) }
+            writeln!(out, "{last}").unwrap();
             return;
         };
+        let picked = picked.map(|m| m.expect("a move"));
         let round = game.round;
         let (results, e) = if saved { game.play_saved(picked, &mut multiplier) } else { game.play(picked, &mut multiplier) };
         end = e;
         for s in 0..2 {
-            writeln!(out, "{}", json!({ "id": id, "seed": seed, "round": round, "side": s, "before": before[s], "legal": legal[s],
-                "move": picked[s], "result": result(&results[s]) })).unwrap();
+            let mut line = json!({ "id": id, "seed": seed, "round": round, "side": s, "before": before[s], "legal": legal[s],
+                "move": picked[s], "result": result(&results[s]) });
+            if rule == Rule::Spawn { line["outside"] = json!(outside[s]) }
+            writeln!(out, "{line}").unwrap();
         }
     }
 }
@@ -87,7 +123,7 @@ pub fn saved_games(input: &str) -> Vec<(u32, [Vec<u16>; 2])> {
 
 pub fn replay(input: &str, out: &mut impl Write) {
     for (id, seed, sides) in moves_file(input) {
-        run(id, seed, true, out, |game, _| Some([*sides[0].get(game.round)?, *sides[1].get(game.round)?]));
+        run(id, seed, Rule::Row20, true, out, |game, _| Some([Some(*sides[0].get(game.round)?), Some(*sides[1].get(game.round)?)]));
     }
 }
 
@@ -134,45 +170,73 @@ pub fn deal(deal: Deal, bags: usize) -> Value {
     }))
 }
 
-pub fn random(first_seed: u32, games: usize, out: &mut impl Write) {
+pub fn random(first_seed: u32, games: usize, rule: Rule, out: &mut impl Write) {
     for id in 0..games {
         let seed = first_seed + id as u32;
         let mut r = Random(seed as u64);
-        run(id, seed, false, out, |_, legal| {
-            assert!(legal.iter().all(|l| !l.is_empty()), "no legal move on a live board (seed {seed})");
-            Some(legal.map(|l| l[r.below(l.len())]))
+        run(id, seed, rule, false, out, |_, legal| {
+            assert!(rule != Rule::Row20 || legal.iter().all(|l| !l.is_empty()), "no legal move on a live board (seed {seed})");
+            Some(legal.map(|l| (!l.is_empty()).then(|| l[r.below(l.len())])))
         });
     }
 }
 
 /// Made-up positions, one JSON object per line in the shape of `state`: writes the legal moves of each and, for every
-/// one of them, the lock result and the state after it.
-pub fn positions(input: &str, out: &mut impl Write) {
+/// one of them, the lock result and the state after it. Under the rule `Spawn` a state may also say `cleared`, the moves are
+/// those with a policy index, and each lock says as a third value whether a search ends after it (`Side::over`).
+pub fn positions(input: &str, rule: Rule, out: &mut impl Write) {
     let mut multiplier = Multiplier::new();
     for line in std::fs::read_to_string(input).expect("positions").lines() {
-        let v: Value = serde_json::from_str(line).unwrap();
-        let n = |k: &str| v[k].as_u64().unwrap();
-        let columns = |k: &str| Board { cols: std::array::from_fn(|x| u64::from_str_radix(v[k][x].as_str().unwrap(), 16).unwrap()) };
-        let mut side = Game::new(0).sides[0].clone();
-        side.core.board = columns("b");
-        side.core.g = columns("g");
-        side.core.chain = Chain { combo: n("combo") as u32, b2b: n("b2b") as u32 };
-        side.core.frame = n("frame") as i64;
-        side.core.pieces = n("pieces");
-        side.core.garbage = GarbageQueue { packets: v["packets"].as_array().unwrap().iter()
-                .map(|p| Packet { amount: p[0].as_u64().unwrap() as u32, frame: p[1].as_i64().unwrap() }).collect(),
-            rng: Rng { value: n("rng") }, last_column: u8::try_from(v["column"].as_i64().unwrap()).ok(),
-            has_changed_column: v["changed"].as_bool().unwrap(), sent: n("sent"), received: n("received") };
-        side.queue = v["q"].as_str().unwrap().chars().map(piece_from).collect();
-        side.hold = v["h"].as_str().map(|h| piece_from(h.chars().next().unwrap()));
+        let side = side_of(&serde_json::from_str(line).unwrap());
         let mut legal = Vec::new();
-        side.legal(&mut legal);
+        if rule == Rule::Spawn { side.playable(&mut legal); } else { side.legal(&mut legal) }
         let m = multiplier.at(side.core.frame);
         let locks: Vec<Value> = legal.iter().map(|&i| {
             let mut next = side.clone();
             let r = next.play(i, m);
-            json!([result(&r), state(&next)])
+            let mut lock = vec![result(&r), state_under(rule, &next)];
+            if rule == Rule::Spawn { lock.push(json!(next.over())) }
+            json!(lock)
         }).collect();
         writeln!(out, "{}", json!({ "legal": legal, "locks": locks })).unwrap();
+    }
+}
+
+/// One round under the rule `Spawn` from given states, for each line `{ round, sides: [state, state], moves }`. A state may also say
+/// `cleared`; a move is `[HOLD used, number of moves::every_lock]`, or null for a side without one. Writes for each side: every
+/// lock of the current piece and of the one a HOLD brings out (`all`, null where that piece cannot spawn), their spawn rows, the
+/// moves with a policy index and how many locks have none. Then how the round ends before its locks; or, if it does not, the lock
+/// results, the states after them and the end.
+pub fn rounds(input: &str, out: &mut impl Write) {
+    let mut multiplier = Multiplier::new();
+    for line in std::fs::read_to_string(input).expect("rounds").lines() {
+        let v: Value = serde_json::from_str(line).unwrap();
+        let mut game = Game::new(0).under(Rule::Spawn);
+        (game.sides, game.round) = ([0, 1].map(|s| side_of(&v["sides"][s])), v["round"].as_u64().unwrap() as usize);
+        let sides = [0, 1].map(|s| {
+            let (side, mut legal) = (&game.sides[s], Vec::new());
+            let outside = game.legal(s, &mut legal);
+            let pieces = [false, true].map(|hold| side.piece(hold).expect("a dealt piece"));
+            let all = pieces.map(|p| { let mut all = Vec::new(); moves::every_lock(&side.core.board, p, side.core.cleared, &mut all).then_some(all) });
+            json!({ "all": all, "spawn": pieces.map(|p| moves::spawn_row(&side.core.board, p, side.core.cleared)), "legal": legal, "outside": outside })
+        });
+        let moves = [0, 1].map(|s| v["moves"][s].as_array().map(|m| {
+            let hold = m[0].as_bool().unwrap();
+            let (l, spin) = moves::decode_tall(m[1].as_u64().unwrap() as u16, game.sides[s].piece(hold).expect("a dealt piece"));
+            (hold, l, spin)
+        }));
+        let name = |end: Option<End>| end.map(|e| format!("{e:?}"));
+        let mut answer = json!({ "sides": sides });
+        let before = game.clone();
+        let end = game.before_locks(moves.map(|m| m.map(|m| m.0)));
+        if end.is_some() {
+            assert!(game == before, "a round that ends before its locks changed the game");
+            answer["before"] = json!(name(end));
+        } else {
+            let (results, end) = game.play_poses(moves.map(|m| m.expect("a move")), &mut multiplier);
+            (answer["end"], answer["results"]) = (json!(name(end)), json!(results.each_ref().map(result)));
+            answer["after"] = json!([0, 1].map(|s| state_under(Rule::Spawn, &game.sides[s])));
+        }
+        writeln!(out, "{answer}").unwrap();
     }
 }

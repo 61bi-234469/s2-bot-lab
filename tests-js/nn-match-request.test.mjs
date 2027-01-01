@@ -6,6 +6,8 @@ import test from "node:test";
 import { Engine } from "@haelp/teto/engine";
 import { cases, formFaults } from "../scripts/nn-analysis-cases.mjs";
 import * as shared from "../src-js/nn-analysis-request.mjs";
+import { EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS, defaultBotParameters, fairComparisonBotParameters, normalizeBotParameters } from "../src-js/bot-parameters.mjs";
+import { BOT_DEFAULTS_REVISION, EXPERIMENTAL_DEFAULTS_REVISION, sanitizePreferences } from "../cc2-gui/preferences.mjs";
 import { ARM, armOf } from "../src-js/nn-search-bridge.mjs";
 import { buildEngineConfig, inputExecutionOptions } from "../src-js/replay/engine-config.mjs";
 import { createS2AmountOnlyDecisionState } from "../src-js/s2-amount-only-decision-state.mjs";
@@ -16,7 +18,7 @@ const { state } = cases.values().next().value;
 const decision = createS2AmountOnlyDecisionState(state), FRAME = decision.lockTime.logicalFrame;
 const SCREEN = { id: "s2-opponent-screen-observation/1", frame: FRAME, board: ["XG________", "_________X"], current: { piece: "L", cells: [[4, 20]] }, hold: "S",
   next: ["J", "S", "Z", "O", "T"], pendingRows: 5, b2b: 3, combo: 2 };
-const ask = (change = {}) => matchRequest({ decision, opponentScreen: SCREEN, sent: SENT, timeProgression: true, arm: ARM, ...change });
+const ask = (change = {}) => matchRequest({ decision, lastWasClear: false, opponentScreen: SCREEN, sent: SENT, timeProgression: true, arm: ARM, ...change });
 const changed = (value, edit) => { const copy = structuredClone(value); edit(copy); return copy; };
 
 test("a match request has the fields of an analysed position, with the values of the frame it is asked in", () => {
@@ -24,12 +26,12 @@ test("a match request has the fields of an analysed position, with the values of
   assert.deepEqual([assumed, refusal], [false, null]);
   assert.deepEqual(request, { arm: ARM, pieces: decision.lockTime.piecesPlaced, opponentB2b: 3, sent: SENT,
     before: { cells: decision.board.cells.replace(/_+$/u, ""), queue: [decision.pieces.current, ...decision.pieces.known.slice(0, 14)].join(""), hold: decision.pieces.hold, holdAvailable: true,
-      b2b: decision.chain.b2b, combo: decision.chain.combo, pendingRows: decision.incoming.pendingRows, dueThisLockRows: decision.incoming.dueThisLockRows },
+      b2b: decision.chain.b2b, combo: decision.chain.combo, pendingRows: decision.incoming.pendingRows, dueThisLockRows: decision.incoming.dueThisLockRows, lastWasClear: false },
     // The clock of the search and no cells of the falling piece, as in an analysis.
     opponent: { ...SCREEN, frame: decision.lockTime.piecesPlaced * 60, current: { piece: "L", cells: [] } } });
   assert.deepEqual(formFaults({ ...request, sent: Array(8).fill(0) }, ARM), []);
   // A search of another number of visits is named in the request.
-  assert.equal(ask({ arm: armOf(200) }).request.arm, "s:0.7:200:8");
+  assert.equal(ask({ arm: armOf(200) }).request.arm, "s:0.7:200:8_spawn");
 });
 
 test("each thing the network reads changes the request, and nothing else is read", () => {
@@ -47,11 +49,49 @@ test("each thing the network reads changes the request, and nothing else is read
   };
   for (const [name, edit] of Object.entries(screen)) assert.notEqual(JSON.stringify(ask({ opponentScreen: changed(SCREEN, edit) }).request), known, `opponent: ${name}`);
   assert.notEqual(JSON.stringify(ask({ sent: [0, ...SENT.slice(1)] }).request), known);
+  assert.notEqual(JSON.stringify(ask({ lastWasClear: true }).request), known);
 
   // Whatever else a decision carries, and where the opponent's piece is on its way down, stay out.
   const unread = changed(decision, (d) => { d.garbage = { holes: [3] }; d.incoming.packets = [{ hole: 3, frame: 9 }]; d.pieces.queueModel = { seed: 7 }; d.pieces.known.splice(14, Infinity, "I", "I"); d.movement = { frame: 1 }; });
   assert.equal(JSON.stringify(ask({ decision: unread }).request), known);
   assert.equal(JSON.stringify(ask({ opponentScreen: changed(SCREEN, (s) => { s.current.cells = [[0, 0]]; }) }).request), known);
+});
+
+test("NEXT is the number of the player's own pieces in the request, 14 without it, and never one of the opponent's", () => {
+  const other = (piece) => (piece === "I" ? "O" : "I"), { current, known } = decision.pieces, text = (change) => JSON.stringify(ask(change).request);
+  // An assumed opponent is made from these pieces, so it may not read past them either.
+  for (const opponentScreen of [SCREEN, null]) {
+    for (const nextPieces of [5, 9, 14]) {
+      const asked = { opponentScreen, nextPieces }, { request } = ask(asked), at = (i) => ({ ...asked, decision: changed(decision, (d) => { d.pieces.known[i] = other(d.pieces.known[i] ?? "T"); }) });
+      assert.equal(request.before.queue, [current, ...known.slice(0, nextPieces)].join(""));
+      assert.deepEqual(request.opponent.next, opponentScreen?.next ?? known.slice(0, 5));
+      assert.notEqual(text(at(nextPieces - 1)), text(asked), `NEXT ${nextPieces}: its last piece`);
+      assert.equal(text(at(nextPieces)), text(asked), `NEXT ${nextPieces}: the piece after it`);
+      // Nothing but the queue follows the setting.
+      assert.equal(JSON.stringify(request).replace(request.before.queue, ""), text({ opponentScreen }).replace([current, ...known.slice(0, 14)].join(""), ""));
+    }
+    assert.equal(text({ opponentScreen }), text({ opponentScreen, nextPieces: 14 }));
+    assert.equal(text({ opponentScreen, nextPieces: undefined }), text({ opponentScreen }));
+  }
+});
+
+test("the setting NEXT is from 5 to 14, is left out at 14, and is read back from saved settings", () => {
+  const bot = shared.BOT_ID, read = (parameters) => normalizeBotParameters(bot, parameters);
+  const { label, minimum, maximum, defaultValue, omitDefault, description } = EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS[bot].parameters.find(({ key }) => key === "nextPieces");
+  assert.deepEqual([label, minimum, maximum, defaultValue, omitDefault], ["NEXT", 5, 14, 14, true]);
+  assert.match(description, /操作中のミノと HOLD は数えません.+14 より短くしたときの強さは未確認/u);
+  const before = { ppsEnabled: true, pps: 1, visits: 2000, thinkTimeEnabled: true, thinkMs: 500 };
+  for (const same of [defaultBotParameters(bot), read({}), read({ nextPieces: 14 })]) assert.equal(JSON.stringify(same), JSON.stringify(before));
+  assert.deepEqual(read({ nextPieces: 5 }), { ...before, nextPieces: 5 });
+  for (const nextPieces of [4, 15, 5.5, "7"]) assert.throws(() => read({ nextPieces }), /nextPieces must be an integer from 5 to 14/u);
+  // The other bots have QUEUE DEPTH, which counts the current piece.
+  assert.throws(() => read({ queueDepth: 14 }), /unsupported/u);
+  assert.throws(() => normalizeBotParameters("cc2-s2-champion", { nextPieces: 5 }), /unsupported/u);
+  // FAIR COMPARISON puts it back to its default and keeps the rest.
+  assert.deepEqual(fairComparisonBotParameters(bot, { nextPieces: 5, visits: 800 }), { ...before, visits: 800 });
+  const botParameters = { left: { [bot]: read({ nextPieces: 5, pps: 2 }) }, right: { [bot]: read({}) } };
+  const saved = JSON.parse(JSON.stringify({ botDefaultsRevision: BOT_DEFAULTS_REVISION, experimentalDefaultsRevision: EXPERIMENTAL_DEFAULTS_REVISION, botParameters }));
+  assert.deepEqual(sanitizePreferences(saved, normalizeBotParameters).botParameters, { left: { [bot]: { ...before, pps: 2, nextPieces: 5 } }, right: { [bot]: before } });
 });
 
 test("a screen that is later, missing or malformed is replaced by the assumed opponent of an analysis, and never fails", () => {
@@ -84,6 +124,7 @@ test("a decision without HOLD, or of another form, is an error and never a guess
   for (const edit of [(d) => { d.pieces.current = null; }, (d) => { d.pieces.hold = ""; }, (d) => { d.pieces.known = ["T", "I"]; }, (d) => { d.board.cells = d.board.cells.slice(1); }, (d) => { d.incoming.pendingRows = null; }]) {
     assert.throws(() => ask({ decision: changed(decision, edit) }), /正しい形ではありません/u);
   }
+  for (const lastWasClear of [undefined, null, "false", 0]) assert.throws(() => ask({ lastWasClear }), /正しい形ではありません/u);
   for (const sent of [null, [], SENT.slice(1), [...SENT.slice(1), null], [...SENT.slice(1), 1.5]]) assert.throws(() => ask({ sent }), /last eight locks/u);
 });
 

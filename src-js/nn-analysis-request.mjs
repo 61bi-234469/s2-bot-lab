@@ -9,10 +9,10 @@ import { resolvePlacementRules } from "./ruleset-profiles.mjs";
 import { projectS2AmountOnlyIncomingSnapshot } from "./s2-amount-only-incoming-snapshot.mjs";
 import { createPlacedTetromino } from "./triangle/placement-adapter.mjs";
 
-/** The bot on every host that offers it, and its name where it is for SINGLE ANALYSIS alone (its name in matches is in src-js/bot-parameters.mjs). */
-export const BOT_ID = "nn-screen-o", BOT_LABEL = "Nold Nlear（実験・局面分析のみ）";
+/** The bot on every host that offers it, and its name where it is for SINGLE ANALYSIS alone (its name in matches, with the same version, is in src-js/bot-parameters.mjs). */
+export const BOT_ID = "nn-screen-o", BOT_LABEL = "Nold Nlear 1.3.1（実験・局面分析のみ）";
 /** The letter of its network that sees the opponent's screen, in every message that names it. The id above is only a name: its letter is that of the first network. */
-export const SCREEN_NETWORK = "Q";
+export const SCREEN_NETWORK = "R";
 /** An analysed position: the engine plays 500 locks at most, and the search's multiplier table ends shortly after. */
 export const MAX_PIECES = 499;
 /** What a match tells the search as its number of locks (`matchClock`). */
@@ -26,6 +26,8 @@ const piece = (value) => typeof value === "string" && value.length === 1 && PIEC
 const cells = (value) => typeof value === "string" && /^[IJLOSTZG_]{400}$/u.test(value);
 const cell = (value) => value === null || (typeof value === "string" && /^[IJLOSTZG]$/u.test(value));
 const MALFORMED = "この局面の HOLD・NEXT・盤面が正しい形ではありません";
+/** What an analysis says of a side without a move: neither piece can spawn, or every lock lies above the rows of the network's policy. */
+export const NO_MOVE = "この局面には、網が扱える置き方がありません";
 const keys = (value, wanted) => value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).sort().join() === [...wanted].sort().join();
 
 /**
@@ -83,7 +85,7 @@ function line({ arm, pieces, sent, own, s }) {
   return {
     arm, pieces, opponentB2b: s === null ? 0 : s.b2b, sent,
     before: { cells: own.cells.replace(/_+$/u, ""), queue: [own.current, ...own.next].join(""), hold: own.hold,
-      holdAvailable: true, b2b: own.b2b, combo: own.combo, pendingRows: own.pendingRows, dueThisLockRows: own.dueThisLockRows },
+      holdAvailable: true, b2b: own.b2b, combo: own.combo, pendingRows: own.pendingRows, dueThisLockRows: own.dueThisLockRows, lastWasClear: own.lastWasClear },
     ...(s !== null && { opponent: { id: OBSERVATION, frame: pieces * FRAMES_PER_LOCK, board: [...s.board], current: { piece: s.current.piece, cells: [] },
       hold: s.hold, next: [...s.next], pendingRows: s.pendingRows, b2b: s.b2b, combo: s.combo } }),
   };
@@ -91,8 +93,8 @@ function line({ arm, pieces, sent, own, s }) {
 
 /**
  * The request line of one position for the search `arm` names, without its id: `{ request, network, refusal }`. `network`
- * is SCREEN_NETWORK when the screen goes along and "A" when it does not; `refusal` then says why. Own incoming garbage goes as two row counts, the
- * opponent as the observation with its frame set to the lock clock that the search expects (pieces * 60), after the
+ * is SCREEN_NETWORK when the screen goes along and "A" when it does not; `refusal` then says why. Own incoming garbage goes as two row counts,
+ * the own last lock as whether it cleared lines (a blocked piece rises then), the opponent as the observation with its frame set to the lock clock that the search expects (pieces * 60), after the
  * real frames were compared above. With `assumeOpponent` a position without a screen gets the assumed one above, so that
  * network answers it too: `assumed` is then true. A screen that was handed over and refused is never replaced.
  */
@@ -102,14 +104,14 @@ export function request({ state, opponentScreen = null, decisionFrame = null, ar
   if (state.pieces.holdAvailable !== true) throw new Error("この bot は HOLD が使える局面だけを扱います");
   if (!piece(state.pieces.current)) throw new Error("この局面には操作中のミノがありません");
   // Copied into the request below, so nothing but the pieces and cells themselves may stand there.
-  const { hold } = state.pieces, next = state.pieces.known.slice(0, 14);
-  if (!(hold === null || piece(hold)) || !next.every(piece) || !cells(state.board.cells)) throw new Error(MALFORMED);
+  const { hold } = state.pieces, { lastWasClear } = state.movement, next = state.pieces.known.slice(0, 14);
+  if (!(hold === null || piece(hold)) || !next.every(piece) || !cells(state.board.cells) || typeof lastWasClear !== "boolean") throw new Error(MALFORMED);
   const incoming = projectS2AmountOnlyIncomingSnapshot(state);
   const assumed = assumeOpponent && (opponentScreen === null || opponentScreen === undefined) && next.length >= 5;
   const refusal = assumed ? null : screenRefusal(opponentScreen, decisionFrame, state.time.logicalFrame);
   const s = assumed ? assumedOpponent(state.pieces.current, next) : opponentScreen;
   return { network: refusal === null ? SCREEN_NETWORK : "A", refusal, assumed, request: line({ arm, pieces, sent: Array(8).fill(0),
-    own: { cells: state.board.cells, current: state.pieces.current, next, hold, b2b: state.chain.b2b, combo: state.chain.combo, ...incoming },
+    own: { cells: state.board.cells, current: state.pieces.current, next, hold, b2b: state.chain.b2b, combo: state.chain.combo, lastWasClear, ...incoming },
     s: refusal === null ? s : null }) };
 }
 
@@ -128,21 +130,22 @@ export function matchClock({ frame, pieces, timeProgression }) {
 /**
  * The request line of the piece a player of a match has to place: `{ request, assumed, refusal }`, with the fields of an
  * analysed position and no other. `decision` is the player's own amount-only decision state (its incoming rows as the lock
- * will meet them), `opponentScreen` the referee's observation of the opponent in the same frame, `sent` the rows that the
- * player's last eight locks sent after cancelling, newest first. A screen that is missing or may not be read is replaced by
- * the assumed opponent of an analysis: `refusal` then says why.
+ * will meet them), `lastWasClear` whether its last lock cleared lines, `opponentScreen` the referee's observation of the opponent
+ * in the same frame, `sent` the rows that the player's last eight locks sent after cancelling, newest first. A screen that is missing or may not be read is replaced by
+ * the assumed opponent of an analysis: `refusal` then says why. `nextPieces` is how many of the player's own NEXT go along, at least
+ * the five of an assumed opponent and at most the 14 the network has places for; that of the opponent is always its screen's five.
  */
-export function matchRequest({ decision, opponentScreen = null, sent, timeProgression, arm }) {
+export function matchRequest({ decision, lastWasClear, opponentScreen = null, sent, timeProgression, arm, nextPieces = 14 }) {
   const { board, pieces: { current, hold, known, holdAvailable }, chain, lockTime, incoming } = decision;
   if (holdAvailable !== true) throw new Error("この bot は HOLD が使える局面だけを扱います");
-  const next = known.slice(0, 14);
+  const next = known.slice(0, nextPieces);
   if (!piece(current) || !(hold === null || piece(hold)) || !next.every(piece) || next.length < 5 || !cells(board.cells)
-    || ![chain.b2b, chain.combo, incoming.pendingRows, incoming.dueThisLockRows].every(count)) throw new Error(MALFORMED);
+    || ![chain.b2b, chain.combo, incoming.pendingRows, incoming.dueThisLockRows].every(count) || typeof lastWasClear !== "boolean") throw new Error(MALFORMED);
   if (!Array.isArray(sent) || sent.length !== 8 || !sent.every(count)) throw new Error("a match request needs the rows of the last eight locks");
   const refusal = matchScreenRefusal(opponentScreen, lockTime.logicalFrame);
   return { refusal, assumed: refusal !== null, request: line({ arm, sent: [...sent],
     pieces: matchClock({ frame: lockTime.logicalFrame, pieces: lockTime.piecesPlaced, timeProgression }),
-    own: { cells: board.cells, current, next, hold, b2b: chain.b2b, combo: chain.combo, pendingRows: incoming.pendingRows, dueThisLockRows: incoming.dueThisLockRows },
+    own: { cells: board.cells, current, next, hold, b2b: chain.b2b, combo: chain.combo, pendingRows: incoming.pendingRows, dueThisLockRows: incoming.dueThisLockRows, lastWasClear },
     s: refusal === null ? opponentScreen : assumedOpponent(current, next) }) };
 }
 

@@ -13,6 +13,7 @@ import { createGame, createGameFromReplayPosition, toS2GuiState } from "../cc2-g
 import { formatInputExecutionTooltip } from "../cc2-gui/field-render.mjs";
 import { LOAD_LIMIT_MS, NN_ANALYSIS_STATUS_EVENT, NN_MATCH_STATUS_EVENT, createNnClient } from "../cc2-gui/nn-analysis.mjs";
 import { MATCH_WORKER } from "../cc2-gui/nn-match.mjs";
+import { matchNotice, timeCutNotice } from "../cc2-gui/nn-notice.mjs";
 import { BACKENDS, answering, backendsOf, matching } from "../cc2-gui/nn-worker.mjs";
 import { createStaticCc2Runtime, createStaticNnAnalysis, createStaticNnMatchBot, installStaticTransport } from "../cc2-gui/static-host.mjs";
 import { ABSENT, DIFFERENT, MALFORMED_COUNTS, MALFORMED_PIECES, SAME, caseOf, cases, formFaults } from "../scripts/nn-analysis-cases.mjs";
@@ -46,8 +47,8 @@ class RecordingWorker extends EventTarget {
       load: async (loading) => {
         loading("WebGPU");
         const { search, standIn } = await openSearch(readFileSync(WASM));
-        return { backend: "WebGPU", network: async (rows, count) => standIn(rows, count),
-          search: async (request, network, live) => { if (live) return search(request, network, live); const { ms: _, ...result } = await search(request, network); results.push(result); return result; } };
+        return { backend: "WebGPU", rows: 32, network: async (rows, count) => standIn(rows, count),
+          search: async (request, network, live, rows) => { const { ms, ...result } = await search(request, network, live, rows); if (live) return { ...result, ms }; results.push(result); return result; } };
       } });
   }
   postMessage(message) { this.record.push(structuredClone(message)); void this.answer(structuredClone(message)); }
@@ -85,7 +86,7 @@ async function conformanceFaults(call) {
     for (const message of sent) {
       must(Object.keys(message).sort().join() === "id,request" && Number.isSafeInteger(message.id), `${name}: message keys`);
       must(message.request?.opponent !== undefined, `${name}: no screen in the request`);
-      for (const fault of formFaults(message.request, "s:0.7:500:8")) faults.push(`${name}: ${fault}`);
+      for (const fault of formFaults(message.request, "s:0.7:2000:32_spawn")) faults.push(`${name}: ${fault}`);
     }
   }
   // A refused screen sends nothing, which is checked above; a missing one is asked with the assumed opponent.
@@ -104,13 +105,13 @@ async function conformanceFaults(call) {
 }
 
 test("the worker is sent the public request alone, equal for positions that differ in hidden things only, and nothing for a refused one", { skip }, async () => {
-  assert.equal(ARM, "s:0.7:500:8");
-  assert.deepEqual([cases.size, SAME.length, DIFFERENT.length], [23, 14, 5]);
+  assert.equal(ARM, "s:0.7:2000:32_spawn");
+  assert.deepEqual([cases.size, SAME.length, DIFFERENT.length], [25, 14, 6]);
   assert.deepEqual(await conformanceFaults(api), []);
-  // Two passes of 20 answered cases, by one worker, started by the first question and loaded once.
-  assert.equal(messages.length, 40);
-  assert.equal(results.length, 40);
-  assert.ok(results.every((result) => result.visits === 500 && result.ranking.length > 1), "each decision is a whole search with its candidates");
+  // Two passes of 22 answered cases, by one worker, started by the first question and loaded once.
+  assert.equal(messages.length, 44);
+  assert.equal(results.length, 44);
+  assert.ok(results.every((result) => result.visits === 2000 && result.ranking.length > 1), "each decision is a whole search with its candidates");
   assert.deepEqual(workers.map((url) => url.slice(url.lastIndexOf("/cc2-gui/"))), ["/cc2-gui/nn/nn-worker.bundle.js?v=0123456789ab"]);
   assert.deepEqual(said, ["ダウンロード中 約 43 MB（WebGPU）", null]);
 });
@@ -140,7 +141,7 @@ test("the check above fails for a page that adds the position to the message", {
   assert.equal(done.size, leaks.size);
   const leaky = await import(`data:text/javascript;base64,${Buffer.from(text.replaceAll("import.meta.url", JSON.stringify(import.meta.url))).toString("base64")}`);
   const faults = await conformanceFaults(pageWith(leaky.installStaticTransport));
-  assert.equal(faults.filter((fault) => fault.endsWith(": message keys")).length, 20);
+  assert.equal(faults.filter((fault) => fault.endsWith(": message keys")).length, 22);
   assert.ok(faults.some((fault) => fault.startsWith("messages differ: base / own: other holes and RNG")), "the hidden part of the position is seen to go along");
 });
 
@@ -163,7 +164,7 @@ test("the cases carry what the replay gives under the name the hosts read", () =
   // The two replays without a screen once handed it over as `screen`, which no host reads: even a usable screen is lost that way,
   // so those cases checked nothing.
   const { state, opponentScreen, decisionFrame } = cases.get("base");
-  assert.deepEqual([request({ state, opponentScreen, decisionFrame, arm: ARM }).network, request({ state, screen: opponentScreen, decisionFrame, arm: ARM }).network], ["Q", "A"]);
+  assert.deepEqual([request({ state, opponentScreen, decisionFrame, arm: ARM }).network, request({ state, screen: opponentScreen, decisionFrame, arm: ARM }).network], ["R", "A"]);
   for (const [name, observation] of Object.entries(ABSENT)) {
     assert.deepEqual(observation, { decisionFrame: 200, screen: null }, name);
     assert.deepEqual([cases.get(name).opponentScreen, cases.get(name).decisionFrame], [null, 200], name);
@@ -210,7 +211,7 @@ ${["openReplayPositionInAnalysis", "analysisOriginIsOnBoard", "requestAnalysisOn
     assert.equal(messages.length, before + 1);
     assert.deepEqual(opponent, { ...JSON.parse(JSON.stringify(shown)), frame: (turn - 1) * 60, current: { piece: shown.current.piece, cells: [] } }, `turn ${turn}`);
     // 1 visit where every move loses at once: the search then stops at the network's first choice.
-    assert.match(row.note, /^網 Q（相手の画面あり）· (?:500|1) 訪問 · WebGPU$/u, `turn ${turn}`);
+    assert.match(row.note, /^網 R（相手の画面あり）· (?:2,000|1) 訪問 · WebGPU$/u, `turn ${turn}`);
     assert.equal(row.rows.length, 1);
   }
   // Without a screen the network gets the assumed opponent, and nothing of the replay's other players.
@@ -218,7 +219,7 @@ ${["openReplayPositionInAnalysis", "analysisOriginIsOnBoard", "requestAnalysisOn
   const [, right] = ir.rounds[0].players, whole = ir.rounds[0].players, askedBefore = messages.length;
   const assumes = async () => {
     const row = await analyse(), { before, pieces, opponent } = messages.at(-1).request;
-    assert.match(row.note, /^網 Q（相手は空の盤面と仮定）· \d+ 訪問 · WebGPU$/u);
+    assert.match(row.note, /^網 R（相手は空の盤面と仮定）· [\d,]+ 訪問 · WebGPU$/u);
     assert.equal("opponentScreen" in asked.at(-1).body, false);
     assert.deepEqual(opponent, { id: "s2-opponent-screen-observation/1", frame: pieces * 60, board: [], current: { piece: before.queue[0], cells: [] },
       hold: null, next: [...before.queue.slice(1, 6)], pendingRows: 0, b2b: 0, combo: 0 });
@@ -254,7 +255,7 @@ test("with its parts the bot is the last of the list and for analysis only; with
   assert.deepEqual(listed, { ...without, bots: [...without.bots, { id: BOT_ID, label: BOT_LABEL, description: listed.bots.at(-1).description, summary: listed.bots.at(-1).summary,
     analysisOnly: true, experimental: true, available: true, reason: null, parameters: [] }] });
   // The size is said where the bot is chosen.
-  assert.match(listed.bots.at(-1).summary, /^初回に約 40〜43 MB をダウンロード · 500 訪問 · 強さは未確認$/u);
+  assert.match(listed.bots.at(-1).summary, /^初回に約 40〜43 MB ダウンロード · 最大 2,000 訪問 · 強さは未確認（対戦では、遅い端末ほど先読みが時間で打ち切られます）$/u);
   assert.equal(BOT_ID in INPUT_BOT_PROFILES, false);
   assert.doesNotMatch(readFileSync("cc2-gui/index.html", "utf8"), new RegExp(BOT_ID, "u"));
 });
@@ -284,8 +285,10 @@ test("a build that carries the bot offers it for real-time matches, under anothe
   const listed = (await api("/api/bots")).body.bots, bot = listed.at(-1), { label, description, parameters } = EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS[BOT_ID];
   const { groupNotes: _, ...shown } = bot;
   assert.deepEqual(shown, { id: BOT_ID, label, description, summary: bot.summary, analysisOnly: true, inputMatch: true, experimental: true, available: true, reason: null, parameters: structuredClone(parameters) });
-  assert.equal(label, "Nold Nlear（実験）");
-  assert.deepEqual(parameters.map(({ key, defaultValue }) => [key, defaultValue]), [["ppsEnabled", true], ["pps", 1], ["visits", 500], ["thinkTimeEnabled", true], ["thinkMs", 500]]);
+  // One version under both names.
+  assert.equal(label, "Nold Nlear 1.3.1（実験）");
+  assert.equal(BOT_LABEL.split("（")[0], label.split("（")[0]);
+  assert.deepEqual(parameters.map(({ key, defaultValue }) => [key, defaultValue]), [["ppsEnabled", true], ["pps", 1], ["visits", 2000], ["thinkTimeEnabled", true], ["thinkMs", 500], ["nextPieces", 14]]);
   assert.match(description, /強さは未確認/u);
   assert.equal(listed.filter(({ experimental, inputMatch }) => experimental || inputMatch).length, 1);
   assert.equal(createStaticNnMatchBot({ assets: null }), null);
@@ -347,15 +350,15 @@ async function pageList(capabilities, { chosen }) {
   const ids = ["cc2-raw", "cc2-s2-champion"], saved = [], listeners = {}, elements = { "analysis-bot": select(ids), "left-bot": select(ids), "right-bot": select(["human", ...ids]),
     "think-ms": {}, "match-bot-note": {}, "candidate-status": {}, "match-status": {}, "match-experiment-note": {}, "match-ttrm-compatible": { checked: true } };
   for (const id of ["left-bot", "right-bot"]) Object.assign(elements[id], { id, value: "cc2-raw" });
-  const context = vm.createContext({ elements, document: { createElement: element }, window: { addEventListener: (type, listener) => { listeners[type] = listener; } }, NN_ANALYSIS_STATUS_EVENT, NN_MATCH_STATUS_EVENT, MULTITHREAD_UNAVAILABLE_EVENT: "other",
+  const context = vm.createContext({ elements, document: { createElement: element }, window: { addEventListener: (type, listener) => { listeners[type] = listener; } }, NN_ANALYSIS_STATUS_EVENT, NN_MATCH_STATUS_EVENT, NETWORK_ASSETS: ASSETS, matchNotice, timeCutNotice, MULTITHREAD_UNAVAILABLE_EVENT: "other",
     fetch: async () => ({ ok: true, json: async () => structuredClone(capabilities) }), localStorage: { setItem: (_, text) => saved.push(JSON.parse(text)) } });
-  vm.runInContext(`let b2bCharging = false, botCapabilities = new Map(), ordinaryAnalysisBot = null, normalAnalysisBot = null, analyzing = false, mode = "analysis", botParameters = {}, humanControls = {}, matchStarting = false, matchRunning = false;
-const BOT_PARAMETER_DEFINITIONS = {}, BOT_SIDES = ["left", "right"], CONTROL_PREFERENCE_IDS = ["analysis-bot", "left-bot", "right-bot"], TOGGLE_PREFERENCE_IDS = [], BOT_DEFAULTS_REVISION = 1, PREFERENCES_STORAGE_KEY = "k";
+  vm.runInContext(`let b2bCharging = false, botCapabilities = new Map(), ordinaryAnalysisBot = null, normalAnalysisBot = null, analyzing = false, mode = "analysis", botParameters = {}, humanControls = {}, matchStarting = false, matchRunning = false, leftBotsNote = "", matchSeries = null;
+const BOT_PARAMETER_DEFINITIONS = {}, BOT_SIDES = ["left", "right"], CONTROL_PREFERENCE_IDS = ["analysis-bot", "left-bot", "right-bot"], TOGGLE_PREFERENCE_IDS = [], BOT_DEFAULTS_REVISION = 1, EXPERIMENTAL_DEFAULTS_REVISION = 1, PREFERENCES_STORAGE_KEY = "k";
 const INPUT_SUPPORTED_TYPES = new Set(["human", "cc2-raw", "cc2-s2-champion"]), ordinaryMatchBots = {};
 const renderAnalysisEngineIdentity = () => {}, turnOffUnavailableMultithread = () => {}, shortBotLabel = (label) => label;
 const renderBotSettingsSummary = () => {}, applyMultithreadIsolation = () => {}, renderMatchKeyLine = () => {}, renderMatchRunButton = () => {}, inputModeActive = () => false;
 const analysisOnlyBot = (id) => botCapabilities.get(id)?.analysisOnly === true;
-${["loadBotCapabilities", "renderAnalysisOnlyOptions", "savePreferences", "setCandidateStatus", "syncInputBotOptions", "inputBotAdmitted", "inputModeSelected", "leaveInputOnlyBots", "rememberOrdinaryMatchBot", "botLabelFor", "sideName"].map((name) => fn(app, name)).join("\n")}`, context);
+${["loadBotCapabilities", "renderAnalysisOnlyOptions", "savePreferences", "setCandidateStatus", "syncInputBotOptions", "inputBotAdmitted", "inputModeSelected", "leaveInputOnlyBots", "networkBotChosen", "renderExperimentNote", "matchSeriesWinner", "rememberOrdinaryMatchBot", "botLabelFor", "sideName"].map((name) => fn(app, name)).join("\n")}`, context);
   await vm.runInContext("loadBotCapabilities()", context);
   return { elements, listeners, run: (code) => vm.runInContext(code, context), stored: (id = "analysis-bot") => { vm.runInContext("savePreferences()", context); return saved.at(-1).controls[id]; } };
 }
@@ -412,14 +415,16 @@ test("both sides of a match have the bot in the same group where the host plays 
   page.run("matchStarting = true");
   assert.deepEqual([say("ダウンロード中"), say(null)], ["ダウンロード中", "ダウンロード中"]);
 
-  // Real time to real time: nothing happens. To the fixed search: both sides go back, with the reason, and the entry cannot be chosen.
+  // Real time to real time: nothing happens, and what the bot downloads stays said. To the fixed search: both sides go back, with the reason, and the entry cannot be chosen.
   const note = page.elements["match-experiment-note"], option = (select) => select.options.find(({ value }) => value === BOT_ID);
   page.run("leaveInputOnlyBots(); syncInputBotOptions()");
-  assert.deepEqual([sides.map(({ value }) => value), note.hidden, option(sides[0]).disabled], [[BOT_ID, BOT_ID], true, false]);
+  const notice = "Nold Nlear：初回に約 40〜43 MB をダウンロードします。遅い端末では先読みが時間で打ち切られ、調べる局面が減ります（強さへの影響は未確認）";
+  assert.deepEqual([sides.map(({ value }) => value), note.hidden, note.textContent, option(sides[0]).disabled], [[BOT_ID, BOT_ID], false, notice, false]);
   page.elements["match-ttrm-compatible"].checked = false;
   page.run("leaveInputOnlyBots(); syncInputBotOptions()");
   assert.deepEqual([sides.map(({ value }) => value), note.hidden], [["cc2-raw", "cc2-s2-champion"], false]);
-  assert.match(note.textContent, /LEFT を .+ に戻しました（Nold Nlear（実験） は実時間 \.ttrm の対戦だけで使えます）。RIGHT を /u);
+  assert.match(note.textContent, /LEFT を .+ に戻しました（Nold Nlear 1\.3\.1（実験） は実時間 \.ttrm の対戦だけで使えます）。RIGHT を /u);
+  assert.doesNotMatch(note.textContent, /ダウンロード/u);
   for (const select of sides) {
     assert.equal(option(select).disabled, true);
     assert.equal(option(select).title, "固定探索 .json では使えません（実時間 .ttrm の対戦だけで使えます）");
@@ -457,7 +462,7 @@ test("parts that do not finish loading are given up with the reason, and only th
   t.mock.timers.tick(1);
   assert.deepEqual([started[0].ended, texts.at(-1)], [undefined, "ダウンロード中 約 40 MB（WASM）"]);
   t.mock.timers.tick(1);
-  await assert.rejects(first, /網 Q の読み込みが 5 分で終わらなかったので、やめました/u);
+  await assert.rejects(first, /網 R の読み込みが 5 分で終わらなかったので、やめました/u);
   assert.deepEqual([started[0].ended, texts.at(-1)], [true, null]);
   // The next question starts again. Once the parts are there, a long search is not cut off.
   const second = ask({ a: 2 });
@@ -481,7 +486,7 @@ test("a worker that fails says why and is not used again; questions are answered
   const first = ask({ a: 1 }), second = ask({ a: 2 });
   started[0].say({ loading: "WASM" });
   started[0].say({ id: 1, error: "net.onnx: HTTP 404" });
-  await assert.rejects(first, /網 Q の計算が止まりました: net\.onnx: HTTP 404/u);
+  await assert.rejects(first, /網 R の計算が止まりました: net\.onnx: HTTP 404/u);
   await assert.rejects(second, /HTTP 404/u);
   assert.deepEqual([started[0].ended, texts], [true, ["ダウンロード中 約 40 MB（WASM）", null]]);
   const third = ask({ a: 3 });

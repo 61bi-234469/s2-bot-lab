@@ -5,8 +5,8 @@
 //! The ABI has the shape of bot/cc2-spike-wasm's: `search_alloc(length)`, `search_dealloc(pointer, length)`, and calls that
 //! return a pointer to a little-endian u32 length and that many bytes (`search_dealloc` with length + 4). Numbers are
 //! little-endian.
-//!   search_start(pointer, length)   a request as JSON (`open`); null when the search has started. A request with `"live": true`
-//!                                   may also get `{"cannotHandle": "..."}` (`cannot_handle`), and then no search has started
+//!   search_start(pointer, length)   a request as JSON (`open`); null when the search has started, or `{"cannotHandle": "..."}` for a
+//!                                   side that has no move, and then no search has started
 //!   search_leaves()                 u32 count, count rows of `WIDE_BYTES`, count u16 numbers of legal moves, then those moves,
 //!                                   u16 each. Count 0: the move is chosen
 //!   search_supply(pointer, length)  f32 each: the value of every leaf of `search_leaves`, then the logits of their legal moves,
@@ -38,7 +38,7 @@ pub mod trace;
 pub mod view;
 
 use cold_clear_2_s2::spike_stress::Multiplier;
-use search::{multipliers, Rules, Tree, STAGE0};
+use search::{multipliers, Ahead, Rules, Tree, STAGE0};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -52,8 +52,12 @@ pub fn rules(r: &Value) -> Result<Rules, String> {
 }
 
 /// What a request of src-js/nn-analysis-request.mjs shows. The network was trained with the opponent's screen, so a request
-/// without a screen of the opponent that `convert::screen` takes is refused.
+/// without a screen of the opponent that `convert::screen` takes is refused. So is one that does not say whether the side's last
+/// lock cleared lines: a blocked piece rises only then.
 pub fn view_of(r: &Value) -> Result<PublicView, String> {
+    if !r["before"]["lastWasClear"].is_boolean() {
+        return Err("a request that does not say whether the last lock cleared lines".into());
+    }
     let sent = std::array::from_fn(|i| r["sent"][i].as_u64().expect("sent") as u32);
     let mut view = convert::view(r, r["opponentB2b"].as_u64().expect("opponentB2b") as u32, sent, &mut Multiplier::new());
     view.screen = convert::screen(&r["opponent"], view.pieces * env::FRAMES_PER_LOCK as u64, view.opponent_b2b);
@@ -63,38 +67,20 @@ pub fn view_of(r: &Value) -> Result<PublicView, String> {
     Ok(view)
 }
 
-/// The search of a request, with `visits`, `c` and `leaves` beside its own fields (the bridge adds them).
+/// The search of a request, with `visits`, `c` and `leaves` beside its own fields (the bridge adds them). It reads the end rule
+/// of the match engine: a side is out when its next piece cannot spawn, however high its board is.
 pub fn open(r: &Value) -> Result<Tree<'static>, String> {
-    Ok(searching(view_of(r)?, rules(r)?))
-}
-fn searching(view: PublicView, rules: Rules) -> Tree<'static> {
     static TABLE: OnceLock<Vec<f64>> = OnceLock::new();
     let mut tree = Tree::new(TABLE.get_or_init(multipliers));
-    tree.rules = rules;
-    tree.start(view);
-    tree
+    (tree.rules, tree.ahead) = (rules(r)?, Ahead::Spawn);
+    tree.start(view_of(r)?);
+    Ok(tree)
 }
 
-/// Why a piece that is still in play in a real-time match is none the search can be asked about; the referee there keeps a side
-/// alive in positions that are lost (`env::Core::topped_out`), and never searched, in the games the network was trained on. A
-/// block in row 20 or above comes first: listing the moves of such a board can reach a lock above row 23, which has no policy index and traps. Below
-/// that every lock fits. A board without any move has nothing to search.
-pub fn cannot_handle(view: &PublicView) -> Option<&'static str> {
-    if view.board.cols.iter().any(|column| column >> 20 != 0) {
-        return Some("a block in row 20 or above");
-    }
-    let mut legal = Vec::new();
-    env::legal(&view.board, &view.queue, 0, view.hold, &mut legal);
-    legal.is_empty().then_some("no legal move")
-}
-/// `search_start`: the search, or for a live request why there is none. No other request is looked at for that.
+/// `search_start`: the search, or why there is none. A side has no move when neither of its pieces can spawn, or when every lock
+/// lies too high for a policy index (a piece in play in a real-time match may still fall there by itself).
 pub fn start(r: &Value) -> Result<Result<Tree<'static>, &'static str>, String> {
-    let (view, rules) = (view_of(r)?, rules(r)?);
-    let refused = if r["live"] == true { cannot_handle(&view) } else { None };
-    Ok(match refused {
-        Some(why) => Err(why),
-        None => Ok(searching(view, rules)),
-    })
+    open(r).map(|tree| if tree.no_move { Err("no legal move") } else { Ok(tree) })
 }
 
 /// Ends a search that no leaf keeps waiting with the visits it has: the move is then the one a search of exactly that many visits

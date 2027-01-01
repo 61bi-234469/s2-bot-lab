@@ -55,9 +55,9 @@ test("PPS LIMIT above 1 up to 10 plays exactly RG-CB (EXPERIMENTAL) ON", () => {
   }
 });
 
-test("nothing changes above 10, with PPS OFF, in a turn match, or with another of the six settings on", () => {
+test("nothing changes above 10, with PPS OFF, or with another of the six settings on", () => {
   const unchanged = [
-    [{ pps: 10.1 }], [{ pps: 20 }], [{ ppsEnabled: false }], [{ pps: 1 }, { turnMatch: true }], [{ pps: 10 }, { turnMatch: true }],
+    [{ pps: 10.1 }], [{ pps: 20 }], [{ ppsEnabled: false }],
     ...[1, 3, 10].flatMap((pps) => [{ freshIncomingEnabled: true }, { lowPpsBoostEnabled: true }, { rgEnabled: true }, { rgCbEnabled: true }, { multithreadEnabled: true }, { perMoveBudgetEnabled: true }]
       .map((setting) => [{ pps, ...setting }])),
   ];
@@ -66,4 +66,23 @@ test("nothing changes above 10, with PPS OFF, in a turn match, or with another o
     assert.equal(played.band, "none", JSON.stringify(input));
     assert.deepEqual(played.parameters, side(input), JSON.stringify(input));
   }
+});
+
+// Sold Slear 1.7.1 (RG-CB) and 1.7.2 (PER-MOVE BUDGET as well): a turn match, and a match of two bots outside TTRM INPUT.
+test("where the time of a move does not count the current champion plays exactly RG-CB and PER-MOVE BUDGET (EXPERIMENTAL) ON, whatever its PPS; Sold Slear 1.6 does not", () => {
+  const untimed = { untimed: true };
+  for (const input of [{}, { pps: 10 }, { pps: 20 }, { ppsEnabled: false }, { selectionLimit: 512 }, { selectionLimit: 2 }, { realSpawnEnabled: false }, { perMoveBudgetEnabled: true }]) {
+    assert.deepEqual(band(input, untimed), { parameters: side({ ...input, rgCbEnabled: true, perMoveBudgetEnabled: true }), band: "rg-cb-untimed" }, JSON.stringify(input));
+    const former = normalizeBotParameters("cc2-s2-champion-pps-band-auto", (({ realSpawnEnabled: _spawn, ...rest }) => ({ ppsEnabled: true, pps: 1, ...rest }))(input));
+    assert.deepEqual(ppsBandAutoParameters("cc2-s2-champion-pps-band-auto", former, untimed), { parameters: former, band: "none" });
+  }
+  // What PER-MOVE BUDGET does not admit leaves RG-CB alone.
+  for (const input of [{ thinkTimeEnabled: true }, { thinkTimeEnabled: true, selectionEnabled: false }, { selectionLimit: 1 }]) {
+    assert.deepEqual(band(input, untimed), { parameters: side({ ...input, rgCbEnabled: true }), band: "rg-cb-untimed" }, JSON.stringify(input));
+  }
+  for (const setting of ["freshIncomingEnabled", "lowPpsBoostEnabled", "rgEnabled", "rgCbEnabled", "multithreadEnabled"]) {
+    assert.deepEqual(band({ [setting]: true }, untimed), { parameters: side({ [setting]: true }), band: "none" }, setting);
+  }
+  assert.equal(band({ ppsBandAutoEnabled: false }, untimed).band, null);
+  assert.equal(ppsBandAutoParameters(TYPE, fairComparisonBotParameters(TYPE, {}), untimed).band, null);
 });

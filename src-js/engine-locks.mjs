@@ -1,4 +1,4 @@
-// Every lock the match engine allows from its spawn pose, by breadth-first search with the engine's own spawn, collision
+// Every lock the match engine allows from where it spawns the piece, by breadth-first search with the engine's own spawn, collision
 // and kick functions. The S2 spin of a lock is the JS Simulator's, for each last input that can end in the pose.
 import { Tetromino, legal, performKick } from "@haelp/teto/engine";
 import { canonicalBoardToTriangle, evaluatePlacement } from "./triangle/placement-adapter.mjs";
@@ -10,8 +10,12 @@ const FALL = 0.04; // the engine's spawn height is 20 + 2.04
 
 export const cellKey = (cells) => cells.map(([x, y]) => y * 10 + x).sort((a, b) => a - b).join(".");
 
-/** Map `cells|spin` -> placement (with rotation evidence) for one piece. Throws if the Simulator refuses a lock. */
-export function engineLocks(state, piece, usedHold, rules, count = { evaluated: 0 }) {
+/**
+ * Map `cells|spin` -> placement (with rotation evidence) for one piece, empty when it cannot spawn. Throws if the Simulator refuses
+ * a lock. The piece starts in the engine's spawn pose; right after a lock that cleared lines (`movement.lastWasClear`) a blocked
+ * one rises until it fits. `from`: [x, y] of that first pose, for a caller that has it from the engine itself.
+ */
+export function engineLocks(state, piece, usedHold, rules, count = { evaluated: 0 }, from = null) {
   const board = canonicalBoardToTriangle(state.board).state;
   const spawn = new Tetromino({ symbol: piece.toLowerCase(), initialRotation: 0, boardHeight: 20, boardWidth: 10 });
   const at = (r, x, y) => spawn.states[r].map(([bx, by]) => [bx + x, y - by]);
@@ -23,7 +27,8 @@ export function engineLocks(state, piece, usedHold, rules, count = { evaluated: 
     if (!inputs) { poses.set(key, inputs = new Map()); queue.push([r, x, y]); }
     inputs.set(evidence === null ? "move" : `${evidence.kickId}:${evidence.kickIndex}`, evidence);
   };
-  const [sx, sy] = [spawn.location[0], Math.floor(spawn.location[1])];
+  let [sx, sy] = from ?? [spawn.location[0], Math.floor(spawn.location[1])];
+  if (from === null && state.movement?.lastWasClear === true) while (sy < state.board.height && !legal(at(0, sx, sy), board)) sy += 1;
   if (!legal(at(0, sx, sy), board)) return new Map();
   reach(0, sx, sy, null);
   for (let i = 0; i < queue.length; i += 1) {

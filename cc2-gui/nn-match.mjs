@@ -60,7 +60,7 @@ export function createNnMatchBot({ type, label, assets, network, WorkerType = gl
     worker.postMessage({ warm: true });
 
     /**
-     * One question. `answer` is what the worker says: `{ move, ranking, visits, cut, ms, backend }`, `{ cannotHandle }`, or
+     * One question. `answer` is what the worker says: `{ move, ranking, winRate, visits, cut, ms, backend }`, `{ cannotHandle }`, or
      * `{ cancelled }` once it has been taken back. `cancel` takes it back and still waits for the worker, which has to be free
      * before the next one; `abandon` does not wait, for a match that is over.
      */
