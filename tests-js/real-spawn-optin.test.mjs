@@ -55,8 +55,9 @@ test("REAL SPAWN is a default-on setting of the current champion, always present
 });
 
 test("Sold Slear 1.6 has every setting of the champion but REAL SPAWN, with the same defaults", () => {
-  // The text of PPS BAND AUTO differs: only the champion's works in untimed matches (since Sold Slear 1.7.1).
-  const settings = (type) => botParameterCapability(type).parameters.map(({ description, ...parameter }) => ({ ...parameter, ...(parameter.key === "ppsBandAutoEnabled" ? {} : { description }) }));
+  // What the page says of PPS BAND AUTO differs, and the marks it goes by: only the champion's works in untimed matches (since Sold Slear 1.7.1).
+  const settings = (type) => botParameterCapability(type).parameters.map(({ description, inputOnly, yieldsTo, ...parameter }) =>
+    ({ ...parameter, ...(parameter.key === "ppsBandAutoEnabled" ? {} : { description, inputOnly, yieldsTo }) }));
   assert.deepEqual(settings(FORMER), settings(TYPE).filter(({ key }) => key !== "realSpawnEnabled"));
   assert.deepEqual({ ...defaultBotParameters(FORMER), ...ON }, defaultBotParameters(TYPE));
 });

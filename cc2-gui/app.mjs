@@ -438,16 +438,15 @@ elements["match-settings"].addEventListener("input", () => renderExecutionScopeN
 elements["human-match-rules"].addEventListener("input", syncHumanMatchRuleSummary);
 elements["human-match-rules"].addEventListener("change", syncHumanMatchRuleSummary);
 elements["match-fair-comparison"].addEventListener("change", syncFairComparisonControls);
-/* The two execution paths are one stored switch; the buttons only set it. */
-for (const [id, inputMode] of [["match-path-ttrm", true], ["match-path-json", false]]) {
-  elements[id].addEventListener("click", () => {
-    const toggle = elements["match-ttrm-compatible"];
-    if (toggle.checked === inputMode) return;
-    toggle.checked = inputMode;
-    toggle.dispatchEvent(new Event("change", { bubbles: true }));
-    renderExecutionScopeNotes();
-  });
-}
+/* The two execution paths are one stored switch, the hidden checkbox; the
+   pull-down only shows and sets it. */
+elements["match-path"].addEventListener("change", () => {
+  const toggle = elements["match-ttrm-compatible"];
+  const inputMode = elements["match-path"].value === "ttrm";
+  if (toggle.checked === inputMode) return;
+  toggle.checked = inputMode;
+  toggle.dispatchEvent(new Event("change", { bubbles: true }));
+});
 /* MATCH SETTINGS opens over the boards, so a press anywhere else, moving the
    focus out of it, or Escape closes it. Escape stops here: it is also the
    default 1P restart key. */
@@ -807,6 +806,33 @@ function restoreHumanRules() {
   savePreferences();
 }
 
+/* Whether a bot parameter or a 1P handling field works on the selected
+   execution path (`inputOnly` in its definition). One that does not is left out
+   of the dialog and of the summaries, and keeps its stored value. */
+function settingShown(setting) {
+  return setting.inputOnly !== true || inputModeSelected();
+}
+
+/* The labels of the settings in `keys` that are ON but not shown: they still
+   travel with the match, so the setting they hold back has to say so. */
+function hiddenSettingsOn(keys, capability, values) {
+  return capability.parameters.filter((parameter) =>
+    keys?.includes(parameter.key) === true && !settingShown(parameter) && values[parameter.key] === true)
+    .map((parameter) => parameter.label);
+}
+
+/* What such settings do to a shown one, or null. */
+function hiddenSettingLock(parameter, capability, values) {
+  const excluded = hiddenSettingsOn(parameter.excludes, capability, values);
+  const stopping = hiddenSettingsOn(parameter.yieldsTo, capability, values);
+  if (excluded.length + stopping.length === 0) return null;
+  const names = (excluded.length > 0 ? excluded : stopping).join("・");
+  return {
+    disabled: excluded.length > 0,
+    text: `実時間 .ttrm 用の ${names} が ON の間は${excluded.length > 0 ? "、同時に ON にできません" : "働きません"}。OFF にするには、実行方式を実時間 .ttrm に変えてからこの設定を開きます。`,
+  };
+}
+
 /* A flat list of rows hid the two relationships that decide what the dialog
    actually does: which toggle owns which limit, and which rows are live right
    now. Each toggle therefore becomes a card holding its own limit, and every
@@ -814,14 +840,15 @@ function restoreHumanRules() {
    tooltip that never shows on touch and barely registers against this palette. */
 function botSettingsFields(capability, values) {
   const dependents = new Map();
-  for (const parameter of capability.parameters) {
+  const shown = capability.parameters.filter(settingShown);
+  for (const parameter of shown) {
     if (parameter.controlledBy === undefined) continue;
     dependents.set(parameter.controlledBy, [...dependents.get(parameter.controlledBy) ?? [], parameter]);
   }
   const nodes = [];
   if (capability.description) nodes.push(settingsDetails("Bot の説明", capability.description));
   const sections = new Map();
-  for (const [groupId, parameters] of groupBotParameters(capability.parameters)) {
+  for (const [groupId, parameters] of groupBotParameters(shown)) {
     const group = BOT_PARAMETER_GROUPS[groupId];
     const groupNodes = [];
     if (group !== undefined) groupNodes.push(botSettingsHeading(group.label));
@@ -829,7 +856,7 @@ function botSettingsFields(capability, values) {
     for (const parameter of parameters) {
       const children = dependents.get(parameter.key) ?? [];
       groupNodes.push(children.length === 0
-        ? botParameterRow(parameter, values)
+        ? botParameterRow(parameter, values, { lock: hiddenSettingLock(parameter, capability, values) })
         : botParameterCard(parameter, children, values));
     }
     const note = capability.groupNotes?.[groupId] ?? group?.note;
@@ -907,7 +934,7 @@ function botParameterCard(parameter, dependents, values) {
   return card;
 }
 
-function botParameterRow(parameter, values, { nested = false, describe = true, state = true } = {}) {
+function botParameterRow(parameter, values, { nested = false, describe = true, state = true, lock = null } = {}) {
   const row = document.createElement("div");
   row.className = "bot-parameter";
   row.dataset.control = parameter.type;
@@ -948,7 +975,7 @@ function botParameterRow(parameter, values, { nested = false, describe = true, s
     input.value = effectivePps(values);
     input.disabled = true;
   }
-  if (parameter.disabled === true) input.disabled = true;
+  if (parameter.disabled === true || lock?.disabled === true) input.disabled = true;
   control.append(input);
   if (parameter.suffix) {
     const suffix = document.createElement("span");
@@ -957,15 +984,15 @@ function botParameterRow(parameter, values, { nested = false, describe = true, s
   }
   row.append(label, control);
   if (describe && parameter.description) row.append(botParameterDescription(parameter));
-  if (state) row.append(botParameterStateElement(parameter, values));
+  if (state) row.append(botParameterStateElement(parameter, values, lock));
   return row;
 }
 
-function botParameterStateElement(parameter, values) {
+function botParameterStateElement(parameter, values, lock = null) {
   const state = document.createElement("small");
   state.className = "bot-parameter-state";
   state.id = `bot-parameter-state-${parameter.key}`;
-  state.textContent = botParameterStateText(parameter, values);
+  state.textContent = botParameterStateText(parameter, values) || (lock?.text ?? "");
   return state;
 }
 
@@ -1123,7 +1150,7 @@ function renderSearchBudgetSummary(form, selection, thinkTime) {
 /* The 1P handling settings follow the `input` and `keys` tabs of the reference
    fork: one tab for the handling values, one with a rebindable row per action. */
 function humanHandlingRows() {
-  return HUMAN_HANDLING_FIELDS.map((field) => {
+  return HUMAN_HANDLING_FIELDS.filter(settingShown).map((field) => {
     const row = document.createElement("div");
     row.className = "bot-parameter";
     const label = document.createElement("label");
@@ -1239,6 +1266,7 @@ function saveHumanSettings() {
     if (!reportPanelValidity(panel, () => selectHumanSettingsTab(name))) return false;
   }
   const handling = Object.fromEntries(HUMAN_HANDLING_FIELDS.map((field) => {
+    if (!settingShown(field)) return [field.key, humanControls.handling[field.key]];
     const input = form.elements.namedItem(`human-handling-${field.key}`);
     if (field.type === "boolean") return [field.key, input.checked];
     if (field.type === "select") return [field.key, input.value];
@@ -1281,6 +1309,8 @@ function saveBotSettings(event) {
     return;
   }
   const candidate = Object.fromEntries(capability.parameters.map((parameter) => {
+    // A setting of the other execution path is not in the form and keeps its value.
+    if (!settingShown(parameter)) return [parameter.key, values[parameter.key]];
     const input = form.elements.namedItem(parameter.key);
     if (parameter.key === "pps" && ppsIsOverridden()) return [parameter.key, values[parameter.key]];
     return [parameter.key, parameter.type === "boolean" ? input.checked
@@ -1343,7 +1373,7 @@ function renderBotSettingsSummary(side) {
     ? fairComparisonBotParameters(botType, configuredValues)
     : configuredValues;
   if (botType === "human") {
-    const handlingSummary = describeHumanControls(humanControls);
+    const handlingSummary = describeHumanControls(humanControls, { irs: inputModeSelected() });
     const rules = [
       ["ターン勝負", humanTurnMatchSummary()],
       ["初期ガベージ", humanHandicapSummary()],
@@ -1354,7 +1384,7 @@ function renderBotSettingsSummary(side) {
     summary.title = describe(rules);
     return;
   }
-  const visible = capability.parameters.filter((parameter) => {
+  const visible = capability.parameters.filter(settingShown).filter((parameter) => {
     // A default-off opt-in is named only while it is ON: listing every one of
     // them as OFF buried the settings that do apply.
     if (parameter.omitDefault === true && parameter.type === "boolean") return values[parameter.key] === true;
@@ -1378,7 +1408,9 @@ function renderBotSettingsSummary(side) {
     const shown = type === "boolean" ? state
       : type === "enum" ? parameter.options?.find((option) => option.value === value)?.label ?? value
         : `${value}${parameter.suffix ? ` ${parameter.suffix}` : ""}`;
-    const detail = `${label} ${shown}${source}`;
+    // A setting of the other path that is ON keeps PPS BAND AUTO from working on this one too.
+    const stopping = value === true ? hiddenSettingsOn(parameter.yieldsTo, capability, values) : [];
+    const detail = `${label} ${shown}${source}${stopping.length > 0 ? `（${stopping.join("・")} が ON のため停止）` : ""}`;
     full.push(detail);
     switch (key) {
       case "ppsEnabled": break;
@@ -1389,7 +1421,7 @@ function renderBotSettingsSummary(side) {
       case "thinkMs": compact.push(`${value.toLocaleString("en-US")} ms`); break;
       case "visits": compact.push(`${value.toLocaleString("en-US")} VISITS`); break;
       case "queueDepth": compact.push(`Q${value}`); break;
-      case "ppsBandAutoEnabled": if (!value) compact.push("AUTO OFF"); break;
+      case "ppsBandAutoEnabled": if (!value) compact.push("AUTO OFF"); else if (stopping.length > 0) compact.push("AUTO 停止"); break;
       // The current champion has it ON by default; for Raw CC2 and chouhy it is an opt-in, listed here only while it is ON.
       case "realSpawnEnabled": if (parameter.omitDefault === true) compact.push(label); else if (!value) compact.push("REAL SPAWN OFF"); break;
       default: compact.push(parameter.omitDefault && type === "boolean" ? label : detail);
@@ -2750,7 +2782,7 @@ function createMatchSeries({ excludedRandomSeed = null } = {}) {
         ? null
         : readBoundedInteger("match-max-turns", 1, 10_000),
       firstTo: readBoundedInteger("match-count", 1, 100),
-      preLockPreview: elements["match-pre-lock-preview"].checked,
+      preLockPreview: !ttrmCompatible && elements["match-pre-lock-preview"].checked,
       timeProgression: timeProgressionSetting(),
       ...(noGravitySetting() ? { naturalGravity: false } : {}),
       stallLock: stallLockSettings(),
@@ -4039,9 +4071,7 @@ function unsavedMatchRounds() {
 }
 
 function renderMatchPath() {
-  const inputMode = inputModeSelected();
-  elements["match-path-ttrm"].setAttribute("aria-pressed", String(inputMode));
-  elements["match-path-json"].setAttribute("aria-pressed", String(!inputMode));
+  elements["match-path"].value = inputModeSelected() ? "ttrm" : "json";
 }
 
 /* Only a human player needs the key bindings under the boards. */
@@ -4417,7 +4447,7 @@ function setMatchSettingsDisabled(disabled) {
     "left-bot", "right-bot", "left-bot-settings", "right-bot-settings",
     "match-fair-comparison", "match-pre-lock-preview", "match-ttrm-compatible", "match-time-progression", "match-no-gravity", "match-seed", "match-max-turns", "match-unlimited-turns", "match-count",
     "match-stall-lock", "match-handicap-garbage", "match-turn-match", "match-turn-order",
-    "match-path-ttrm", "match-path-json",
+    "match-path",
   ]) elements[id].disabled = disabled;
   elements["match-max-turns"].disabled = disabled || elements["match-unlimited-turns"].checked;
   syncRandomSeedControl(disabled);
@@ -4437,19 +4467,14 @@ function syncHumanMatchControls(matchSettingsDisabled = false) {
   }
   elements["match-fair-comparison"].disabled = matchSettingsDisabled || playing || inputMode;
   elements["match-pre-lock-preview"].disabled = matchSettingsDisabled || inputMode;
-  elements["match-pre-lock-preview"].title = inputMode ? "TTRM INPUTでは実ミノとゴーストを表示するため、PRE-LOCK PREVIEWは使いません" : "";
   /* The escalating rules are applied by the input path's referee Engine; the
      legacy final-placement path runs neither natural gravity nor that Engine,
-     so the switch has nothing to act on there. */
+     so the switch has nothing to act on there and is not shown. */
   elements["match-time-progression"].disabled = matchSettingsDisabled || !inputMode;
-  elements["match-time-progression"].title = inputMode
-    ? "観測S2ルールでは、120秒経過後に落下速度が、180秒経過後に火力（ガベージ倍率）が上がり続けます。OFFにするとどちらも開始時の値のままで対局します。"
-    : "従来モードはこのEngineを使わないため、この設定は適用されません";
   const turnMatch = elements["match-turn-match"].checked && playing;
   elements["match-no-gravity"].disabled = matchSettingsDisabled || !inputMode || turnMatch;
-  elements["match-no-gravity"].title = !inputMode
-    ? "従来モードにはもともと自然落下がないため、この設定は適用されません"
-    : turnMatch ? "ターン勝負はもともと落下を止めて進むため、この設定は適用されません"
+  elements["match-no-gravity"].title = turnMatch
+    ? "ターン勝負はもともと落下を止めて進むため、この設定は適用されません"
     : "ミノは自分では落ちず、置くまで固定されません。BOTは PPS 制限の時刻に置きます。";
   elements["match-step"].title = inputMode
     ? "TTRM INPUT は固定の実入力プロファイルで1フレームずつ進みます"
@@ -4482,10 +4507,9 @@ function syncInputBotOptions() {
   }
 }
 
-/* Which execution path a setting belongs to used to be visible only as a greyed
-   control, which reads as "not available yet" rather than "not part of this
-   path". The shared row states the path in words, and the legacy dependent rows
-   keep saying so while they are active rather than only once they are inert.
+/* Only the settings of the selected execution path are shown; the note under
+   the pull-down states the path in words. A control that is off for another
+   reason (a match is running, a person plays, a turn match) stays visible.
 
    The whole row ships closed behind one disclosure, so its bar also carries the
    values it is hiding: a folded row must not take its state with it, and the
@@ -4502,29 +4526,22 @@ function renderExecutionScopeNotes() {
       ? "実時間 .ttrm：ストール判定を使うため、この対戦は .ttrm 保存対象外です。"
       : handicapActive
         ? "実時間 .ttrm：1Pハンデの初期地形は入力の記録から再現できないため、この対戦は .ttrm 保存対象外です。"
-        : "実時間 .ttrm：実際の入力を60Hzで受け取って進み、.ttrm に保存します（TTRM INPUT）。"
-    : "固定探索 .json：最後に置く位置だけで進み、.json に保存します。";
+        : "実時間 .ttrm：実時間で進み、実際の入力を60Hzで受け取って .ttrm に保存します（TTRM INPUT）。"
+    : "固定探索 .json：1手ずつ固定の探索量で、最後に置く位置だけで進み、同じ SEED で再現できる .json に保存します。";
+  elements["match-realtime-settings"].hidden = !inputMode;
+  elements["match-legacy-settings"].hidden = inputMode;
   /* The switch states the rule it removes and, because the export is what this
      group is about, that removing it still leaves an exportable round: the
      value travels in the file's own options. */
-  elements["match-time-progression-note"].textContent = inputMode
-    ? elements["match-time-progression"].checked
-      ? "ON：観測S2ルール通り、120秒経過後は落下速度が、180秒経過後は火力（ガベージ倍率）が上がり続けます。"
-      : "OFF：落下速度も火力も開始時の値のまま対局します。この設定は .ttrm のオプションに記録され、保存は通常どおり行えます。観測S2ルールの対局ではないため、強度の根拠には使えません。"
-    : "「時間で加速」は実時間 .ttrm の対戦だけで使います。固定探索 .json では使いません。";
-  elements["match-no-gravity-note"].textContent = !inputMode
-    ? "「重力なし」は実時間 .ttrm の対戦だけで使います。固定探索 .json にはもともと自然落下がありません。"
-    : elements["match-turn-match"].checked && playing
-      ? "ターン勝負はもともと落下を止めて進むため、「重力なし」は使いません。"
-      : elements["match-no-gravity"].checked
-        ? "ON：ミノは自分では落ちず、置くまで固定されません（両側）。「時間で加速」は火力だけに効きます。この設定は .ttrm のオプションに記録され、保存は通常どおり行えます。観測S2ルールの対局ではないため、強度の根拠には使えません。"
-        : "OFF：ミノは自然に落ち、接地したままだと固定されます。";
-  elements["match-legacy-settings"].dataset.inactive = String(inputMode);
-  elements["match-legacy-note"].textContent = inputMode
-    ? "実時間 .ttrm では使いません（操作中のミノとゴーストをいつも表示します）。"
-    : playing
-      ? "You (1P) が参加する対戦では公平比較を使いません。"
-      : "実時間 .ttrm では使いません。";
+  elements["match-time-progression-note"].textContent = elements["match-time-progression"].checked
+    ? "ON：観測S2ルール通り、120秒経過後は落下速度が、180秒経過後は火力（ガベージ倍率）が上がり続けます。"
+    : "OFF：落下速度も火力も開始時の値のまま対局します。この設定は .ttrm のオプションに記録され、保存は通常どおり行えます。観測S2ルールの対局ではないため、強度の根拠には使えません。";
+  elements["match-no-gravity-note"].textContent = elements["match-turn-match"].checked && playing
+    ? "ターン勝負はもともと落下を止めて進むため、「重力なし」は使いません。"
+    : elements["match-no-gravity"].checked
+      ? "ON：ミノは自分では落ちず、置くまで固定されません（両側）。「時間で加速」は火力だけに効きます。この設定は .ttrm のオプションに記録され、保存は通常どおり行えます。観測S2ルールの対局ではないため、強度の根拠には使えません。"
+      : "OFF：ミノは自然に落ち、接地したままだと固定されます。";
+  elements["match-legacy-note"].hidden = !playing;
   // The .ttrm loss the 1P rules cause is one line under the rules, so the notes
   // beside each rule only describe that rule.
   const blocksTtrm = elements["match-turn-match"].checked || elements["match-stall-lock"].checked ||

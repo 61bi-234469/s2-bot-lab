@@ -594,8 +594,9 @@ function handicapDeck({ checked = true, human = true, inputMode = true, series =
     'match-turn-match': checkbox(turnMatch),
     'match-turn-order': { value: 'simultaneous' },
     'match-turn-note': { textContent: '' },
-    'match-legacy-settings': { dataset: {} },
-    'match-legacy-note': { textContent: '' },
+    'match-realtime-settings': { hidden: null },
+    'match-legacy-settings': { hidden: null },
+    'match-legacy-note': { hidden: null },
     'match-execution-note': { textContent: '' },
     'match-time-progression': checkbox(timeProgression),
     'match-time-progression-note': { textContent: '' },
@@ -739,7 +740,7 @@ test('the settings bar reports time progression and switching it off keeps the .
   const legacy = handicapDeck({ checked: false, human: true, inputMode: false, timeProgression: false });
   legacy.renderExecutionScopeNotes();
   assert.doesNotMatch(legacy.elements['match-settings-state'].textContent, /時間で加速/);
-  assert.match(legacy.elements['match-time-progression-note'].textContent, /固定探索 \.json では使いません/);
+  assert.equal(legacy.elements['match-realtime-settings'].hidden, true);
   assert.equal(legacy.timeProgressionSetting(), true);
 });
 
@@ -775,7 +776,7 @@ test('NO GRAVITY is off by default, named on the settings bar only while it appl
   legacy.renderExecutionScopeNotes();
   assert.equal(legacy.noGravitySetting(), false);
   assert.doesNotMatch(legacy.elements['match-settings-state'].textContent, /重力なし/);
-  assert.match(legacy.elements['match-no-gravity-note'].textContent, /実時間 \.ttrm の対戦だけ/);
+  assert.equal(legacy.elements['match-realtime-settings'].hidden, true);
 });
 
 /* The shipped functions from the switch to the start request: nothing is added while it is off. */
@@ -824,4 +825,78 @@ test('NO GRAVITY is greyed in the legacy path and in a turn match', () => {
     return elements['match-no-gravity'].disabled;
   };
   assert.deepEqual([{}, { human: false, turnMatch: true }, { turnMatch: true }, { inputMode: false }, { running: true }].map(disabled), [false, false, true, true, true]);
+});
+
+/* The page's own functions from the pull-down to the start request, over a stand-in page whose every setting is ON. */
+test('each execution path shows its own settings only, and what it hides does not reach the match', async () => {
+  const declaration = (name) => {
+    const at = source.search(new RegExp(`(?:async )?function ${name}\\(`));
+    assert.ok(at >= 0, name);
+    return source.slice(at, source.indexOf('\n}\n', at) + 3);
+  };
+  const block = (id) => {
+    const at = source.indexOf(`elements["${id}"].addEventListener("change", () => {`);
+    assert.ok(at >= 0, id);
+    return source.slice(at, source.indexOf('\n});\n', at) + 5);
+  };
+  // The bot settings of the real-time path alone travel on both paths, as they are stored.
+  const stored1 = { pps: 2, freshIncomingEnabled: true, rgEnabled: true, crisisPaceEnabled: true };
+  const open = (stored = true) => {
+    const element = () => {
+      const listeners = [];
+      return { value: '1', checked: false, hidden: null, disabled: false, dataset: {}, setAttribute() {},
+        addEventListener: (_, listener) => listeners.push(listener), dispatchEvent: () => listeners.forEach((listener) => listener()) };
+    };
+    const elements = new Proxy({}, { get: (all, id) => (all[id] ??= element()) });
+    elements['match-ttrm-compatible'].checked = stored;
+    elements['match-stall-lock-penalty'].value = 'penalty-line';
+    for (const id of ['match-time-progression', 'match-no-gravity', 'match-pre-lock-preview', 'match-fair-comparison']) elements[id].checked = true;
+    // The value TIME PROGRESSION takes from the canonical rules is ON, so OFF is the one that could leak.
+    elements['match-time-progression'].checked = false;
+    const sent = [], nothing = () => {};
+    const app = vm.createContext({ elements, structuredClone, Event: class {}, matchGeneration: 0, matchSeries: null, matchRunning: false, lastMatchView: {}, lastStartedMatchSeed: null,
+      INPUT_MATCH_ENDPOINT: '/api/input-match', botParameters: { left: { 1: { ...stored1 } }, right: { 1: { pps: 2 } } }, humanControls: {}, selectedHumanSide: () => null,
+      inputModeActive: () => false, readBoundedInteger: () => 1, fairComparisonBotParameters: () => ({ pps: 1 }),
+      leaveInputOnlyBots: nothing, clampInputQueueDepths: nothing, syncStallLockControl: nothing, syncFairComparisonControls: nothing, renderMatchSaveButton: nothing,
+      savePreferences: nothing, syncInputBotOptions: nothing, ttrmSaveBlockedReason: () => '',
+      fetch: async (path, { body }) => { sent.push({ path, body: JSON.parse(body) }); return { ok: false, json: async () => ({ error: 'stop here' }) }; } });
+    for (const name of ['inputModeSelected', 'renderMatchPath', 'syncHumanMatchControls', 'syncTurnMatchControl', 'renderExecutionScopeNotes', 'renderTurnMatchNote', 'matchSettingsStateText',
+      'fairComparisonEnabled', 'createMatchSeries', 'openSeriesGame', 'timeProgressionSetting', 'noGravitySetting', 'stallLockSettings', 'handicapSettings', 'turnMatchSelected', 'turnMatchSettings']) vm.runInContext(declaration(name), app);
+    for (const id of ['match-path', 'match-ttrm-compatible']) vm.runInContext(block(id), app);
+    vm.runInContext('syncHumanMatchControls(); renderMatchPath();', app);
+    return { elements,
+      choose: (value) => { elements['match-path'].value = value; elements['match-path'].dispatchEvent(); },
+      shown: () => ['match-realtime-settings', 'match-legacy-settings'].map((id) => elements[id].hidden === false),
+      start: async () => {
+        vm.runInContext('matchSeries = createMatchSeries()', app);
+        await assert.rejects(vm.runInContext('openSeriesGame()', app), /stop here/);
+        return { config: app.matchSeries.config, ...sent.pop() };
+      } };
+  };
+
+  // A stored .json choice is restored, and the real-time settings stay out of the request.
+  const page = open(false);
+  assert.equal(page.elements['match-path'].value, 'json');
+  assert.deepEqual(page.shown(), [false, true]);
+  const json = await page.start();
+  assert.equal(json.path, '/api/match/start');
+  for (const key of ['ttrmCompatible', 'timeProgression', 'naturalGravity']) assert.equal(Object.hasOwn(json.body, key), false, key);
+  assert.deepEqual([json.config.timeProgression, Object.hasOwn(json.config, 'naturalGravity')], [true, false]);
+  assert.deepEqual([json.body.fairComparison, json.body.leftParameters.pps, json.config.preLockPreview], [true, 1, true]);
+
+  // Chosen in the pull-down, real time takes its own settings and none of the other path's.
+  page.choose('ttrm');
+  assert.equal(page.elements['match-ttrm-compatible'].checked, true);
+  assert.deepEqual(page.shown(), [true, false]);
+  assert.equal(page.elements['match-pre-lock-preview'].checked, true, 'the hidden setting keeps its value');
+  const ttrm = await page.start();
+  assert.equal(ttrm.path, '/api/input-match/start');
+  assert.deepEqual([ttrm.body.timeProgression, ttrm.body.naturalGravity], [false, false]);
+  assert.deepEqual([ttrm.body.fairComparison, ttrm.body.leftParameters, ttrm.config.preLockPreview], [false, stored1, false]);
+
+  page.choose('json');
+  assert.equal(page.elements['match-ttrm-compatible'].checked, false);
+  assert.deepEqual(page.shown(), [false, true]);
+  assert.deepEqual((await page.start()).body.leftParameters, stored1);
+  assert.deepEqual(open().shown(), [true, false], 'the default');
 });

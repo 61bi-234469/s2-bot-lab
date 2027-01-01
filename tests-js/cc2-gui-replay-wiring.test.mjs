@@ -494,7 +494,7 @@ test("each match setting group names the execution path it belongs to", () => {
   const settings = markup.slice(markup.indexOf('class="match-settings"'), markup.indexOf('class="match-fields"'));
   assert.deepEqual([...settings.matchAll(/data-scope="([a-z]+)"/g)].map((match) => match[1]),
     ["execution", "both"]);
-  for (const id of ["match-execution-note", "match-legacy-note", "match-legacy-settings",
+  for (const id of ["match-execution-note", "match-realtime-settings", "match-legacy-note", "match-legacy-settings",
     "match-turn-settings", "match-turn-match", "match-turn-order", "match-turn-note",
     "match-handicap-settings", "match-handicap-note", "match-stall-lock-note"])
     assert.ok(ids.has(id), id);
@@ -511,14 +511,21 @@ test("each match setting group names the execution path it belongs to", () => {
   assert.ok(humanSettings.indexOf('id="match-handicap-garbage"') <
     humanSettings.indexOf('id="match-stall-lock"'), "the initial garbage comes before the stall rule");
   assert.doesNotMatch(settings, /match-turn-settings|match-handicap-settings|match-handicap-scope-note/);
-  assert.ok(settings.indexOf('id="match-ttrm-compatible"') < settings.indexOf('id="match-legacy-settings"'));
-  const legacy = settings.slice(settings.indexOf('id="match-legacy-settings"'), settings.indexOf('id="match-legacy-note"'));
-  assert.match(legacy, /LEGACY ONLY/, "the nested legacy rows keep their own label");
+  // One labelled pull-down, real time first and selected; the page as shipped shows the real-time settings alone.
+  const path = settings.match(/<label class="path-setting">実行方式\s*<select id="match-path" aria-describedby="match-execution-note">([\s\S]*?)<\/select>/);
+  assert.ok(path !== null);
+  assert.deepEqual([...path[1].matchAll(/<option value="(\w+)"[^>]*?( selected)?>([^<]+)</g)].map(([, value, selected, label]) => [value, selected !== undefined, label]),
+    [["ttrm", true, "実時間 .ttrm"], ["json", false, "固定探索 .json"]]);
+  assert.match(settings, /<input id="match-ttrm-compatible" type="checkbox" checked hidden>/);
+  const blocks = ["match-path", "match-realtime-settings", "match-time-progression", "match-no-gravity", "match-legacy-settings",
+    "match-fair-comparison", "match-pre-lock-preview", "match-count"].map((id) => settings.indexOf(`id="${id}"`));
+  assert.ok(blocks.every((at, index) => at > (blocks[index - 1] ?? 0)), "each setting stands in the block of its path");
+  assert.match(settings, /id="match-realtime-settings">/);
+  assert.match(settings, /id="match-legacy-settings" hidden>/);
   assert.match(markup.slice(markup.indexOf('id="bot-settings-dialog"'), markup.indexOf('id="help-dialog"')),
     /value="cancel" formmethod="dialog" formnovalidate/, "CANCEL must not be blocked by a live match-rule field");
 
   const notes = app.slice(app.indexOf("function renderExecutionScopeNotes"), app.indexOf("function syncMaxTurnsControl"));
-  assert.match(notes, /elements\["match-legacy-settings"\]\.dataset\.inactive = String\(inputMode\)/);
   assert.doesNotMatch(notes, /match-handicap-settings.*dataset\.inactive|match-turn-settings.*dataset\.inactive/s);
   assert.doesNotMatch(notes, /match-handicap-scope-note|LEFT BOT に You \(1P\)/);
   // The scope has to be stated while the group is still usable, so no branch of
@@ -537,7 +544,7 @@ test("the settings row opens and closes as one, and its bar keeps the values", (
   const notes = app.slice(app.indexOf("function renderExecutionScopeNotes"), app.indexOf("function syncMaxTurnsControl"));
   assert.match(notes, /elements\["match-settings-state"\]\.textContent = matchSettingsStateText\(inputMode\)/);
   const sheet = inside.slice(0, inside.indexOf("</details>"));
-  for (const id of ["match-settings-state", "match-path-ttrm", "match-path-json"]) {
+  for (const id of ["match-settings-state", "match-path"]) {
     assert.ok(sheet.includes(`id="${id}"`), id);
   }
   assert.ok(inside.slice(inside.indexOf("</details>")).includes('id="match-run"'));

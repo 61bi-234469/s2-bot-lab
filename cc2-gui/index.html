@@ -286,32 +286,35 @@
               </summary>
               <div class="match-settings" id="match-settings" aria-label="対局設定">
                 <section class="match-setting-group" data-scope="execution">
-                  <h3 class="group-name">実行方式ごとの設定</h3>
+                  <h3 class="group-name">実行方式と専用の設定</h3>
                   <div class="match-setting-group-body">
-                    <div class="path-switch" role="group" aria-label="実行方式">
-                      <button id="match-path-ttrm" type="button" aria-pressed="true" title="実時間で進み、実際の入力を .ttrm に保存します">実時間 .ttrm</button>
-                      <button id="match-path-json" type="button" aria-pressed="false" title="1手ずつ固定の探索量で進み、同じ SEED で再現できる .json に保存します">固定探索 .json</button>
-                    </div>
+                    <label class="path-setting">実行方式
+                      <select id="match-path" aria-describedby="match-execution-note">
+                        <option value="ttrm" title="実時間で進み、実際の入力を .ttrm に保存します" selected>実時間 .ttrm</option>
+                        <option value="json" title="1手ずつ固定の探索量で進み、同じ SEED で再現できる .json に保存します">固定探索 .json</option>
+                      </select>
+                    </label>
                     <input id="match-ttrm-compatible" type="checkbox" checked hidden>
-                    <label class="toggle-setting time-progression-setting" title="観測S2ルールでは、120秒経過後に落下速度が、180秒経過後に火力（ガベージ倍率）が上がり続けます。OFFにするとどちらも開始時の値のままで対局します。">時間で加速（TIME PROGRESSION）
-                      <span><input id="match-time-progression" type="checkbox" checked> 時間経過で落下速度・火力を上げる</span>
-                    </label>
-                    <small class="match-scope-note" id="match-time-progression-note"></small>
-                    <label class="toggle-setting no-gravity-setting" title="ミノは自分では落ちず、置くまで固定されません。BOTは PPS 制限の時刻に置きます。">重力なし（NO GRAVITY）
-                      <span><input id="match-no-gravity" type="checkbox"> 自然落下・自然接地を止める</span>
-                    </label>
-                    <small class="match-scope-note" id="match-no-gravity-note"></small>
                     <small class="match-scope-note" id="match-execution-note"></small>
                     <small class="match-scope-note" id="match-experiment-note" role="status" hidden></small>
-                    <div class="match-setting-dependent" id="match-legacy-settings">
-                      <span class="dependent-name">固定探索 .json 専用 / LEGACY ONLY</span>
+                    <div class="match-setting-dependent" id="match-realtime-settings">
+                      <label class="toggle-setting time-progression-setting" title="観測S2ルールでは、120秒経過後に落下速度が、180秒経過後に火力（ガベージ倍率）が上がり続けます。OFFにするとどちらも開始時の値のままで対局します。">時間で加速（TIME PROGRESSION）
+                        <span><input id="match-time-progression" type="checkbox" checked> 時間経過で落下速度・火力を上げる</span>
+                      </label>
+                      <small class="match-scope-note" id="match-time-progression-note"></small>
+                      <label class="toggle-setting no-gravity-setting" title="ミノは自分では落ちず、置くまで固定されません。BOTは PPS 制限の時刻に置きます。">重力なし（NO GRAVITY）
+                        <span><input id="match-no-gravity" type="checkbox"> 自然落下・自然接地を止める</span>
+                      </label>
+                      <small class="match-scope-note" id="match-no-gravity-note"></small>
+                    </div>
+                    <div class="match-setting-dependent" id="match-legacy-settings" hidden>
                       <label class="toggle-setting fair-comparison-setting">公平比較（FAIR COMPARISON）
                         <span><input id="match-fair-comparison" type="checkbox"> 交互に計算 · 1 PPS に固定</span>
                       </label>
                       <label class="toggle-setting pre-lock-preview-setting">置く前の表示（PRE-LOCK PREVIEW）
                         <span><input id="match-pre-lock-preview" type="checkbox"> ゴーストを表示</span>
                       </label>
-                      <small class="match-scope-note" id="match-legacy-note"></small>
+                      <small class="match-scope-note" id="match-legacy-note" hidden>You (1P) が参加する対戦では公平比較を使いません。</small>
                     </div>
                   </div>
                 </section>
@@ -716,7 +719,7 @@
             <ul>
               <li><strong>実時間 .ttrm</strong>（既定。TTRM INPUT とも呼びます）：実時間で進み、入力を <code>.ttrm</code> に保存</li>
               <li><strong>固定探索 .json</strong>：1手ずつ固定の探索量で進み、同じ SEED で再現できる <code>.json</code> に保存</li>
-              <li>選んだ方式で使えない bot はグレー表示</li>
+              <li>対局設定には、選んだ方式で使う設定だけを表示。選んだ方式で使えない bot はグレー表示</li>
             </ul>
             <h4>設定</h4>
             <ul>

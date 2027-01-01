@@ -21,7 +21,13 @@ const CC2_PPS_ENABLED_PARAMETER = Object.freeze({
 /* `group` and `shortLabel` carry no validation meaning: they only tell the GUI
    which heading a parameter belongs under, and what to call a limit once its own
    toggle already names it. A limit keeps its full `label` for the collapsed
-   summary, which has no card around it to supply that context. */
+   summary, which has no card around it to supply that context.
+
+   `inputOnly`: the setting does something of its own in TTRM INPUT only, so the
+   GUI shows it only while that path is selected. It is no validation rule: a
+   stored value stays, and is sent, on both paths. `yieldsTo` and `excludes`
+   name the settings that keep this one from working, or that cannot be ON with
+   it: the GUI says so where the other one is not shown. */
 const CC2_PARAMETERS = Object.freeze([
   CC2_PPS_ENABLED_PARAMETER,
   Object.freeze({ ...PPS_PARAMETER, label: "PPS LIMIT", shortLabel: "LIMIT", group: "pace", controlledBy: "ppsEnabled" }),
@@ -60,6 +66,7 @@ const CHAMPION_PARAMETERS = Object.freeze([...F14_CORE_PARAMETERS.map((parameter
 // MULTITHREAD. Experimental: no strength claim is made for it, and it waits for RG on every move.
 export const RG_PARAMETER = Object.freeze({
   key: "rgEnabled",
+  inputOnly: true,
   label: "RG (EXPERIMENTAL)",
   group: "experimental",
   type: "boolean",
@@ -73,6 +80,7 @@ export const RG_PARAMETER = Object.freeze({
 // between two bots and in turn matches (src-js/match-rg-cb.mjs), where the time of a move does not count.
 export const RG_CB_PARAMETER = Object.freeze({
   key: "rgCbEnabled",
+  excludes: Object.freeze(["rgEnabled"]),
   label: "RG-CB (EXPERIMENTAL)",
   group: "experimental",
   type: "boolean",
@@ -85,6 +93,7 @@ export const RG_CB_PARAMETER = Object.freeze({
 // left out of the parameters while off, as MULTITHREAD. Measured at 1 and 3 PPS: a gain at 1 PPS, no clear difference at 3; no strength comparison above 3 PPS.
 export const FRESH_INCOMING_PARAMETER = Object.freeze({
   key: "freshIncomingEnabled",
+  inputOnly: true,
   label: "FRESH INCOMING",
   group: "input-opt-in",
   type: "boolean",
@@ -97,6 +106,7 @@ export const FRESH_INCOMING_PARAMETER = Object.freeze({
 // the parameters while off, as MULTITHREAD. Measured in virtual-time self-play at 1 and 3 PPS only.
 export const LOW_PPS_BOOST_PARAMETER = Object.freeze({
   key: "lowPpsBoostEnabled",
+  inputOnly: true,
   label: "LOW PPS BOOST",
   group: "input-opt-in",
   type: "boolean",
@@ -112,6 +122,7 @@ export const LOW_PPS_BOOST_PARAMETER = Object.freeze({
 // where the time of a move does not count (CURRENT_PPS_BAND_AUTO_PARAMETER below).
 export const PPS_BAND_AUTO_PARAMETER = Object.freeze({
   key: "ppsBandAutoEnabled",
+  inputOnly: true,
   label: "PPS BAND AUTO",
   group: "auto",
   type: "boolean",
@@ -125,6 +136,7 @@ export const PPS_BAND_AUTO_PARAMETER = Object.freeze({
 // MULTITHREAD.
 export const CRISIS_PACE_PARAMETER = Object.freeze({
   key: "crisisPaceEnabled",
+  inputOnly: true,
   label: "CRISIS PACE",
   group: "input-opt-in",
   type: "boolean",
@@ -182,8 +194,10 @@ export function upstreamSpawnStart(botType, parameters) {
 }
 const PPS_BAND_AUTO_CHAMPION_PARAMETERS = Object.freeze([...CHAMPION_PARAMETERS, FRESH_INCOMING_PARAMETER, LOW_PPS_BOOST_PARAMETER, PPS_BAND_AUTO_PARAMETER, RG_PARAMETER, RG_CB_PARAMETER, CRISIS_PACE_PARAMETER, PER_MOVE_BUDGET_PARAMETER]);
 // The current champion's PPS BAND AUTO also chooses RG-CB (Sold Slear 1.7.1) with PER-MOVE BUDGET (1.7.2) where the time of a move does not count;
-// Sold Slear 1.6 keeps its own.
+// Sold Slear 1.6 keeps its own, which works in TTRM INPUT only.
 const CURRENT_PPS_BAND_AUTO_PARAMETER = Object.freeze({ ...PPS_BAND_AUTO_PARAMETER,
+  inputOnly: false,
+  yieldsTo: Object.freeze(["freshIncomingEnabled", "lowPpsBoostEnabled", "rgEnabled", "rgCbEnabled", "multithreadEnabled"]),
   description: "既定は ON です。対局の種類と PPS LIMIT で、使う形を選びます。(1) 1 手の時間を数えない対局（固定探索 .json の bot 同士の対局と、ターン制の対局）では、RG-CB (EXPERIMENTAL) と PER-MOVE BUDGET (EXPERIMENTAL) の両方を ON にしたときと同じ動きになります。THINK TIME が ON のときと SELECTION LIMIT が 1 のときは、RG-CB だけです。(2) 実時間 .ttrm（TTRM INPUT）の対局では、PPS が ON で、開始のときの PPS LIMIT が 1 以下なら RG-CB と FRESH INCOMING の両方を ON にしたとき、1 より大きく 10 以下なら RG-CB を ON にしたときと同じ動きになります。どの形も、使わないときより計算の時間が増えます。固定探索 .json の、ターン制でない 1P の対局、公平比較、解析、実時間の対局で PPS LIMIT が 10 より大きいときや PPS が OFF のとき、FRESH INCOMING・LOW PPS BOOST・RG・RG-CB・MULTITHREAD のどれかが ON のときは何もせず、OFF のときと同じ動きになります。実時間の対局では、PER-MOVE BUDGET が ON のときも同じです。RG-CB の探索を起動できなかった対局や、途中で失敗した対局も、OFF のときと同じ動きで続けます。開発用の自己対戦で RG-CB が勝ち越したのは、実時間では 1・3・10 PPS、時間を数えない対局では探索数を固定した bot 同士の対局です。その bot 同士の対局では、PER-MOVE BUDGET を加えた形が、RG-CB だけの形にさらに勝ち越しました。ターン制の対局での強さは比べていません。最高速では速さが落ちるため使いません。" });
 const CURRENT_CHAMPION_PARAMETERS = Object.freeze([...PPS_BAND_AUTO_CHAMPION_PARAMETERS.map((parameter) =>
   (parameter === PPS_BAND_AUTO_PARAMETER ? CURRENT_PPS_BAND_AUTO_PARAMETER : parameter)), REAL_SPAWN_PARAMETER]);

@@ -482,12 +482,6 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 }
 
 /* MATCH SETTINGS opens as a sheet over the boards, so opening it moves nothing. */
-.path-switch { display: flex; flex: 1 1 100%; }
-.path-switch button { flex: auto; padding-inline: 5px; white-space: nowrap; background: var(--field); color: var(--muted); }
-.path-switch button + button { border-left: 0; }
-.path-switch button[aria-pressed="true"] { background: #242924; color: var(--text); box-shadow: inset 0 -2px var(--text); }
-.path-switch button:disabled { color: var(--off); }
-.path-switch button[aria-pressed="true"]:disabled { color: var(--off); box-shadow: inset 0 0 0 1px var(--line); }
 .match-settings-disclosure > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 16px; min-height: 36px; font-weight: 700; cursor: pointer; list-style: none; }
 .match-settings-disclosure > summary:hover .settings-name { text-decoration: underline; }
 .match-settings-disclosure > summary::-webkit-details-marker { display: none; }
@@ -500,11 +494,10 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .match-setting-group-body label, .match-setting { display: grid; gap: 4px; min-width: 0; }
 .match-setting-group-body > label, .match-setting-group-body > .match-setting, .match-setting-dependent > label { flex: 1 1 130px; }
 .match-setting-group-body > .match-setting { flex-basis: 180px; }
+.match-setting-group-body > .path-setting { flex-basis: 100%; }
 .toggle-setting > span { display: flex; align-items: center; gap: 7px; min-height: 30px; color: var(--text); }
 .match-setting-group-body label { color: var(--muted); }
 .match-setting-dependent { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 6px 12px; padding-top: 8px; border-top: 1px solid var(--line-dim); }
-.match-setting-dependent[data-inactive="true"] > label { opacity: .6; }
-.dependent-name { flex: 1 1 100%; color: var(--muted); }
 .match-scope-note { flex: 1 1 100%; color: var(--muted); line-height: 1.5; }
 .match-limit-control { display: grid; grid-template-columns: minmax(70px, 1fr) auto; gap: 4px; }
 .match-setting-group-body .infinity-toggle, .match-setting-group-body .random-seed-toggle { display: flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--line); background: var(--field); color: var(--text); white-space: nowrap; }
@@ -792,7 +785,7 @@ dialog form { margin: 0; }
   .transport-main { flex-wrap: wrap; }
   .transport button.primary { min-width: 90px; }
   .header-actions { gap: 4px; }
-  .header-actions button, .status-strip button, .path-switch button, .match-settings-disclosure > summary { padding-inline: 4px; font-size: 12px; }
+  .header-actions button, .status-strip button, .match-settings-disclosure > summary { padding-inline: 4px; font-size: 12px; }
   .sound-preset select { width: 64px; }
   .sound-controls { gap: 4px; }
   .sound-controls input[type="range"] { width: 36px; }
