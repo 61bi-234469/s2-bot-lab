@@ -50,7 +50,7 @@ export function createNnClient({ assets, network, WorkerType = globalThis.Worker
   }
 
   return Object.freeze({
-    /** The answer to one request of nn-analysis-request.mjs: `{ move, visits, evaluations, backend }`. */
+    /** The answer to one request of nn-analysis-request.mjs: `{ move, visits, evaluations, backend }`, or `{ cannotHandle }` for a side without a move. */
     ask(request) {
       current ??= start();
       const { worker, waiting } = current, id = asked += 1;

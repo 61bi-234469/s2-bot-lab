@@ -997,12 +997,12 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   }
   // The experimental network bot's decision for the piece of `decision`: `{ status: 'no-input' }`, `{ moves, preferredWitness }`,
   // or null when the question was taken back. What it is asked is read here, before the first await: the opponent's screen is
-  // that of the frame `decision` was made in.
-  async function networkDecision(session, id, decision, interval) {
+  // that of the frame `decision` was made in, and `lastWasClear` says whether the side's last lock before it cleared lines.
+  async function networkDecision(session, id, decision, lastWasClear, interval) {
     const stats = session.diagnostics[id].network, parameters = session.parameters[id];
     const none = (reason, evidence) => { stats.noInput[reason]++; return { status: 'no-input', evidence: { reason, ...evidence } }; };
     if (decision.pieces.holdAvailable !== true) return none('hold');
-    const { request, assumed } = matchRequest({ decision, opponentScreen: session.round.opponentScreenObservation(id),
+    const { request, assumed } = matchRequest({ decision, lastWasClear, opponentScreen: session.round.opponentScreenObservation(id),
       sent: session.round.recentSentRows(id), timeProgression: session.round.timeProgression, arm: armOf(parameters.visits) });
     if (assumed) stats.assumedScreens++;
     const asked = session.network[id].ask(request, { visits: parameters.visits, ms: !parameters.thinkTimeEnabled ? null
@@ -1017,7 +1017,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     const form = networkAnswerForm(answer, takenBack);
     if (form === 'cancelled') { stats.cancelled++; return null; }
     if (form === 'cannotHandle') return none('unplayable', { board: answer.cannotHandle });
-    const { moves, witness, skipped } = networkMoves(answer, decision);
+    const { moves, witness, skipped } = networkMoves(answer, decision, lastWasClear);
     stats.moves++;
     stats.visits += answer.visits;
     stats.lastVisits = answer.visits;
@@ -1109,7 +1109,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           proposed = answer.moves.length === 0 ? { identity, state: savedState, status: 'no-input', evidence: structuredClone(answer.evidence ?? null) }
             : { identity, state: savedState, moves: structuredClone(answer.moves) };
         } else if (session.network[id]) {
-          const decided = await networkDecision(session, id, decision, interval);
+          const decided = await networkDecision(session, id, decision, initial.movement.lastWasClear, interval);
           if (decided === null) return;
           proposed = { identity, state: savedState, ...decided };
         } else if (F14_CORE_TYPES.has(type)) {

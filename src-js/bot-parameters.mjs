@@ -366,7 +366,7 @@ export const BOT_PARAMETER_DEFINITIONS = Object.freeze({
  */
 export const EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS = Object.freeze({
   "nn-screen-o": Object.freeze({
-    label: "Nold Nlear（実験）",
+    label: "Nold Nlear 1.2（実験）",
     description: [
       "由来：このプロジェクトで、自己対戦だけから学習したニューラルネットワークの bot です。",
       "調整・意図：相手の画面も見て、訪問数（VISITS）ぶんの先読みで手を選びます。",

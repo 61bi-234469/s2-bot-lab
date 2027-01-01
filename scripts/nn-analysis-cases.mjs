@@ -15,14 +15,16 @@ const BOARDS = {
   empty: [],
   stack: [row([9]), row([9]), row([9]), row([0, 9]), row([0, 1, 2, 9]), row([0, 1, 2, 3, 4, 5, 9])],
   dug: [row([3], "G"), row([3], "G"), row([6], "G"), row([6, 7]), row([0, 6, 7, 8]), row([0, 1, 7, 8, 9]), row([0, 1, 2, 3, 8, 9])],
+  high: [...Array.from({ length: 20 }, (_, y) => row([(y * 3) % 10], "G")), row([2, 3, 4, 5, 6, 7]), row([3, 4, 5, 6])],
 };
 const rowsOf = (cells) => Array.from({ length: 40 }, (_, y) => Array.from(cells.slice(y * 10, (y + 1) * 10), (c) => (c === "_" ? null : c)));
 const packet = (amount, order, more = {}) => ({ packetId: order + 1, sourceGameId: 2, amount, holeSize: 1, arrivalFrame: 0, confirmed: true, order, ...more });
 /** `pieces` locks played, decided in frame 200 and analysed at the lock of frame 300. */
-function position({ seed, board = "empty", pieces = 0, b2b = 0, combo = 0, packets = [], generator = {} }) {
+function position({ seed, board = "empty", pieces = 0, b2b = 0, combo = 0, packets = [], generator = {}, cleared = false }) {
   const gui = toS2GuiState(createGame(seed));
   Object.assign(gui, { board: rowsOf(BOARDS[board].join("").padEnd(400, "_")), combo });
   gui.s2.b2b = b2b;
+  gui.s2.movement.lastWasClear = cleared;
   Object.assign(gui.s2.time, { piecesPlaced: pieces, logicalFrame: 300 });
   gui.s2.garbage.packets = packets;
   Object.assign(gui.s2.garbage.generatorState, generator);
@@ -104,6 +106,9 @@ add("own: risen, holes another way", { ...watched(), gui: risen(99999) });
   if (a === b || !a.includes("G")) throw new Error("the two risen boards do not differ in their holes");
 }
 
+// A blocked piece rises only after a clear, so whether the last lock was one goes along: the player's own, and on both screens.
+add("own: the last lock cleared lines", { ...watched(), gui: position({ ...own, cleared: true }) });
+
 // Without an observation, and with one that may not be used.
 /** What the projection makes of a replay without an opponent, and of one whose opponent had ended when the turn was decided. */
 export const ABSENT = { "one-player replay": replayOpponentScreen(SELF, undefined, 3), "opponent ended": seen((o) => { o.terminal.frame = 200; }) };
@@ -117,11 +122,12 @@ add("screen with a key too many", { gui: position(own), opponentScreen: { ...goo
 // Other positions, so that the cases above are not the only thing a host is asked.
 add("start", { gui: position({ seed: 3 }) });
 add("stack, watched", { ...watched(), gui: position({ seed: 5, board: "stack", pieces: 60, b2b: 0, combo: 0 }) });
+add("above the visible field, watched", { ...watched(), gui: position({ seed: 31, board: "high", pieces: 70 }) });
 
 /** Pairs that have to be the same question with the same decision, and pairs that have to be different questions. */
 export const SAME = [...Object.keys(HIDDEN_OPPONENT).map((n) => ["base", `opponent: ${n}`]), ["base", "own: one packet"], ["base", "own: other holes and RNG"],
   ...["one-player replay", "opponent ended", "screen of a later frame", "screen with the frame of the analysed lock", "screen with a key too many"].map((n) => ["no replay", n])];
-export const DIFFERENT = [["base", "opponent: one more block on screen"], ["base", "opponent: one more pending row"], ["base", "own: one more row"], ["own: risen, holes one way", "own: risen, holes another way"], ["base", "no replay"]];
+export const DIFFERENT = [["base", "opponent: one more block on screen"], ["base", "opponent: one more pending row"], ["base", "own: one more row"], ["base", "own: the last lock cleared lines"], ["own: risen, holes one way", "own: risen, holes another way"], ["base", "no replay"]];
 
 /** Changes of a position as the page holds it that no host may turn into a question: other things in place of a cell or a piece,
  *  many of which the canonical form would coerce into a board, a queue or an empty HOLD; and counts that are not numbers. */
@@ -137,6 +143,7 @@ export const MALFORMED_PIECES = {
 export const MALFORMED_COUNTS = {
   "combo as text": (s) => { s.combo = "1"; }, "a list as combo": (s) => { s.combo = [1]; }, "B2B as text": (s) => { s.s2.b2b = "3"; }, "an object as B2B": (s) => { s.s2.b2b = { count: 3 }; },
   "pieces placed as text": (s) => { s.s2.time.piecesPlaced = "24"; }, "a list as the frame": (s) => { s.s2.time.logicalFrame = [300]; }, "rows of garbage as text": (s) => { s.s2.garbage.packets[0].amount = "3"; },
+  "whether the last lock cleared as text": (s) => { s.s2.movement.lastWasClear = "false"; }, "nothing of the last lock": (s) => { delete s.s2.movement.lastWasClear; },
 };
 
 /** The parts of a question to the network that are not those of its form (src-js/nn-analysis-request.mjs), written down here apart
@@ -145,7 +152,7 @@ export function formFaults(request, arm) {
   const faults = [], must = (ok, what) => { if (!ok) faults.push(what); }, keysOf = (o) => Object.keys(o ?? {}).sort().join();
   const o = request?.opponent;
   must(keysOf(request) === (o ? "arm,before,opponent,opponentB2b,pieces,sent" : "arm,before,opponentB2b,pieces,sent"), "request keys");
-  must(keysOf(request?.before) === "b2b,cells,combo,dueThisLockRows,hold,holdAvailable,pendingRows,queue", "own keys");
+  must(keysOf(request?.before) === "b2b,cells,combo,dueThisLockRows,hold,holdAvailable,lastWasClear,pendingRows,queue" && typeof request.before.lastWasClear === "boolean", "own keys");
   must(Array.isArray(request?.sent) && request.sent.length === 8 && request.sent.every((n) => n === 0) && request.arm === arm, "arm and sends");
   if (o) {
     must(keysOf(o) === "b2b,board,combo,current,frame,hold,id,next,pendingRows" && keysOf(o.current) === "cells,piece" && o.current.cells.length === 0, "observation keys");

@@ -50,6 +50,9 @@ pub struct PublicView {
     pub hold: Option<Piece>,
     pub chain: Chain,
     pub pieces: u64,
+    /// Whether the side's last lock cleared lines. It decides where the next piece may spawn (`moves::spawn_row`); the network is
+    /// not told.
+    pub cleared: bool,
     pub multiplier: f64,
     pub pending: u32,
     pub due: u32,
@@ -75,6 +78,7 @@ impl PublicView {
             hold: side.hold,
             chain: core.chain,
             pieces: core.pieces,
+            cleared: core.cleared,
             multiplier,
             pending: core.garbage.size(),
             due: core.due(),

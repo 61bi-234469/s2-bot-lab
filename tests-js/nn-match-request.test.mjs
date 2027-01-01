@@ -16,7 +16,7 @@ const { state } = cases.values().next().value;
 const decision = createS2AmountOnlyDecisionState(state), FRAME = decision.lockTime.logicalFrame;
 const SCREEN = { id: "s2-opponent-screen-observation/1", frame: FRAME, board: ["XG________", "_________X"], current: { piece: "L", cells: [[4, 20]] }, hold: "S",
   next: ["J", "S", "Z", "O", "T"], pendingRows: 5, b2b: 3, combo: 2 };
-const ask = (change = {}) => matchRequest({ decision, opponentScreen: SCREEN, sent: SENT, timeProgression: true, arm: ARM, ...change });
+const ask = (change = {}) => matchRequest({ decision, lastWasClear: false, opponentScreen: SCREEN, sent: SENT, timeProgression: true, arm: ARM, ...change });
 const changed = (value, edit) => { const copy = structuredClone(value); edit(copy); return copy; };
 
 test("a match request has the fields of an analysed position, with the values of the frame it is asked in", () => {
@@ -24,12 +24,12 @@ test("a match request has the fields of an analysed position, with the values of
   assert.deepEqual([assumed, refusal], [false, null]);
   assert.deepEqual(request, { arm: ARM, pieces: decision.lockTime.piecesPlaced, opponentB2b: 3, sent: SENT,
     before: { cells: decision.board.cells.replace(/_+$/u, ""), queue: [decision.pieces.current, ...decision.pieces.known.slice(0, 14)].join(""), hold: decision.pieces.hold, holdAvailable: true,
-      b2b: decision.chain.b2b, combo: decision.chain.combo, pendingRows: decision.incoming.pendingRows, dueThisLockRows: decision.incoming.dueThisLockRows },
+      b2b: decision.chain.b2b, combo: decision.chain.combo, pendingRows: decision.incoming.pendingRows, dueThisLockRows: decision.incoming.dueThisLockRows, lastWasClear: false },
     // The clock of the search and no cells of the falling piece, as in an analysis.
     opponent: { ...SCREEN, frame: decision.lockTime.piecesPlaced * 60, current: { piece: "L", cells: [] } } });
   assert.deepEqual(formFaults({ ...request, sent: Array(8).fill(0) }, ARM), []);
   // A search of another number of visits is named in the request.
-  assert.equal(ask({ arm: armOf(200) }).request.arm, "s:0.7:200:8");
+  assert.equal(ask({ arm: armOf(200) }).request.arm, "s:0.7:200:8_spawn");
 });
 
 test("each thing the network reads changes the request, and nothing else is read", () => {
@@ -47,6 +47,7 @@ test("each thing the network reads changes the request, and nothing else is read
   };
   for (const [name, edit] of Object.entries(screen)) assert.notEqual(JSON.stringify(ask({ opponentScreen: changed(SCREEN, edit) }).request), known, `opponent: ${name}`);
   assert.notEqual(JSON.stringify(ask({ sent: [0, ...SENT.slice(1)] }).request), known);
+  assert.notEqual(JSON.stringify(ask({ lastWasClear: true }).request), known);
 
   // Whatever else a decision carries, and where the opponent's piece is on its way down, stay out.
   const unread = changed(decision, (d) => { d.garbage = { holes: [3] }; d.incoming.packets = [{ hole: 3, frame: 9 }]; d.pieces.queueModel = { seed: 7 }; d.pieces.known.splice(14, Infinity, "I", "I"); d.movement = { frame: 1 }; });
@@ -84,6 +85,7 @@ test("a decision without HOLD, or of another form, is an error and never a guess
   for (const edit of [(d) => { d.pieces.current = null; }, (d) => { d.pieces.hold = ""; }, (d) => { d.pieces.known = ["T", "I"]; }, (d) => { d.board.cells = d.board.cells.slice(1); }, (d) => { d.incoming.pendingRows = null; }]) {
     assert.throws(() => ask({ decision: changed(decision, edit) }), /正しい形ではありません/u);
   }
+  for (const lastWasClear of [undefined, null, "false", 0]) assert.throws(() => ask({ lastWasClear }), /正しい形ではありません/u);
   for (const sent of [null, [], SENT.slice(1), [...SENT.slice(1), null], [...SENT.slice(1), 1.5]]) assert.throws(() => ask({ sent }), /last eight locks/u);
 });
 

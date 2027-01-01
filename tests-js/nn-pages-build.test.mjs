@@ -205,7 +205,7 @@ test("after a site with the bot, one without the network, onnxruntime-web, or wi
     const bots = await listedBy(out);
     assert.equal(bots.length, 19);
     assert.deepEqual([bots.at(-1).id, bots.at(-1).analysisOnly, bots.at(-1).available], [BOT_ID, true, true]);
-    assert.match(bots.at(-1).summary, /約 39〜43 MB/u);
+    assert.match(bots.at(-1).summary, /約 40〜43 MB/u);
     // onnxruntime-web is there as its package has it, with its license and the notices of what is built into it.
     for (const file of NN.filter((name) => name.startsWith("nn/ort/"))) {
       assert.deepEqual(readFileSync(join(out, file)), readFileSync(file.endsWith("ThirdPartyNotices.txt") ? NOTICES : join(RUNTIME, "dist", file.slice(7))), file);

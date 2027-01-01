@@ -32,8 +32,8 @@ export function answering({ load, post }) {
       try {
         parts ??= load((loading) => post({ loading })).then((opened) => { post({ ready: true }); return opened; });
         const { search, network, backend } = await parts;
-        const { move, visits, evaluations } = await search(request, network);
-        post({ id, answer: { move, visits, evaluations, backend } });
+        const answer = await search(request, network), { move, visits, evaluations } = answer;
+        post({ id, answer: answer.cannotHandle ? answer : { move, visits, evaluations, backend } });
       } catch (error) { post({ id, error: String(error?.message ?? error) }); }
     });
     return queue;

@@ -15,6 +15,8 @@ pub const ROTATIONS: [Rotation; 4] = [Rotation::North, Rotation::West, Rotation:
 pub const SPINS: [CanonicalSpin; 3] = [CanonicalSpin::None, CanonicalSpin::Mini, CanonicalSpin::Normal];
 pub const POLICY: usize = 2 * 4 * 10 * 24 * 3;
 const HOLD_STRIDE: usize = POLICY / 2;
+/// Pivot rows with a policy index.
+const POLICY_ROWS: usize = 24;
 const ROWS: u32 = 40;
 /// The engine spawns at y = 20 + 2.04: the pivot of every piece is column 4, row 21 (0-based), facing North.
 const SPAWN: (usize, u32) = (4, 21);
@@ -62,12 +64,16 @@ fn canonical_table() -> &'static [[(u8, i8, i8); 4]; 7] {
     })
 }
 
-/// Policy index of a lock without HOLD; a lock with HOLD adds `POLICY / 2`.
-fn pose_index(piece: Piece, rotation: usize, x: i32, y: i32, spin: usize) -> u16 {
+/// The number of a lock's fixed pose and spin, for pivot rows below `rows`.
+fn pose_index_below(rows: usize, piece: Piece, rotation: usize, x: i32, y: i32, spin: usize) -> u16 {
     let (r, dx, dy) = canonical_table()[piece as usize][rotation];
     let (x, y) = (x + dx as i32, y + dy as i32);
-    assert!((0..10).contains(&x) && (0..24).contains(&y), "lock outside the policy range: {piece:?} {rotation} {x} {y}");
-    (((r as usize * 10 + x as usize) * 24 + y as usize) * 3 + spin) as u16
+    assert!((0..10).contains(&x) && (0..rows as i32).contains(&y), "lock outside the policy range: {piece:?} {rotation} {x} {y}");
+    (((r as usize * 10 + x as usize) * rows + y as usize) * 3 + spin) as u16
+}
+/// Policy index of a lock without HOLD; a lock with HOLD adds `POLICY / 2`.
+fn pose_index(piece: Piece, rotation: usize, x: i32, y: i32, spin: usize) -> u16 {
+    pose_index_below(POLICY_ROWS, piece, rotation, x, y, spin)
 }
 
 pub fn policy_index(hold: bool, l: PieceLocation, spin: CanonicalSpin) -> u16 {
@@ -84,8 +90,76 @@ pub fn decode(index: u16, piece: Piece) -> (PieceLocation, CanonicalSpin) {
     (l, SPINS[i % 3])
 }
 
-/// Appends the policy indices (HOLD not used) of every lock of `piece` on `board`, ascending, each once.
+/// The pivot row `piece` spawns in, or None when it cannot. If the lock before it `cleared` lines, a piece whose spawn pose
+/// is blocked rises to the first row where it fits (clutch).
+pub fn spawn_row(board: &Board, piece: Piece, cleared: bool) -> Option<u32> {
+    let cells = PieceLocation { piece, rotation: Rotation::North, x: SPAWN.0 as i8, y: 0 }.cells();
+    let free = cells.iter().fold(u64::MAX, |m, &(x, dy)| m & up(!board.cols[x as usize] & ((1u64 << ROWS) - 1), -dy)) >> SPAWN.1;
+    (free & 1 != 0 || cleared && free != 0).then(|| SPAWN.1 + free.trailing_zeros())
+}
+
+/// Whether `piece` spawns in its usual row, without rising.
+pub fn spawns_as_usual(board: &Board, piece: Piece) -> bool {
+    spawn_row(board, piece, false).is_some()
+}
+
+/// Appends the policy indices (HOLD not used) of every lock of `piece` on `board`, ascending, each once. For boards without a
+/// cell in row 20 or above: higher up a lock may have no index, and that panics (`playable`).
 pub fn locks(board: &Board, piece: Piece, out: &mut Vec<u16>) {
+    let Some(spawn) = spawn_row(board, piece, false) else { return };
+    let first = out.len();
+    flood(board, piece, spawn, |r, x, y, spin| out.push(pose_index(piece, r, x, y, spin)));
+    sort_from(out, first);
+}
+
+/// Every lock of `piece` on a board of any height, whether or not it has a policy index: appends the numbers of
+/// `decode_tall`, ascending, each once. False when the piece cannot spawn (`spawn_row`).
+pub fn every_lock(board: &Board, piece: Piece, cleared: bool, out: &mut Vec<u16>) -> bool {
+    let Some(spawn) = spawn_row(board, piece, cleared) else { return false };
+    let first = out.len();
+    flood(board, piece, spawn, |r, x, y, spin| out.push(pose_index_below(ROWS as usize, piece, r, x, y, spin)));
+    sort_from(out, first);
+    true
+}
+/// `decode` for the numbers of `every_lock`.
+pub fn decode_tall(index: u16, piece: Piece) -> (PieceLocation, CanonicalSpin) {
+    let (i, rows) = (index as usize, ROWS as usize);
+    (PieceLocation { piece, rotation: ROTATIONS[i / (30 * rows)], x: (i / (3 * rows) % 10) as i8, y: (i / 3 % rows) as i8 }, SPINS[i % 3])
+}
+
+/// `locks` on a board of any height, from the row `spawn_row` gives: appends the policy indices of the locks that have one,
+/// and returns how many have none because their pivot is too high.
+pub fn playable(board: &Board, piece: Piece, cleared: bool, out: &mut Vec<u16>) -> u32 {
+    if board.cols.iter().all(|c| c >> 20 == 0) {
+        // Nothing blocks the spawn, and a lock on such a board lies low enough.
+        locks(board, piece, out);
+        return 0;
+    }
+    let mut all = Vec::new();
+    every_lock(board, piece, cleared, &mut all);
+    let mut outside = 0;
+    for index in all {
+        let (l, spin) = decode_tall(index, piece);
+        if (l.y as usize) < POLICY_ROWS { out.push(policy_index(false, l, spin)) } else { outside += 1 }
+    }
+    outside
+}
+
+fn sort_from(out: &mut Vec<u16>, first: usize) {
+    out[first..].sort_unstable();
+    let mut kept = first;
+    for i in first..out.len() {
+        if i == first || out[i] != out[kept - 1] {
+            out[kept] = out[i];
+            kept += 1;
+        }
+    }
+    out.truncate(kept);
+}
+
+/// Hands `emit` every lock that `piece` reaches from its spawn pose in row `spawn`, as (rotation, column, row, spin) of the pose
+/// it ends in. The same lock may come more than once.
+fn flood(board: &Board, piece: Piece, spawn: u32, mut emit: impl FnMut(usize, i32, i32, usize)) {
     let open = board.cols.map(|c| !c & ((1u64 << ROWS) - 1));
     let mut free = [[0u64; 10]; 4];
     for (r, columns) in free.iter_mut().enumerate() {
@@ -97,10 +171,7 @@ pub fn locks(board: &Board, piece: Piece, out: &mut Vec<u16>) {
             });
         }
     }
-    let spawn = 1u64 << SPAWN.1;
-    if free[0][SPAWN.0] & spawn == 0 {
-        return;
-    }
+    let spawn = 1u64 << spawn;
     let mut reach = [[0u64; 10]; 4];
     let mut fresh = [[0u64; 10]; 4];
     // Poses a turn ends in. The Fin / TST kicks of T, which make a full spin, are kept apart in `fin`.
@@ -157,7 +228,6 @@ pub fn locks(board: &Board, piece: Piece, out: &mut Vec<u16>) {
             }
         }
     }
-    let first = out.len();
     for r in 0..4 {
         for x in 0..10 {
             let f = free[r][x];
@@ -169,14 +239,14 @@ pub fn locks(board: &Board, piece: Piece, out: &mut Vec<u16>) {
             let moved = (reach[r][x] >> 1) | side(&reach, x.wrapping_sub(1)) | side(&reach, x + 1)
                 | if r == 0 && x == SPAWN.0 { spawn } else { 0 };
             let stuck = !(side(&free, x.wrapping_sub(1)) | side(&free, x + 1) | (f >> 1));
-            let mut emit = |mut bits: u64, spin: usize| {
+            let mut each = |mut bits: u64, spin: usize| {
                 while bits != 0 {
                     let y = bits.trailing_zeros() as i32;
                     bits &= bits - 1;
-                    out.push(pose_index(piece, r, x as i32, y, spin));
+                    emit(r, x as i32, y, spin);
                 }
             };
-            emit(ground & moved, 0);
+            each(ground & moved, 0);
             let mut spun = ground & (turned[r][x] | fin[r][x]);
             if piece == Piece::T {
                 let mut rest = spun;
@@ -190,26 +260,17 @@ pub fn locks(board: &Board, piece: Piece, out: &mut Vec<u16>) {
                     }
                     spun ^= bit;
                     if [(-1, 1), (1, 1)].iter().all(|&c| at(ROTATIONS[r].rotate_cell(c))) {
-                        emit(bit, 2);
+                        each(bit, 2);
                     } else {
-                        emit(bit & fin[r][x], 2);
-                        emit(bit & turned[r][x], 1);
+                        each(bit & fin[r][x], 2);
+                        each(bit & turned[r][x], 1);
                     }
                 }
             }
-            emit(spun & stuck, 1);
-            emit(spun & !stuck, 0);
+            each(spun & stuck, 1);
+            each(spun & !stuck, 0);
         }
     }
-    out[first..].sort_unstable();
-    let mut kept = first;
-    for i in first..out.len() {
-        if i == first || out[i] != out[kept - 1] {
-            out[kept] = out[i];
-            kept += 1;
-        }
-    }
-    out.truncate(kept);
 }
 
 #[cfg(test)]
@@ -241,5 +302,72 @@ mod tests {
         locks(&board, Piece::I, &mut out);
         let under = policy_index(false, PieceLocation { piece: Piece::I, rotation: Rotation::North, x: 1, y: 2 }, CanonicalSpin::None);
         assert!(out.contains(&under));
+    }
+
+    /// A pile of random cells up to a random height; rows are not full.
+    fn pile(r: &mut crate::trace::Random, height: usize) -> Board {
+        let mut board = Board { cols: [0; 10] };
+        for y in 0..height {
+            for x in 0..10 { if r.below(5) > 0 { board.cols[x] |= 1 << y } }
+            board.cols[r.below(10)] &= !(1 << y);
+        }
+        board
+    }
+
+    #[test]
+    fn a_low_board_has_the_same_locks_by_both_ways() {
+        let mut r = crate::trace::Random(21);
+        for n in 0..600 {
+            let board = pile(&mut r, n % 21);
+            for piece in PIECES {
+                let (mut low, mut all, mut any) = (Vec::new(), Vec::new(), Vec::new());
+                locks(&board, piece, &mut low);
+                assert!(every_lock(&board, piece, n % 2 == 0, &mut all));
+                let from_all: Vec<u16> = all.iter().map(|&i| { let (l, spin) = decode_tall(i, piece); assert!(l.y < 24 && l == canonical(l)); policy_index(false, l, spin) }).collect();
+                assert_eq!((playable(&board, piece, n % 2 == 0, &mut any), &from_all, &any), (0, &low, &low));
+            }
+        }
+    }
+
+    #[test]
+    fn a_blocked_spawn_rises_only_after_a_clear() {
+        let mut board = Board { cols: [0; 10] };
+        assert_eq!(PIECES.map(|p| spawn_row(&board, p, false)), [Some(21); 7]);
+        // Every piece spawns with a cell in column 4, row 21.
+        board.cols[4] = (1 << 22) - 1;
+        assert_eq!(PIECES.map(|p| spawn_row(&board, p, false)), [None; 7]);
+        assert_eq!(PIECES.map(|p| spawn_row(&board, p, true)), [Some(22); 7]);
+        // A roof over it: the first row where the piece fits is above that.
+        board.cols[4] |= 1 << 23;
+        assert_eq!([Piece::I, Piece::T, Piece::O].map(|p| spawn_row(&board, p, true)), [Some(22), Some(24), Some(24)]);
+        // And there may be none.
+        board.cols[4] = (1 << 40) - 1;
+        assert_eq!(PIECES.map(|p| spawn_row(&board, p, true)), [None; 7]);
+        let mut out = Vec::new();
+        assert!(!every_lock(&board, Piece::T, true, &mut out) && playable(&board, Piece::T, true, &mut out) == 0 && out.is_empty());
+    }
+
+    #[test]
+    fn locks_too_high_for_an_index_are_left_out_and_counted() {
+        let (mut r, mut seen) = (crate::trace::Random(22), [0; 3]);
+        for n in 0..900 {
+            let mut board = pile(&mut r, 18 + n % 12);
+            // Room to spawn in, over most of them.
+            if n % 4 > 0 { for x in 3..7 { board.cols[x] &= !(0b1111 << 20) } }
+            let cleared = n % 8 < 4;
+            for piece in PIECES {
+                let (mut all, mut out) = (Vec::new(), vec![7]);
+                let spawned = every_lock(&board, piece, cleared, &mut all);
+                let outside = playable(&board, piece, cleared, &mut out);
+                assert_eq!((spawned, out[0]), (spawn_row(&board, piece, cleared).is_some(), 7));
+                assert_eq!(out.len() - 1 + outside as usize, all.len());
+                assert!(out[1..].windows(2).all(|w| w[0] < w[1]) && all.windows(2).all(|w| w[0] < w[1]));
+                assert!(spawned != all.is_empty(), "a piece that spawns can lock");
+                seen[0] += usize::from(!spawned);
+                seen[1] += usize::from(outside > 0 && out.len() > 1);
+                seen[2] += usize::from(outside > 0 && out.len() == 1);
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 50), "{seen:?}");
     }
 }

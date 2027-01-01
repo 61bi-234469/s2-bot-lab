@@ -1,7 +1,7 @@
 //! The S2 match that the network was trained in: `advanceBotMatch` (src-js/bot-match-controller.mjs) in the
 //! simultaneous mode, 60 frames per lock, no added garbage delay. The clear, attack, garbage queue, hole RNG and
 //! multiplier are the bot's own ports; this file only puts them in the JS order. The JS Simulator
-//! is the authority for every rule here.
+//! is the authority for every rule here. `Rule` names what ends a match, as src-js/match-terminal-rule.mjs does.
 use crate::moves;
 use crate::trace::Random;
 use cold_clear_2_s2::data::{Board, Piece, PieceLocation};
@@ -20,6 +20,25 @@ const GARBAGE_CAP: u32 = 8;
 const QUEUE_MIN: usize = 28;
 const GARBAGE_SEED: u64 = 123_456_789;
 
+/// When a side is out. The names and what they mean are those of src-js/match-terminal-rule.mjs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rule {
+    /// A cell is left in row 20 or above after the round's locks and garbage.
+    #[default]
+    Row20,
+    /// The side's next piece cannot spawn after them, or it has no move, or it chose a HOLD whose piece cannot spawn
+    /// (`Game::before_locks`). After a lock that cleared lines a piece may rise until it fits.
+    Spawn,
+}
+impl Rule {
+    pub fn name(self) -> &'static str {
+        match self { Rule::Row20 => "visible-row-20/1", Rule::Spawn => "spawn-blockout-clutch/2" }
+    }
+    pub fn named(name: &str) -> Self {
+        [Rule::Row20, Rule::Spawn].into_iter().find(|r| r.name() == name).unwrap_or_else(|| panic!("no end rule {name} here"))
+    }
+}
+
 /// Board, chain and garbage of one side.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Core {
@@ -29,6 +48,8 @@ pub struct Core {
     pub garbage: GarbageQueue,
     pub frame: i64,
     pub pieces: u64,
+    /// The last lock cleared lines.
+    pub cleared: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,9 +65,10 @@ pub struct LockResult {
 impl Core {
     pub fn new(garbage: GarbageQueue) -> Self {
         let empty = Board { cols: [0; 10] };
-        Self { board: empty, g: empty, chain: Chain { combo: 0, b2b: 0 }, garbage, frame: 0, pieces: 0 }
+        Self { board: empty, g: empty, chain: Chain { combo: 0, b2b: 0 }, garbage, frame: 0, pieces: 0, cleared: false }
     }
 
+    /// A cell in row 20 or above.
     pub fn topped_out(&self) -> bool {
         self.board.cols.iter().any(|c| c >> 20 != 0)
     }
@@ -84,6 +106,7 @@ impl Core {
         }
         self.frame += FRAMES_PER_LOCK;
         self.pieces += 1;
+        self.cleared = clear.lines > 0;
         LockResult { clear, attack: a.outgoing_before_cancel, sent, cancelled, holes }
     }
 }
@@ -207,10 +230,36 @@ impl Side {
         legal(&self.core.board, &self.queue, 0, self.hold, out);
     }
 
+    /// The free function `playable` of this side.
+    pub fn playable(&self, out: &mut Vec<u16>) -> u32 {
+        playable(&self.core.board, self.core.cleared, &self.queue, 0, self.hold, out)
+    }
+
+    /// Whether the piece that is to be played next can spawn.
+    pub fn spawns(&self) -> bool {
+        moves::spawn_row(&self.core.board, self.queue[0], self.core.cleared).is_some()
+    }
+
+    /// Whether a HOLD now brings out a piece that cannot spawn. An exchange of two equal pieces is no HOLD here: that piece
+    /// has spawned on this board.
+    pub fn hold_blocked(&self) -> bool {
+        self.hold != Some(self.queue[0]) && moves::spawn_row(&self.core.board, self.piece(true).expect("a dealt piece"), self.core.cleared).is_none()
+    }
+
+    /// Whether the search looks no further than this position under `Rule::Spawn` (`Tree::child` in search.rs): the piece that is
+    /// next cannot spawn, no move has a policy index, or the match is at its lock cap.
+    pub fn over(&self) -> bool {
+        let mut moves = Vec::new();
+        self.core.pieces >= MAX_LOCKS as u64 || !self.spawns() || { self.playable(&mut moves); moves.is_empty() }
+    }
+
     /// The caller has checked that `index` is legal.
     pub fn play(&mut self, index: u16, multiplier: f64) -> LockResult {
         let hold = moves::uses_hold(index);
         let (l, spin) = moves::decode(index, self.piece(hold).expect("a piece to play"));
+        self.play_at(hold, l, spin, multiplier)
+    }
+    fn play_at(&mut self, hold: bool, l: PieceLocation, spin: CanonicalSpin, multiplier: f64) -> LockResult {
         let result = self.core.lock(l, spin, multiplier);
         let (used, held) = advance_pieces(&self.queue, 0, self.hold, hold);
         self.queue.drain(..used);
@@ -250,16 +299,57 @@ pub fn legal(board: &Board, queue: &[Piece], at: usize, held: Option<Piece>, out
     }
 }
 
+/// `legal` on a board of any height under `Rule::Spawn`, where a lock may lie too high for a policy index: those are left out,
+/// and their number is returned. `cleared` is `Core::cleared`. A HOLD whose piece cannot spawn gives no move.
+pub fn playable(board: &Board, cleared: bool, queue: &[Piece], at: usize, held: Option<Piece>, out: &mut Vec<u16>) -> u32 {
+    out.clear();
+    let mut outside = 0;
+    for hold in [false, true] {
+        let Some(piece) = piece_of(queue, at, held, hold) else { continue };
+        let first = out.len();
+        outside += moves::playable(board, piece, cleared, out);
+        if hold { out[first..].iter_mut().for_each(|index| *index += (moves::POLICY / 2) as u16) }
+    }
+    outside
+}
+
+/// The side in a variant is the winning one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
-    /// The winning side.
+    /// Under `Rule::Row20`.
     TopOut(usize),
     DoubleTopOut,
+    /// Under `Rule::Spawn`: after a round's locks the next piece cannot spawn.
+    SpawnOut(usize),
+    DoubleSpawnOut,
+    /// Under `Rule::Spawn`, before the round's locks, none of which is made: a side has no move, or chose a HOLD whose piece
+    /// cannot spawn.
+    NoMove(usize),
+    HoldOut(usize),
+    DoubleHoldOut,
     LockCap,
+}
+impl End {
+    /// None: a draw.
+    pub fn winner(self) -> Option<usize> {
+        match self {
+            End::TopOut(side) | End::SpawnOut(side) | End::NoMove(side) | End::HoldOut(side) => Some(side),
+            End::DoubleTopOut | End::DoubleSpawnOut | End::DoubleHoldOut | End::LockCap => None,
+        }
+    }
+    /// Whether the end was `side`'s own: it is out, whatever the other side is.
+    pub fn out(self, side: usize) -> bool {
+        self != End::LockCap && self.winner() != Some(side)
+    }
+    /// Whether the last round ended before its locks (`Game::before_locks`): a side that is out did not die by a lock it made.
+    pub fn before_locks(self) -> bool {
+        matches!(self, End::NoMove(_) | End::HoldOut(_) | End::DoubleHoldOut)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Game {
+    pub rule: Rule,
     pub seed: u32,
     pub sides: [Side; 2],
     pub round: usize,
@@ -282,13 +372,18 @@ impl Game {
             z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
             z ^ z >> 31
         };
-        Self { seed, sides: [Side::new(Bag::Js(seed), holes(0)), Side::new(Bag::Js(seed ^ 0x9e37_79b9), holes(1))], round: 0 }
+        Self { rule: Rule::Row20, seed, sides: [Side::new(Bag::Js(seed), holes(0)), Side::new(Bag::Js(seed ^ 0x9e37_79b9), holes(1))], round: 0 }
     }
 
     /// A game of this crate's own.
     pub fn dealt(deal: Deal) -> Self {
         let side = |s| Side::new(Bag::Own(deal.stream(Kind::Pieces, s)), deal.stream(Kind::Holes, s).next());
-        Self { seed: deal.game, sides: [side(0), side(1)], round: 0 }
+        Self { rule: Rule::Row20, seed: deal.game, sides: [side(0), side(1)], round: 0 }
+    }
+
+    /// The same game under this rule. Every game begins under `Rule::Row20`.
+    pub fn under(self, rule: Rule) -> Self {
+        Self { rule, ..self }
     }
 
     /// The same position for both sides' eyes, with a future of `deal`'s own.
@@ -299,11 +394,39 @@ impl Game {
         self
     }
 
-    /// One round of legal moves; anything else is a bug in the caller and panics.
+    /// The moves of a side under the game's rule, and how many locks it has that no policy index names.
+    pub fn legal(&self, side: usize, out: &mut Vec<u16>) -> u32 {
+        match self.rule {
+            Rule::Row20 => { self.sides[side].legal(out); 0 }
+            Rule::Spawn => self.sides[side].playable(out),
+        }
+    }
+
+    /// How the round ends before either side locks, if it does: then both choices are thrown away, and nothing of the game
+    /// changes. `uses_hold` is whether each side's choice uses HOLD, or None for a side that has no move. No move comes before a
+    /// blocked HOLD, whichever side has which. This follows `playNativeGame`: it asks the left side for its move first, and a side
+    /// without one loses there and then, so with neither side having a move the left one loses. Two blocked HOLDs are a draw.
+    pub fn before_locks(&self, uses_hold: [Option<bool>; 2]) -> Option<End> {
+        if self.rule == Rule::Row20 {
+            assert!(uses_hold.iter().all(Option::is_some), "no legal move on a live board");
+            return None;
+        }
+        let blocked = [0, 1].map(|s| uses_hold[s] == Some(true) && self.sides[s].hold_blocked());
+        match (uses_hold.map(|h| h.is_none()), blocked) {
+            ([true, _], _) => Some(End::NoMove(1)),
+            ([false, true], _) => Some(End::NoMove(0)),
+            (_, [true, true]) => Some(End::DoubleHoldOut),
+            (_, [true, false]) => Some(End::HoldOut(1)),
+            (_, [false, true]) => Some(End::HoldOut(0)),
+            _ => None,
+        }
+    }
+
+    /// One round of legal moves that `before_locks` lets through; anything else is a bug in the caller and panics.
     pub fn play(&mut self, moves: [u16; 2], multiplier: &mut Multiplier) -> ([LockResult; 2], Option<End>) {
         let mut legal = Vec::new();
-        for (side, index) in self.sides.iter().zip(moves) {
-            side.legal(&mut legal);
+        for (side, index) in moves.into_iter().enumerate() {
+            self.legal(side, &mut legal);
             assert!(legal.binary_search(&index).is_ok(), "illegal move {index} (seed {}, round {})", self.seed, self.round);
         }
         self.play_saved(moves, multiplier)
@@ -314,8 +437,18 @@ impl Game {
     ///
     /// Both sides lock, then what each sent joins the other's queue. A finished match deals no more pieces.
     pub fn play_saved(&mut self, moves: [u16; 2], multiplier: &mut Multiplier) -> ([LockResult; 2], Option<End>) {
+        self.play_poses([0, 1].map(|s| {
+            let hold = moves::uses_hold(moves[s]);
+            let (l, spin) = moves::decode(moves[s], self.sides[s].piece(hold).expect("a piece to play"));
+            (hold, l, spin)
+        }), multiplier)
+    }
+
+    /// `play_saved` of moves given as HOLD use, pose and spin, which need no policy index.
+    pub fn play_poses(&mut self, moves: [(bool, PieceLocation, CanonicalSpin); 2], multiplier: &mut Multiplier) -> ([LockResult; 2], Option<End>) {
+        assert!(self.before_locks(moves.map(|m| Some(m.0))).is_none(), "the round ends before its locks");
         let m = multiplier.at(self.sides[0].core.frame);
-        let results = [self.sides[0].play(moves[0], m), self.sides[1].play(moves[1], m)];
+        let results = [0, 1].map(|s| self.sides[s].play_at(moves[s].0, moves[s].1, moves[s].2, m));
         for (i, r) in results.iter().enumerate() {
             if r.sent > 0 {
                 let target = &mut self.sides[1 - i].core;
@@ -324,11 +457,16 @@ impl Game {
             }
         }
         self.round += 1;
-        let end = match (self.sides[0].core.topped_out(), self.sides[1].core.topped_out()) {
-            (true, true) => Some(End::DoubleTopOut),
-            (true, false) => Some(End::TopOut(1)),
-            (false, true) => Some(End::TopOut(0)),
-            (false, false) if self.round >= MAX_LOCKS => Some(End::LockCap),
+        // What a side was just sent waits in its queue: it cannot decide this round.
+        let out = [0, 1].map(|s| match self.rule { Rule::Row20 => self.sides[s].core.topped_out(), Rule::Spawn => !self.sides[s].spawns() });
+        let end = match (out, self.rule) {
+            ([true, true], Rule::Row20) => Some(End::DoubleTopOut),
+            ([true, false], Rule::Row20) => Some(End::TopOut(1)),
+            ([false, true], Rule::Row20) => Some(End::TopOut(0)),
+            ([true, true], Rule::Spawn) => Some(End::DoubleSpawnOut),
+            ([true, false], Rule::Spawn) => Some(End::SpawnOut(1)),
+            ([false, true], Rule::Spawn) => Some(End::SpawnOut(0)),
+            ([false, false], _) if self.round >= MAX_LOCKS => Some(End::LockCap),
             _ => None,
         };
         if end.is_none() {
@@ -341,9 +479,139 @@ impl Game {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::moves::{policy_index, ROTATIONS};
     use std::collections::{HashMap, HashSet};
+
+    /// A position of one side whose next lock can be checked by hand, all of it before a lock that cleared nothing.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Stand {
+        /// An empty board.
+        Free,
+        /// The I that is next spawns under a cell that keeps the O out, which a HOLD brings from HOLD or from NEXT.
+        Blocked,
+        BlockedNext,
+        /// Nothing spawns.
+        Shut,
+        /// After a clear every piece rises to row 24, and can lock nowhere lower.
+        High,
+        /// The O that is next can lie down where it spawns, and then nothing else spawns; or it completes a row there, and
+        /// what is left of it makes the next piece rise.
+        Edge,
+        Clutch,
+    }
+    impl Stand {
+        pub fn put(self, side: &mut Side) {
+            let mut board = Board { cols: [0; 10] };
+            let first = match self {
+                Stand::Free => [Piece::T, Piece::S],
+                Stand::Blocked | Stand::BlockedNext => { board.cols[5] = 1 << 22; [Piece::I, Piece::O] }
+                Stand::Shut => { board.cols[4] = (1 << 24) - 1; [Piece::I, Piece::O] }
+                Stand::High => { (0..10).for_each(|x| board.cols[x] = ((1 << 24) - 1) & !(0x11_1111 << (x % 4))); [Piece::T, Piece::S] }
+                Stand::Edge | Stand::Clutch => {
+                    board.cols[4] = (1 << 21) - 1;
+                    if self == Stand::Clutch { (0..10).filter(|x| ![4, 5].contains(x)).for_each(|x| board.cols[x] = 1 << 21) }
+                    [Piece::O, Piece::T]
+                }
+            };
+            side.queue[..2].copy_from_slice(&first);
+            side.hold = if self == Stand::BlockedNext { None } else { Some(Piece::O) };
+            (side.core.board, side.core.g, side.core.cleared) = (board, Board { cols: [0; 10] }, self == Stand::High);
+        }
+        /// The index of the move that this position is about.
+        pub fn index(self) -> u16 {
+            let hold = matches!(self, Stand::Blocked | Stand::BlockedNext);
+            let (piece, y) = match self { Stand::Free => (Piece::T, 0), _ => (Piece::O, 21) };
+            policy_index(hold, PieceLocation { piece, rotation: ROTATIONS[0], x: 4, y }, CanonicalSpin::None)
+        }
+        fn has_move(self) -> bool {
+            ![Stand::Shut, Stand::High].contains(&self)
+        }
+    }
+
+    /// The order of the ends under `Rule::Spawn`: no move, a blocked HOLD, then what the locks bring, and the lock cap last.
+    #[test]
+    fn a_round_may_end_before_its_locks() {
+        use Stand::*;
+        let game = |stands: [Stand; 2], rule: Rule| {
+            let mut game = Game::dealt(Deal { purpose: 9, generation: 1, game: 1 }).under(rule);
+            (0..2).for_each(|s| stands[s].put(&mut game.sides[s]));
+            game
+        };
+        let mut legal = Vec::new();
+        for (stands, end) in [([Shut, Shut], Some(End::NoMove(1))), ([High, High], Some(End::NoMove(1))), ([Shut, High], Some(End::NoMove(1))),
+            ([Shut, Free], Some(End::NoMove(1))), ([Free, High], Some(End::NoMove(0))), ([Edge, Shut], Some(End::NoMove(0))),
+            ([Shut, Blocked], Some(End::NoMove(1))), ([Blocked, Shut], Some(End::NoMove(0))), ([BlockedNext, High], Some(End::NoMove(0))),
+            ([Blocked, Blocked], Some(End::DoubleHoldOut)), ([Blocked, BlockedNext], Some(End::DoubleHoldOut)),
+            ([Blocked, Free], Some(End::HoldOut(1))), ([Free, BlockedNext], Some(End::HoldOut(0))),
+            // The other side's lock would have ended the game for it, or for both.
+            ([Blocked, Edge], Some(End::HoldOut(1))), ([Edge, BlockedNext], Some(End::HoldOut(0))),
+            ([Free, Free], None), ([Edge, Free], None), ([Clutch, Edge], None)] {
+            for round in [40, MAX_LOCKS - 1] {
+                let mut game = game(stands, Rule::Spawn);
+                game.round = round;
+                let outside = [0, 1].map(|s| { let n = game.legal(s, &mut legal); assert_eq!(!legal.is_empty(), stands[s].has_move(), "{stands:?}"); n });
+                assert!((0..2).all(|s| (stands[s] == High) == (outside[s] > 0) || stands[s].has_move()), "{outside:?}");
+                let choice = [0, 1].map(|s| stands[s].has_move().then(|| moves::uses_hold(stands[s].index())));
+                assert_eq!(game.before_locks(choice), end, "{stands:?}");
+                // A round that ends so makes no lock, whatever is asked of it.
+                if end.is_some() && !choice.contains(&None) {
+                    let mut again = game.clone();
+                    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| again.play_saved(stands.map(Stand::index), &mut Multiplier::new()))).is_err());
+                    assert_eq!(again, game);
+                }
+            }
+        }
+        // Where the search ends by itself: a side without a move, whether its piece spawns or not, and any side at the lock cap.
+        for stand in [Free, Blocked, BlockedNext, Shut, High, Edge, Clutch] {
+            let mut side = game([stand, Free], Rule::Spawn).sides[0].clone();
+            assert_eq!((side.over(), side.spawns()), (!stand.has_move(), stand != Shut), "{stand:?}");
+            side.core.pieces = MAX_LOCKS as u64 - 1;
+            assert_eq!(side.over(), !stand.has_move());
+            side.core.pieces += 1;
+            assert!(side.over());
+        }
+        // A blocked HOLD is no legal move, so no search chooses it; and without a HOLD the round goes on.
+        for stand in [Blocked, BlockedNext] {
+            let mut game = game([stand, Free], Rule::Spawn);
+            game.legal(0, &mut legal);
+            assert!(!legal.is_empty() && !legal.iter().any(|&m| moves::uses_hold(m)) && game.sides[0].hold_blocked());
+            assert_eq!(game.before_locks([Some(false); 2]), None);
+            // After a clear the piece rises instead, and an exchange of two equal pieces is no HOLD.
+            game.sides[0].core.cleared = true;
+            assert!(!game.sides[0].hold_blocked());
+            game.sides[0].core.cleared = false;
+            (game.sides[0].queue[0], game.sides[0].hold) = (Piece::O, Some(Piece::O));
+            assert!(!game.sides[0].hold_blocked());
+        }
+        // The old rule knows none of this.
+        assert_eq!(game([Blocked, Blocked], Rule::Row20).before_locks([Some(true); 2]), None);
+        assert!(std::panic::catch_unwind(|| game([Shut, Free], Rule::Row20).before_locks([None, Some(false)])).is_err());
+    }
+
+    /// After the locks: a next piece that cannot spawn, one that rises after a clear, and the lock cap, which is last.
+    #[test]
+    fn a_round_ends_when_the_next_piece_cannot_spawn() {
+        use Stand::*;
+        for (stands, spawn, row20) in [([Free, Free], None, None), ([Edge, Free], Some(End::SpawnOut(1)), Some(End::TopOut(1))), ([Clutch, Edge], Some(End::SpawnOut(0)), Some(End::DoubleTopOut)),
+            ([Edge, Edge], Some(End::DoubleSpawnOut), Some(End::DoubleTopOut)), ([Free, Clutch], None, Some(End::TopOut(0)))] {
+            for round in [40, MAX_LOCKS - 1] {
+                for (rule, end) in [(Rule::Spawn, spawn), (Rule::Row20, row20)] {
+                    let mut game = Game::dealt(Deal { purpose: 9, generation: 1, game: 1 }).under(rule);
+                    (0..2).for_each(|s| stands[s].put(&mut game.sides[s]));
+                    game.round = round;
+                    let (results, ended) = game.play_saved(stands.map(Stand::index), &mut Multiplier::new());
+                    assert_eq!(ended, end.or((round == MAX_LOCKS - 1).then_some(End::LockCap)), "{stands:?} {rule:?}");
+                    assert_eq!([0, 1].map(|s| (game.sides[s].core.cleared, results[s].clear.lines)), stands.map(|s| (s == Clutch, u32::from(s == Clutch))));
+                    for s in 0..2 { if stands[s] == Clutch { assert_eq!(moves::spawn_row(&game.sides[s].core.board, game.sides[s].queue[0], true), Some(22)) } }
+                }
+            }
+        }
+        let all = [End::TopOut(1), End::SpawnOut(1), End::NoMove(1), End::HoldOut(1), End::DoubleTopOut, End::DoubleSpawnOut, End::DoubleHoldOut, End::LockCap];
+        assert_eq!(all.map(|e| (e.winner(), e.out(0), e.out(1))), [(Some(1), true, false); 4].into_iter().chain([(None, true, true); 3]).chain([(None, false, false)]).collect::<Vec<_>>()[..]);
+        assert_eq!([Rule::Row20, Rule::Spawn].map(|r| Rule::named(r.name())), [Rule::Row20, Rule::Spawn]);
+    }
 
     /// The deals of this crate's own games are fair, and no two games share one.
     #[test]

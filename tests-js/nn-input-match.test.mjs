@@ -87,13 +87,13 @@ async function match(t, { left = "human", right = BOT, seed = 42, parameters = P
       if (message.id !== undefined) asks.push({ frame: view?.clock.logicalFrame, at: engines.right.frame, worker: this.index, message: structuredClone(message),
         hidden: JSON.stringify(["left", "right"].map((side) => [engines[side].queue.snapshot(), engines[side].garbageQueue.snapshot(), engines[side].stats, engines[side].board.state.slice(23).flat().filter(Boolean).length])),
         seen: Object.fromEntries(["left", "right"].map((side) => [side, { cells: engines[side].board.state.flat().map((cell) => (cell === null ? "_" : cell.mino.length === 1 ? cell.mino.toUpperCase() : "G")).join(""),
-          queue: [engines[side].falling.symbol, ...engines[side].queue].map((piece) => piece.toUpperCase()), hold: engines[side].held?.toUpperCase() ?? null, pieces: engines[side].stats.pieces, pending: engines[side].garbageQueue.size }])) });
+          queue: [engines[side].falling.symbol, ...engines[side].queue].map((piece) => piece.toUpperCase()), hold: engines[side].held?.toUpperCase() ?? null, pieces: engines[side].stats.pieces, pending: engines[side].garbageQueue.size, cleared: engines[side].lastWasClear }])) });
       busy += 1;
       void this.answer(structuredClone(message)).then(() => { busy -= 1; });
     }
     terminate() {}
   }
-  const networkBot = wrap(createNnMatchBot({ type: BOT, label: "Nold Nlear", assets: { version: "1", bytes: { WebGPU: 1e6 } }, network: "Q", WorkerType: StandIn, notify: () => {} }), engines);
+  const networkBot = wrap(createNnMatchBot({ type: BOT, label: "Nold Nlear", assets: { version: "1", bytes: { WebGPU: 1e6 } }, network: "R", WorkerType: StandIn, notify: () => {} }), engines);
   const prepared = [];
   const runtime = { closeSessions: async () => {}, prepareSessions: async ({ sessions }) => { prepared.push(...sessions); },
     propose: async (payload) => propose(payload),
@@ -140,7 +140,7 @@ function faults({ message: { id, request, limits }, message, seen, at }, own, op
   must(request.before.queue.length <= 15, "NEXT");
   // Every value is that of the frame the question is asked in, on both sides.
   const [me, them] = [seen[own], seen[opponent]];
-  must(request.before.cells === me.cells.replace(/_+$/u, "") && request.before.queue === me.queue.slice(0, 15).join("") && request.before.hold === me.hold && request.before.pendingRows === me.pending, "own state");
+  must(request.before.cells === me.cells.replace(/_+$/u, "") && request.before.queue === me.queue.slice(0, 15).join("") && request.before.hold === me.hold && request.before.pendingRows === me.pending && request.before.lastWasClear === me.cleared, "own state");
   const rows = Array.from({ length: 23 }, (_, y) => them.cells.slice(y * 10, y * 10 + 10).replace(/[^_G]/gu, "X"));
   while (rows.length > 0 && rows.at(-1) === "__________") rows.pop();
   must(request.opponent.current.piece === them.queue[0] && request.opponent.next.join("") === them.queue.slice(1, 6).join("") && request.opponent.hold === them.hold && request.opponent.pendingRows === them.pending
@@ -200,7 +200,7 @@ test("the check of a question finds a field too many, a value of another frame a
   const edits = { "a field in the message": (m) => { m.frame = 1; }, "a field in the limits": (m) => { m.limits.seed = 1; }, "a field in the request": (m) => { m.request.garbage = []; }, "a field of the own side": (m) => { m.request.before.packets = [3]; },
     "a field of the observation": (m) => { m.request.opponent.stats = {}; }, "a sixth NEXT": (m) => { m.request.opponent.next.push("I"); }, "the cells of the falling piece": (m) => { m.request.opponent.current.cells = [[0, 0]]; },
     "no opponent": (m) => { m.request.opponent = undefined; m.request.opponent = { ...ask.message.request.opponent, board: ["X_________"] }; }, "another HOLD": (m) => { m.request.opponent.hold = m.request.opponent.hold === "T" ? "I" : "T"; },
-    "rows on the way that are not there": (m) => { m.request.before.pendingRows += 1; }, "another clock": (m) => { m.request.pieces += 1; m.request.opponent.frame += 60; }, "nine sends": (m) => { m.request.sent.push(0); } };
+    "rows on the way that are not there": (m) => { m.request.before.pendingRows += 1; }, "a last lock that was another": (m) => { m.request.before.lastWasClear = !m.request.before.lastWasClear; }, "another clock": (m) => { m.request.pieces += 1; m.request.opponent.frame += 60; }, "nine sends": (m) => { m.request.sent.push(0); } };
   for (const [name, edit] of Object.entries(edits)) assert.notDeepEqual(broken(edit), [], name);
   await close(played);
 });
@@ -362,33 +362,33 @@ test("the candidates are the search's choice and then its order, one for each po
   const ranking = ranked.map(([index]) => index);
   const poseOf = (index) => { const { usedHold: _, piece, key, unreached: { rotation, x, y } } = decodeIndex(index, state); return JSON.stringify([piece, rotation, x, y, key.split("|")[0]]); };
 
-  const whole = networkMoves({ move, ranking }, decision);
+  const whole = networkMoves({ move, ranking }, decision, false);
   assert.ok(whole.moves.length === 16 && new Set(whole.moves.map(({ location }) => JSON.stringify(location))).size === 16);
   assert.equal(whole.skipped, 0);
   assert.deepEqual(whole.moves, payload.request.moves);
   // The choice leads wherever the order has it: with one legal move the order may be empty, and when every move loses it is not the reason of the choice.
-  assert.deepEqual(networkMoves({ move: ranking[3], ranking: [] }, decision).moves.length, 1);
-  const third = networkMoves({ move: ranking[2], ranking }, decision), alone = networkMoves({ move: ranking[2], ranking: [] }, decision);
+  assert.deepEqual(networkMoves({ move: ranking[3], ranking: [] }, decision, false).moves.length, 1);
+  const third = networkMoves({ move: ranking[2], ranking }, decision, false), alone = networkMoves({ move: ranking[2], ranking: [] }, decision, false);
   assert.deepEqual([third.moves[0], third.witness], [alone.moves[0], alone.witness]);
   assert.equal(third.moves.filter((next) => JSON.stringify(next) === JSON.stringify(alone.moves[0])).length, 1);
-  assert.deepEqual(networkMoves({ move: ranking[0], ranking: ranking.slice(0, 1) }, decision).moves.length, 1);
+  assert.deepEqual(networkMoves({ move: ranking[0], ranking: ranking.slice(0, 1) }, decision, false).moves.length, 1);
   assert.equal(third.witness.usedHold, ranking[2] >= 2880);
 
   // HOLD is the current piece: every pose is two moves to the search and one candidate here. The planner takes the list.
   const twin = structuredClone(decision);
   twin.pieces.hold = twin.pieces.current;
   const own = ranking.filter((index) => index < 2880), pairs = own.flatMap((index) => [index + 2880, index]);
-  const paired = networkMoves({ move: pairs[1], ranking: pairs }, twin);
+  const paired = networkMoves({ move: pairs[1], ranking: pairs }, twin, false);
   assert.equal(paired.moves.length, Math.min(16, new Set(own.map(poseOf)).size));
   assert.equal(paired.witness.usedHold, false);
-  assert.equal(networkMoves({ move: pairs[0], ranking: pairs }, twin).witness.usedHold, true);
+  assert.equal(networkMoves({ move: pairs[0], ranking: pairs }, twin, false).witness.usedHold, true);
   assert.equal(resolveInputJob({ ...payload, movement: { ...payload.movement, hold: twin.pieces.hold.toLowerCase() }, request: { ...payload.request, decision: twin, moves: paired.moves }, preferredWitness: paired.witness }).status, "planned");
 
   // A move the engine has no lock for is passed over, and nothing is left when there is no other.
-  const nowhere = 3 * 23, some = networkMoves({ move: nowhere, ranking }, decision);
+  const nowhere = 3 * 23, some = networkMoves({ move: nowhere, ranking }, decision, false);
   assert.deepEqual([some.skipped, some.moves.length], [1, 16]);
-  assert.deepEqual(networkMoves({ move: nowhere, ranking: [] }, decision), { moves: [], witness: null, skipped: 1 });
-  for (const wrong of [{ move: null, ranking }, { move: 5760, ranking }, { move, ranking: null }, { move, ranking: [[1, 2]] }, {}]) assert.throws(() => networkMoves(wrong, decision), /another form/u);
+  assert.deepEqual(networkMoves({ move: nowhere, ranking: [] }, decision, false), { moves: [], witness: null, skipped: 1 });
+  for (const wrong of [{ move: null, ranking }, { move: 5760, ranking }, { move, ranking: null }, { move, ranking: [[1, 2]] }, {}]) assert.throws(() => networkMoves(wrong, decision, false), /another form/u);
   await close(played);
 });
 
@@ -400,13 +400,13 @@ test("two spins of one pose are one candidate, played as the search chose the fi
   slot.pieces.current = "T";
   const spun = [];
   for (const pose of [0, 1, 2, 3].flatMap((turn) => [2, 3, 4, 5].flatMap((x) => [0, 1, 2, 3].map((y) => turn * 720 + x * 72 + y * 3)))) {
-    const plain = networkMoves({ move: pose, ranking: [pose + 1, pose + 2] }, slot);
+    const plain = networkMoves({ move: pose, ranking: [pose + 1, pose + 2] }, slot, false);
     assert.ok(plain.moves.length <= 1, "one pose");
     if (3 - plain.skipped >= 2) spun.push(pose);
   }
   assert.ok(spun.length >= 1, "a pose with more than one spin");
   for (const pose of spun) for (const first of [0, 1, 2]) {
-    const { moves, witness } = networkMoves({ move: pose + first, ranking: [pose, pose + 1, pose + 2] }, slot), alone = networkMoves({ move: pose + first, ranking: [] }, slot);
+    const { moves, witness } = networkMoves({ move: pose + first, ranking: [pose, pose + 1, pose + 2] }, slot, false), alone = networkMoves({ move: pose + first, ranking: [] }, slot, false);
     if (alone.moves.length === 1) assert.deepEqual([moves, witness], [alone.moves, alone.witness]);
   }
   await close(played);
@@ -480,39 +480,48 @@ test("a move that a turn ends is played with that turn", { skip }, async (t) => 
 const blocks = (cells) => (engine) => { for (const [x, y] of cells) engine.board.state[y][x] ??= { mino: "gb", connections: 0 }; };
 const columns = (height, xs) => xs.flatMap((x) => Array.from({ length: height }, (_, y) => [x, y]));
 
-test("a board the search has no place for gets no input, and the round goes on", { skip }, async (t) => {
-  // Beside an open spawn, up to rows from which a lock would leave the policy's 24; and all the way up to the piece itself.
+test("a board with blocks above the visible field is played on, with the search's own moves", { skip }, async (t) => {
+  // Beside an open spawn, up to rows from which some locks would leave the policy's 24; and a stack with a block over its side.
   for (const [name, cells] of Object.entries({ "row 20 beside the spawn": columns(21, [0]), "both sides up to row 22": columns(23, [0, 1, 2, 7, 8, 9]), "a wall over the spawn's side": [...columns(18, [0, 1, 2, 3, 4, 5, 6, 7, 8]), [0, 22]] })) {
-    const raise = blocks(cells);
-    const played = await match(t, { frames: 40, keys: drops, hidden: (engine, side) => { if (side === "right" && engine.frame === 1) raise(engine); return undefined; } });
-    assert.equal(played.view.status, "active", name);
-    assert.ok(played.stats.noInput.unplayable >= 1, name);
-    assert.equal(played.stats.moves, 0, name);
-    assert.equal(played.plans.length, 0, name);
-    assert.equal(played.bot.inputExecution.noInputResponses >= 1, true, name);
+    const raise = blocks(cells), played = await match(t, { frames: 40, keys: drops, hidden: (engine, side) => { if (side === "right" && engine.frame === 1) raise(engine); return undefined; } });
+    const high = played.asks.filter(({ message: { request } }) => request.before.cells.length > 200);
+    assert.ok(high.length >= 1, name);
+    for (const ask of high) assert.deepEqual(faults(ask, "right", "left"), [], name);
+    assert.deepEqual([played.stats.noInput.unplayable, played.stats.moves >= 1, played.bot.stats.turns >= 1], [0, true, true], name);
+    assert.ok(played.plans.some(({ payload, result }) => payload.request.decision.board.cells.slice(200).replaceAll("_", "") !== "" && result.status === "planned"), name);
     await close(played);
   }
 });
 
-test("a piece that clears and is followed by one without room to spawn (Clutch) goes on without an input, and the bot is asked again after it", { skip }, async (t) => {
-  // A block beside the spawn keeps the bot from the first piece, an O, which falls into its gap and clears two rows. By then blocks
-  // stand where the next piece appears: the engine lifts it over them.
-  let raised = false;
-  const gap = [0, 1, 2, 3, 6, 7, 8, 9], over = [0, 1, 2, 3, 4, 5, 6, 7, 8].flatMap((x) => [21, 22, 23, 24].map((y) => [x, y]));
-  const played = await match(t, { frames: 3000, until: (view) => view.bots[1].stats.turns === 1, hidden: (engine, side) => {
-    if (side !== "right") return undefined;
-    if (engine.frame === 1) blocks([...columns(2, gap), [0, 22]])(engine);
-    if (!raised && engine.stats.pieces === 0 && engine.falling.y < 15) { raised = true; blocks(over)(engine); }
-    return undefined;
-  } });
-  assert.ok(raised, "the spawn was filled");
-  assert.equal(played.asks[0].message.request.before.queue[0], "O");
-  assert.deepEqual([played.view.status, played.bot.stats.turns, played.bot.lastClear?.lines], ["active", 1, 2]);
-  assert.ok(played.bot.activeCells.every(([, y]) => y > 22), JSON.stringify(played.bot.activeCells));
-  const { asks: { length } } = played, { unplayable } = played.stats.noInput;
-  for (let i = 0; i < 3; i += 1) assert.equal((await played.step()).status, 200);
-  assert.ok(played.asks.length === length && unplayable === 2 && played.view.status === "active", `${length} questions, ${unplayable} without a place`);
-  await close(played);
+test("a piece that is lifted over the stack after a clear (Clutch) is placed from there, and one that finds no place gets no input", { skip }, async (t) => {
+  // The first piece, an O, is given no answer: it falls into its gap and clears two rows. By then blocks stand where the next piece
+  // appears, and the engine lifts it over them: with room beside them, or on a stack from which every lock is too high for the policy.
+  const gap = [0, 1, 2, 3, 6, 7, 8, 9], over = { room: [3, 4, 5, 6].flatMap((x) => [23, 24].map((y) => [x, y])), none: [[9, 26], ...[0, 1, 2, 3, 4, 5, 6, 7, 8].flatMap((x) => [21, 22, 23, 24, 25].map((y) => [x, y]))] };
+  for (const [name, cells] of Object.entries(over)) {
+    let raised = false;
+    const played = await match(t, { frames: 3000, until: (view) => view.bots[1].stats.turns === 1, searched: (request, answer) => (request.pieces === 0 ? { cannotHandle: "the first piece" } : answer), hidden: (engine, side) => {
+      if (side !== "right") return undefined;
+      if (engine.frame === 1) blocks(columns(2, gap))(engine);
+      if (!raised && engine.stats.pieces === 0 && engine.falling.y < 15) { raised = true; blocks(cells)(engine); }
+      return undefined;
+    } });
+    assert.ok(raised, "the spawn was filled");
+    assert.deepEqual([played.asks[0].message.request.before.queue[0], played.asks[0].message.request.before.lastWasClear], ["O", false]);
+    assert.deepEqual([played.view.status, played.bot.stats.turns, played.bot.lastClear?.lines], ["active", 1, 2]);
+    assert.ok(played.bot.activeCells.every(([, y]) => y > 22), JSON.stringify(played.bot.activeCells));
+    for (let i = 0; i < 60 && played.bot.stats.turns === 1 && played.view.status === "active"; i += 1) assert.equal((await played.step()).status, 200);
+    const asks = played.asks.filter(({ message: { request } }) => request.pieces === 1), { candidates } = played.stats.noInput, unplayable = played.stats.noInput.unplayable - played.asks.filter(({ message: { request } }) => request.pieces === 0).length;
+    assert.ok(asks.length >= 1 && asks.every(({ message: { request } }) => request.before.lastWasClear === true), name);
+    for (const ask of asks) assert.deepEqual(faults(ask, "right", "left"), [], name);
+    // Without an input the piece only falls, and that may end the round.
+    if (name === "none") assert.deepEqual([asks.length, unplayable, played.stats.moves, played.plans.length], [1, 1, 0, 0]);
+    else {
+      const { payload, result } = played.plans[0];
+      assert.deepEqual([unplayable, candidates, payload.request.decision.lockTime.piecesPlaced, result.status], [0, 0, 1, "planned"]);
+      assert.deepEqual(["piece", "rotation", "x", "y", "usedHold"].map((key) => result.placement[key]), ["piece", "rotation", "x", "y", "usedHold"].map((key) => payload.preferredWitness[key]), "the search's own choice");
+    }
+    await close(played);
+  }
 });
 
 test("when the planner reaches none of the candidates the piece waits, whatever the reasons, and the next one is asked about", { skip }, async (t) => {
@@ -712,7 +721,7 @@ test("a worker that stops, and an answer of another form, end the match with the
   // The page's own side of it: ten seconds without a word.
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   class Silent extends EventTarget { postMessage({ warm }) { if (warm) queueMicrotask(() => this.dispatchEvent(Object.assign(new Event("message"), { data: { ready: "WebGPU" } }))); } terminate() {} }
-  const page = handlersOf(createNnMatchBot({ type: BOT, label: "Nold Nlear", assets: { version: "1", bytes: {} }, network: "Q", WorkerType: Silent, notify() {} })), { sessionId } = await page.start();
+  const page = handlersOf(createNnMatchBot({ type: BOT, label: "Nold Nlear", assets: { version: "1", bytes: {} }, network: "R", WorkerType: Silent, notify() {} })), { sessionId } = await page.start();
   assert.equal((await page.call("step", { sessionId, frame: 1 })).status, 200);
   t.mock.timers.tick(SILENT_LIMIT_MS + 1000);
   for (let i = 0; i < 4; i += 1) await immediate();

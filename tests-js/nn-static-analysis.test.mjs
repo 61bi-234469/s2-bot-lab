@@ -85,7 +85,7 @@ async function conformanceFaults(call) {
     for (const message of sent) {
       must(Object.keys(message).sort().join() === "id,request" && Number.isSafeInteger(message.id), `${name}: message keys`);
       must(message.request?.opponent !== undefined, `${name}: no screen in the request`);
-      for (const fault of formFaults(message.request, "s:0.7:500:8")) faults.push(`${name}: ${fault}`);
+      for (const fault of formFaults(message.request, "s:0.7:500:8_spawn")) faults.push(`${name}: ${fault}`);
     }
   }
   // A refused screen sends nothing, which is checked above; a missing one is asked with the assumed opponent.
@@ -104,12 +104,12 @@ async function conformanceFaults(call) {
 }
 
 test("the worker is sent the public request alone, equal for positions that differ in hidden things only, and nothing for a refused one", { skip }, async () => {
-  assert.equal(ARM, "s:0.7:500:8");
-  assert.deepEqual([cases.size, SAME.length, DIFFERENT.length], [23, 14, 5]);
+  assert.equal(ARM, "s:0.7:500:8_spawn");
+  assert.deepEqual([cases.size, SAME.length, DIFFERENT.length], [25, 14, 6]);
   assert.deepEqual(await conformanceFaults(api), []);
-  // Two passes of 20 answered cases, by one worker, started by the first question and loaded once.
-  assert.equal(messages.length, 40);
-  assert.equal(results.length, 40);
+  // Two passes of 22 answered cases, by one worker, started by the first question and loaded once.
+  assert.equal(messages.length, 44);
+  assert.equal(results.length, 44);
   assert.ok(results.every((result) => result.visits === 500 && result.ranking.length > 1), "each decision is a whole search with its candidates");
   assert.deepEqual(workers.map((url) => url.slice(url.lastIndexOf("/cc2-gui/"))), ["/cc2-gui/nn/nn-worker.bundle.js?v=0123456789ab"]);
   assert.deepEqual(said, ["ダウンロード中 約 43 MB（WebGPU）", null]);
@@ -140,7 +140,7 @@ test("the check above fails for a page that adds the position to the message", {
   assert.equal(done.size, leaks.size);
   const leaky = await import(`data:text/javascript;base64,${Buffer.from(text.replaceAll("import.meta.url", JSON.stringify(import.meta.url))).toString("base64")}`);
   const faults = await conformanceFaults(pageWith(leaky.installStaticTransport));
-  assert.equal(faults.filter((fault) => fault.endsWith(": message keys")).length, 20);
+  assert.equal(faults.filter((fault) => fault.endsWith(": message keys")).length, 22);
   assert.ok(faults.some((fault) => fault.startsWith("messages differ: base / own: other holes and RNG")), "the hidden part of the position is seen to go along");
 });
 
@@ -163,7 +163,7 @@ test("the cases carry what the replay gives under the name the hosts read", () =
   // The two replays without a screen once handed it over as `screen`, which no host reads: even a usable screen is lost that way,
   // so those cases checked nothing.
   const { state, opponentScreen, decisionFrame } = cases.get("base");
-  assert.deepEqual([request({ state, opponentScreen, decisionFrame, arm: ARM }).network, request({ state, screen: opponentScreen, decisionFrame, arm: ARM }).network], ["Q", "A"]);
+  assert.deepEqual([request({ state, opponentScreen, decisionFrame, arm: ARM }).network, request({ state, screen: opponentScreen, decisionFrame, arm: ARM }).network], ["R", "A"]);
   for (const [name, observation] of Object.entries(ABSENT)) {
     assert.deepEqual(observation, { decisionFrame: 200, screen: null }, name);
     assert.deepEqual([cases.get(name).opponentScreen, cases.get(name).decisionFrame], [null, 200], name);
@@ -210,7 +210,7 @@ ${["openReplayPositionInAnalysis", "analysisOriginIsOnBoard", "requestAnalysisOn
     assert.equal(messages.length, before + 1);
     assert.deepEqual(opponent, { ...JSON.parse(JSON.stringify(shown)), frame: (turn - 1) * 60, current: { piece: shown.current.piece, cells: [] } }, `turn ${turn}`);
     // 1 visit where every move loses at once: the search then stops at the network's first choice.
-    assert.match(row.note, /^網 Q（相手の画面あり）· (?:500|1) 訪問 · WebGPU$/u, `turn ${turn}`);
+    assert.match(row.note, /^網 R（相手の画面あり）· (?:500|1) 訪問 · WebGPU$/u, `turn ${turn}`);
     assert.equal(row.rows.length, 1);
   }
   // Without a screen the network gets the assumed opponent, and nothing of the replay's other players.
@@ -218,7 +218,7 @@ ${["openReplayPositionInAnalysis", "analysisOriginIsOnBoard", "requestAnalysisOn
   const [, right] = ir.rounds[0].players, whole = ir.rounds[0].players, askedBefore = messages.length;
   const assumes = async () => {
     const row = await analyse(), { before, pieces, opponent } = messages.at(-1).request;
-    assert.match(row.note, /^網 Q（相手は空の盤面と仮定）· \d+ 訪問 · WebGPU$/u);
+    assert.match(row.note, /^網 R（相手は空の盤面と仮定）· \d+ 訪問 · WebGPU$/u);
     assert.equal("opponentScreen" in asked.at(-1).body, false);
     assert.deepEqual(opponent, { id: "s2-opponent-screen-observation/1", frame: pieces * 60, board: [], current: { piece: before.queue[0], cells: [] },
       hold: null, next: [...before.queue.slice(1, 6)], pendingRows: 0, b2b: 0, combo: 0 });
@@ -284,7 +284,9 @@ test("a build that carries the bot offers it for real-time matches, under anothe
   const listed = (await api("/api/bots")).body.bots, bot = listed.at(-1), { label, description, parameters } = EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS[BOT_ID];
   const { groupNotes: _, ...shown } = bot;
   assert.deepEqual(shown, { id: BOT_ID, label, description, summary: bot.summary, analysisOnly: true, inputMatch: true, experimental: true, available: true, reason: null, parameters: structuredClone(parameters) });
-  assert.equal(label, "Nold Nlear（実験）");
+  // One version under both names.
+  assert.equal(label, "Nold Nlear 1.2（実験）");
+  assert.equal(BOT_LABEL.split("（")[0], label.split("（")[0]);
   assert.deepEqual(parameters.map(({ key, defaultValue }) => [key, defaultValue]), [["ppsEnabled", true], ["pps", 1], ["visits", 500], ["thinkTimeEnabled", true], ["thinkMs", 500]]);
   assert.match(description, /強さは未確認/u);
   assert.equal(listed.filter(({ experimental, inputMatch }) => experimental || inputMatch).length, 1);
@@ -419,7 +421,7 @@ test("both sides of a match have the bot in the same group where the host plays 
   page.elements["match-ttrm-compatible"].checked = false;
   page.run("leaveInputOnlyBots(); syncInputBotOptions()");
   assert.deepEqual([sides.map(({ value }) => value), note.hidden], [["cc2-raw", "cc2-s2-champion"], false]);
-  assert.match(note.textContent, /LEFT を .+ に戻しました（Nold Nlear（実験） は実時間 \.ttrm の対戦だけで使えます）。RIGHT を /u);
+  assert.match(note.textContent, /LEFT を .+ に戻しました（Nold Nlear 1\.2（実験） は実時間 \.ttrm の対戦だけで使えます）。RIGHT を /u);
   for (const select of sides) {
     assert.equal(option(select).disabled, true);
     assert.equal(option(select).title, "固定探索 .json では使えません（実時間 .ttrm の対戦だけで使えます）");
@@ -457,7 +459,7 @@ test("parts that do not finish loading are given up with the reason, and only th
   t.mock.timers.tick(1);
   assert.deepEqual([started[0].ended, texts.at(-1)], [undefined, "ダウンロード中 約 40 MB（WASM）"]);
   t.mock.timers.tick(1);
-  await assert.rejects(first, /網 Q の読み込みが 5 分で終わらなかったので、やめました/u);
+  await assert.rejects(first, /網 R の読み込みが 5 分で終わらなかったので、やめました/u);
   assert.deepEqual([started[0].ended, texts.at(-1)], [true, null]);
   // The next question starts again. Once the parts are there, a long search is not cut off.
   const second = ask({ a: 2 });
@@ -481,7 +483,7 @@ test("a worker that fails says why and is not used again; questions are answered
   const first = ask({ a: 1 }), second = ask({ a: 2 });
   started[0].say({ loading: "WASM" });
   started[0].say({ id: 1, error: "net.onnx: HTTP 404" });
-  await assert.rejects(first, /網 Q の計算が止まりました: net\.onnx: HTTP 404/u);
+  await assert.rejects(first, /網 R の計算が止まりました: net\.onnx: HTTP 404/u);
   await assert.rejects(second, /HTTP 404/u);
   assert.deepEqual([started[0].ended, texts], [true, ["ダウンロード中 約 40 MB（WASM）", null]]);
   const third = ask({ a: 3 });

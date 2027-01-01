@@ -19,7 +19,8 @@ pub fn pose(identity: &str) -> PieceLocation {
         x: l["x"].as_i64().unwrap() as i8, y: l["y"].as_i64().unwrap() as i8 }
 }
 
-/// The view a record gives by itself, with the opponent's B2B and the side's own sent rows from earlier records.
+/// The view a record gives by itself, with the opponent's B2B and the side's own sent rows from earlier records. A record that does
+/// not say whether the last lock cleared lines (`lastWasClear`) counts as one that did not.
 pub fn view(r: &Value, opponent_b2b: u32, sent: [u32; SENT_HISTORY], multiplier: &mut Multiplier) -> PublicView {
     let b = &r["before"];
     let (mut board, mut g) = (Board { cols: [0; 10] }, Board { cols: [0; 10] });
@@ -32,7 +33,7 @@ pub fn view(r: &Value, opponent_b2b: u32, sent: [u32; SENT_HISTORY], multiplier:
     let pieces = r["pieces"].as_u64().unwrap();
     PublicView { board, g, queue: b["queue"].as_str().unwrap().chars().map(piece_from).collect(),
         hold: b["hold"].as_str().map(|h| piece_from(h.chars().next().unwrap())), chain: Chain { combo: n(&b["combo"]), b2b: n(&b["b2b"]) },
-        pieces, multiplier: multiplier.at(pieces as i64 * 60), pending: n(&b["pendingRows"]), due: n(&b["dueThisLockRows"]), opponent_b2b, sent, screen: None }
+        pieces, cleared: b["lastWasClear"] == true, multiplier: multiplier.at(pieces as i64 * 60), pending: n(&b["pendingRows"]), due: n(&b["dueThisLockRows"]), opponent_b2b, sent, screen: None }
 }
 
 /// The opponent's screen of a game played elsewhere: src-js/opponent-screen-observation.mjs, whose B2B is the view's. None

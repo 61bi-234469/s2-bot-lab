@@ -87,26 +87,31 @@ test("a search is not cut before 32 visits, nor in the middle of a call, however
   assert.deepEqual([result.visits, result.cut], [20, false]);
 });
 
-test("a board the search has no place for is an answer, never a trap, and only a match asks for it", { skip }, async () => {
+test("a side without a move is an answer, never a trap, and a board above the visible field is searched, in a match and in an analysis", { skip }, async () => {
   const { search, network, ask } = await clocked();
-  const with_ = (rows) => {
+  const with_ = (rows, lastWasClear = false) => {
     const cells = Array(400).fill("_");
     for (const [y, row] of rows) cells.splice(y * 10, 10, ...row);
-    return { ...positions[0], before: { ...positions[0].before, cells: cells.join("").replace(/_+$/u, "") } };
+    return { ...positions[0], before: { ...positions[0].before, cells: cells.join("").replace(/_+$/u, ""), lastWasClear } };
   };
-  const full = "LLLLLLLLL_", block = { cannotHandle: "a block in row 20 or above" };
+  const full = "LLLLLLLLL_", none = { cannotHandle: "no legal move" };
   const wall = (from, to, row = full) => Array.from({ length: to - from }, (_, i) => [from + i, row]);
-  const boards = {
-    "the spawn is taken": wall(0, 22), "a block over an open spawn": [...wall(0, 19), [20, "L_________"]], "columns beside an open spawn": wall(0, 23, "LLL____LLL"),
-    "a lock above row 23 in reach": [...wall(0, 22, "LLL____LLL"), [22, "LLLLLLLLL_"]], "the top row": [[39, "_________L"]],
-  };
-  for (const [name, rows] of Object.entries(boards)) assert.deepEqual((await ask(with_(rows))).result, block, name);
+  // After a clear a blocked piece rises; here to where every lock is too high for the policy.
+  const blocked = { "the spawn is taken": [wall(0, 22)], "no place that the policy knows": [[...wall(0, 24), [24, "_________L"]], true] };
+  for (const [name, board] of Object.entries(blocked)) {
+    assert.deepEqual((await ask(with_(...board))).result, none, name);
+    assert.deepEqual(await search(with_(...board), network), none, name);
+  }
   // The module goes on after each: the next position gets its saved answer.
   assert.deepEqual((await ask(positions[2])).result, { ...expected[2], cut: false });
-  // Up to row 19 a board is searched.
-  assert.ok(Number.isSafeInteger((await ask(with_(wall(0, 20)), { visits: 50 })).result.move));
-  // An analysis opens such a board as it always did.
-  assert.ok(Number.isSafeInteger((await search(with_([[20, "L_________"]]), network)).move));
+  const boards = {
+    "a block over an open spawn": [[...wall(0, 19), [20, "L_________"]]], "columns beside an open spawn": [wall(0, 23, "LLL____LLL")], "the top row": [[[39, "_________L"]]],
+    "a piece that rises": [wall(0, 22), true], "up to row 19": [wall(0, 20)],
+  };
+  for (const [name, board] of Object.entries(boards)) {
+    assert.ok(Number.isSafeInteger((await ask(with_(...board), { visits: 50 })).result.move), name);
+    assert.ok(Number.isSafeInteger((await search(with_(...board), network)).move), name);
+  }
 });
 
 test("nothing of a question stays in the module: another order, a cut and a taken back search change no later answer", { skip }, async () => {
@@ -203,7 +208,7 @@ function page() {
     terminate() { this.terminated += 1; }
     say(data) { this.dispatchEvent(Object.assign(new Event("message"), { data })); }
   }
-  const bot = createNnMatchBot({ type: "nn-screen-o", label: "Nold Nlear", assets: ASSETS, network: "Q", WorkerType: Quiet, notify: (text) => said.push(text) });
+  const bot = createNnMatchBot({ type: "nn-screen-o", label: "Nold Nlear", assets: ASSETS, network: "R", WorkerType: Quiet, notify: (text) => said.push(text) });
   const opened = async (name) => { const player = bot.open(name); await flush(); workers.at(-1).say({ ready: "WebGPU" }); return player; };
   return { bot, workers, said, opened };
 }
@@ -267,7 +272,7 @@ test("a worker that is silent for 10 seconds while an answer is waited for has s
   assert.deepEqual(await between.answer, { move: 5 });
 
   // A question that is taken back still waits for the worker, which has to be free first, and for not much longer than that.
-  const taken = player.ask(REQUEST, { visits: 500, ms: null }), failed = assert.rejects(taken.answer, /網 Q の worker が 10 秒のあいだ何も答えない/u);
+  const taken = player.ask(REQUEST, { visits: 500, ms: null }), failed = assert.rejects(taken.answer, /網 R の worker が 10 秒のあいだ何も答えない/u);
   taken.cancel();
   assert.deepEqual(workers[0].received.at(-1), { cancel: 5 });
   clock.tick(999);
