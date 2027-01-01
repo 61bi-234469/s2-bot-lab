@@ -309,9 +309,10 @@ test('champion INPUT answers a speculation hit from the rerank without a fresh s
 
 // The evaluation graph. Every search values its position by the turn, and by whether it ran ahead; a rerank reports no values.
 test('a champion round started with the evaluation graph asks every search for its values and keeps those of the search that served each piece', async () => {
-  const play = async (extra) => {
+  const play = async (extra, { knows = true } = {}) => {
     const requests = [], served = new Map(), points = new Map();
     const searched = (request, ahead) => {
+      if (!knows && request.diagnostics !== undefined) return { status: 'error', reason: 'invalid-input' };
       const decision = fakeCoreDecision(request, 0);
       return request.diagnostics === undefined ? decision : { ...decision, diagnostics: { ...decision.diagnostics, rootChildValues: {
         schema: 'cc2-s2-root-child-values/1', draws: 1, children: [{ identity: decision.selectedIdentity, value: -(request.selector.time.piecesPlaced + 1) - (ahead ? 0.5 : 0), draws: 1 }] } } };
@@ -352,6 +353,11 @@ test('a champion round started with the evaluation graph asks every search for i
   for (const [turn, , value] of graphed.points.values()) assert.equal(value, -turn - (graphed.served.get(turn) ? 0.5 : 0));
   assert.deepEqual([...graphed.points.keys()], Array.from({ length: graphed.points.size }, (_, index) => index + 1));
   assert.ok(graphed.served.size - graphed.points.size <= 1, 'every accepted decision but one of the last frame has a point');
+  // A core that does not know the flag refuses it once, and plays the same round without a line.
+  const old = await play({ evaluationGraph: true }, { knows: false }), [[kind, { diagnostics, ...first }], ...rest] = old.requests;
+  assert.deepEqual([kind, diagnostics, first], ['fresh', { rootChildValues: true }, plain.requests[0][1]]);
+  assert.deepEqual(rest, plain.requests);
+  assert.deepEqual([old.points.size, old.view.bots[1].evaluation.missing], [0, 'refused']);
 });
 
 test('champion INPUT treats a core with no legal placement as no controller input', async () => {

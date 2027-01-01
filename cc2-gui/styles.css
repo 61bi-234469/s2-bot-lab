@@ -520,7 +520,6 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
   .match-setup .setup-row > :is(select, button) { min-height: 28px; padding-block: 2px; }
   .match-setup .setup-row > .bot-settings-button { font-size: 16px; }
   .match-path { padding-top: 6px; }
-  .match-settings-disclosure > summary { min-height: 34px; }
   .match-run-actions > button { min-height: 36px; padding-block: 3px; }
   .match-run-button { width: 160px; }
 }
@@ -532,7 +531,6 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
   .mode-tab { min-height: 29px; }
   .match-setup .setup-row, .match-setup .setup-row > :is(select, button) { min-height: 26px; }
   .match-setup .bot-picker { gap: 1px; }
-  .match-settings-disclosure > summary { min-height: 30px; }
   .match-run-actions > button { min-height: 32px; }
   .match-run-button { font-size: 14px; }
 }

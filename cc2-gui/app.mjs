@@ -2982,8 +2982,9 @@ async function openSeriesGame() {
       seed,
       maxTurns: config.maxTurns,
       firstTo: config.firstTo,
-      // Not in the config, which is saved with the match: this is about the screen alone.
-      ...(elements["match-metrics-graph"].checked ? { evaluationGraph: true } : {}),
+      // In every match, so the graph has the whole round whenever it is opened. Not in the config, which is saved with the match: this
+      // is about the screen alone.
+      evaluationGraph: true,
     }),
   });
   const body = await response.json();

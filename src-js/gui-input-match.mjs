@@ -388,7 +388,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   };
   const rgWait = (id) => normalizeRgWait(typeof championRgWait === 'function' ? championRgWait(id) : championRgWait);
   // The core is asked for its root child values on a side with RG, and for the evaluation graph (match-evaluation.mjs).
-  const asksRootValues = (session, id) => Boolean(session.rg[id]) || session.evaluations.asking(id) !== null;
+  const asksRootValues = (session, id) => Boolean(session.rg[id]) || session.evaluations.asking(id)?.refused === false;
   const withRootValues = (session, id, request) => (asksRootValues(session, id) ? { ...request, diagnostics: { rootChildValues: true } } : request);
   let current = null;
   let generation = 0;
@@ -1203,6 +1203,15 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             // A fresh search replaces what the core retains.
             delete session.speculations[id];
             decided = await runtime.decideF14(payload);
+            // An older core refuses the question of the graph before it searches: it is asked without it, from then on always (as in
+            // askWithRootValues). A head start or a rerank follows a search, so this is the first request that can meet the refusal.
+            if (decided?.status === 'error' && decided.reason === 'invalid-input' && payload.request.diagnostics !== undefined && !session.rg[id]) {
+              if (!live(session)) return;
+              const { diagnostics: _, ...request } = payload.request;
+              payload.request = request;
+              decided = await runtime.decideF14(payload);
+              if (decided?.status === 'move') session.evaluations.asking(id).refused = true;
+            }
             tallyPerMoveBudget(session.diagnostics[id]?.perMoveBudget, payload.request, decided);
           }
           // A prefix answer is accepted only from a rerank of a search known to

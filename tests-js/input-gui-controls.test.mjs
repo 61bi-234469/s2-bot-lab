@@ -821,9 +821,11 @@ test('NO GRAVITY enters the series, the start request and the stored preferences
   }
   assert.deepEqual(off.toggles, { 'match-time-progression': true });
   assert.deepEqual(on.toggles, { 'match-time-progression': true, 'match-no-gravity': true });
-  // The evaluation graph on the screen is said in the start request alone: the config is saved with the match.
+  // The evaluations are kept in every match, whichever view is on the screen. Only the start request says so: the config is saved with the match.
   const graph = await run(false, true);
-  assert.deepEqual([graph.config, graph.body], [off.config, { ...off.body, evaluationGraph: true }]);
+  assert.deepEqual([graph.config, graph.body], [off.config, off.body]);
+  assert.equal(off.body.evaluationGraph, true);
+  assert.doesNotMatch(JSON.stringify(off.config), /evaluation/iu);
 });
 
 test('NO GRAVITY is greyed in the legacy path and in a turn match', () => {

@@ -17,7 +17,7 @@ export const EVALUATION_NOTES = Object.freeze({
   score: "スコアは単位のない点数で、勝率ではありません。高いほど自分の盤面が良いという見方です。終盤以外は勝敗の目安になりません。盤面の下の SCORE（置いた手の評価点）とは別の値です。",
 });
 const MISSING = Object.freeze({
-  "not-asked": "この bot の評価は、この対戦では記録していません。グラフを選んだまま次のラウンドを始めると出ます。",
+  "not-asked": "この bot の評価は、この対戦では記録していません。",
   refused: "この core は評価を返しません。",
 });
 const NO_BOT = "この組み合わせには評価を出す bot がいません。";

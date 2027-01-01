@@ -48,9 +48,9 @@ export async function askWithRootValues(ask, request, memory) {
 }
 
 /**
- * The evaluations of one round. `graph`: the match was started with the graph on the screen, so a core that is not asked for its root
- * values anyway (RG, RG-CB) is asked for this. Without it such a side has no points and its requests are those of a match without the
- * graph, because the values take time to report, and where time counts that can change a move.
+ * The evaluations of one round. `graph`: the host was asked to keep them, as the page does in every match, so a core that is not asked
+ * for its root values anyway (RG, RG-CB) is asked for this. Without it, as from a runner, such a side has no points and its requests
+ * are unchanged, because the values take time to report, and where time counts that can change a move.
  */
 export function createMatchEvaluations({ types, graph = false }) {
   const sides = Object.fromEntries(Object.entries(types).flatMap(([id, type]) => {
