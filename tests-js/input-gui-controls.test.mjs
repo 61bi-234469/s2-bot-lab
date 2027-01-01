@@ -121,20 +121,20 @@ test('arena reset restores the pre-match field including spawn rows', () => {
     renderMatchMetrics(side, metrics, pieces) { elements[`match-${side}-metrics`].shown = { metrics, pieces }; },
     inputExecutionTooltipKeys: { left: '{"plannedLocks":3}', right: undefined },
     formatInputExecutionTooltip: () => 'stale',
+    matchNameTitles: { left: { label: 'x', execution: 'last round diagnostics' }, right: { label: '', execution: '' } },
   });
-  for (const name of ['clearMatchArena', 'renderIdleMatchName', 'renderMatchName', 'shortBotLabel', 'sideName', 'renderEmptyMatchFields', 'renderInputExecutionTooltip']) {
+  for (const name of ['clearMatchArena', 'renderIdleMatchName', 'renderMatchName', 'renderMatchNameTitle', 'shortBotLabel', 'sideName', 'renderEmptyMatchFields', 'renderInputExecutionTooltip']) {
     vm.runInContext(source.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, 'm'))[0], app);
   }
   elements['left-bot'].value = 'cc2-raw';
-  elements['match-left-stats'].title = 'last round diagnostics';
+  elements['match-left-name'].title = 'x\n\nlast round diagnostics';
   app.clearMatchArena();
-  // The previous round's diagnostics tooltip goes with its cache key.
-  assert.equal(elements['match-left-stats'].title, '');
+  // The previous round's diagnostics leave the title of the name (below) with their cache key.
   assert.equal(app.inputExecutionTooltipKeys.left, '');
   // The idle header names the selected bot: the short name, with the full one on the title.
   assert.equal(elements['match-left-name'].textContent, 'label:cc2-raw');
   assert.equal(elements['match-left-name'].title, 'label:cc2-raw — long name (deterministic port)');
-  assert.equal(elements['match-left-metrics-name'].textContent, 'LEFT label:cc2-raw');
+  assert.equal(elements['match-left-metrics-name'].textContent, 'label:cc2-raw');
   assert.equal(elements['match-left-field'].rows, 23);
   assert.equal(elements['match-right-field'].rows, 23);
   // The metrics grid is redrawn as an unstarted round, not left empty.

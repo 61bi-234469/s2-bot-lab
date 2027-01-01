@@ -40,6 +40,15 @@ export const DETAIL_METRICS = metricDefinitions([
   ["Inf DS", "infDs", 2],
 ]);
 
+/** The grid of a live match has the counts of the side's attack and garbage as well. */
+export const MATCH_DETAIL_METRICS = metricDefinitions([
+  ...DETAIL_METRICS,
+  ["ATK", "attack", 0],
+  ["CNL", "cancelled", 0],
+  ["SENT", "sent", 0],
+  ["RECV", "received", 0],
+]);
+
 /* The rate columns beside a field. The live match and the replay lead with
    the placement count; the single-player analysis field has no PCS column. */
 export const RATE_LEFT_WITH_PIECES = metricDefinitions([
@@ -74,8 +83,8 @@ const gaugeCache = new WeakMap();
 const miniSpecs = new Map();
 const frozenSignatures = new WeakMap();
 
-export function renderDetailMetrics(container, metrics) {
-  renderMetricRows(container, metrics, DETAIL_METRICS, detailCache, {
+export function renderDetailMetrics(container, metrics, definitions = DETAIL_METRICS) {
+  renderMetricRows(container, metrics, definitions, detailCache, {
     rowElement: "div",
     valueElement: "dd",
     termElement: "dt",
@@ -469,7 +478,7 @@ export function inputExecutionSource(bot) {
 }
 
 /**
- * Keep the input execution details available from the compact ATK readout.
+ * Keep the input execution details available from the tooltip of a side's name.
  * The match view owns the data, while this formatter keeps the tooltip's
  * labels and missing-value behavior in one small, testable display helper.
  * `{ matchRg }` is a side outside TTRM INPUT, where only the RG-CB counts exist.

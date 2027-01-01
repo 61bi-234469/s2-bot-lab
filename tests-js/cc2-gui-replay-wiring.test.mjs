@@ -409,9 +409,8 @@ test("human input rendering uses one guarded microtask", () => {
 
 test("the deck exports through one button whose format follows the execution path", () => {
   // The save and replay actions share the secondary controls under the boards.
-  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-export-message"'));
+  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-key-line"'));
   assert.equal([...controls.matchAll(/class="match-save-button"/g)].length, 1, "the deck must offer exactly one save button");
-  assert.ok(controls.indexOf('id="match-reset"') < controls.indexOf('id="match-save-replay"'));
   assert.ok(!ids.has("match-save-ttrm"), "a second format-specific export button must not come back");
   assert.match(app, /elements\["match-save-replay"\]\.addEventListener\("click", \(\) => \{\s*if \(elements\["match-save-replay"\]\.getAttribute\("aria-disabled"\) === "true"\) return;\s*saveMatchExport\(\);/);
 
@@ -430,7 +429,7 @@ test("the deck exports through one button whose format follows the execution pat
 
 test("REPLAY opens the finished rounds of the current match in the replay tab", async () => {
   // SAVE and REPLAY share the right end of the transport.
-  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-export-message"'));
+  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-key-line"'));
   const actions = controls.slice(controls.indexOf('class="match-export-actions'));
   assert.ok(actions.indexOf('id="match-save-replay"') < actions.indexOf('id="match-open-replay"'));
   assert.match(app, /elements\["match-open-replay"\]\.addEventListener\("click", \(\) => \{\s*if \(elements\["match-open-replay"\]\.getAttribute\("aria-disabled"\) === "true"\) return;\s*openMatchReplay\(\);/);
@@ -484,7 +483,7 @@ test("REPLAY opens the finished rounds of the current match in the replay tab", 
   }
   assert.deepEqual([keys.played, keys.stepped], [4, 3]);
   assert.equal(press("Space", new Element("input")), false, "other fields keep their keys");
-  assert.equal(press("Space", new Element(".metrics-scope")), false, "数値 / 評価グラフ is pressed with it");
+  assert.equal(press("Space", new Element(".metrics-scope")), false, "詳細指標 / グラフ is pressed with it");
   assert.equal(press("ArrowRight", new Element(".metrics-scope")), true);
   assert.deepEqual([keys.played, keys.stepped], [4, 4]);
 
@@ -550,12 +549,15 @@ test("the settings row opens and closes as one, and its bar keeps the values", (
   for (const id of ["match-settings-state", "match-path"]) {
     assert.ok(sheet.includes(`id="${id}"`), id);
   }
-  assert.ok(inside.slice(inside.indexOf("</details>")).includes('id="match-run"'));
+  // One row starts, stops, steps and ends the match. Ending it drops the unsaved rounds, so it is the farthest from the run button.
+  const row = inside.slice(inside.indexOf("</details>"));
+  const order = ["match-reset", "match-restart-game", "match-step", "match-run"].map((id) => row.indexOf(`id="${id}"`));
+  assert.ok(order.every((at, index) => at > (order[index - 1] ?? 0)), String(order));
   assert.equal(markup.match(/id="match-run"/g).length, 1);
   // The changing status belongs after the fields so it cannot push them down.
-  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-export-message"'));
+  const controls = markup.slice(markup.indexOf('class="match-controls"'), markup.indexOf('id="match-key-line"'));
   assert.ok(markup.indexOf('class="match-controls"') > markup.indexOf('id="match-right-field"'));
-  assert.ok(controls.includes('id="match-strip"'));
+  for (const id of ["match-strip", "match-export-message"]) assert.ok(controls.includes(`id="${id}"`), id);
   assert.doesNotMatch(notes, /`ターン勝負|`初期ガベージ|`ストール判定/);
   assert.match(app, /elements\["human-match-rules"\]\.addEventListener\("change", syncHumanMatchRuleSummary\)/);
   // A closed row must not take its state with it, so every control refreshes it.

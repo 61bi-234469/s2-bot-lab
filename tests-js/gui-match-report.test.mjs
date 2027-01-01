@@ -211,7 +211,7 @@ test("the text is copied in every kind of match, also where .ttrm cannot be save
     [true, { stallLock: { enabled: true, pps: 2, penalty: "penalty-line" } }], [true, { handicap: { enabled: true } }]]) {
     const app = page({ ttrmCompatible, more }), button = app.elements["match-copy-report"], name = JSON.stringify([ttrmCompatible, more]);
     app.renderMatchSaveButton();
-    assert.equal(button.hidden, true, "nothing to report before a round has ended");
+    assert.deepEqual([button.hidden, button.disabled], [false, true], "the score is there, with nothing to report before a round has ended");
     await play(app, first);
     app.renderMatchSaveButton();
     assert.deepEqual([button.hidden, button.disabled, button.attributes["aria-disabled"]], [false, false, "false"], name);
@@ -219,7 +219,7 @@ test("the text is copied in every kind of match, also where .ttrm cannot be save
     await app.copyMatchReport();
     assert.match(app.copied[0], /スコア: Nold 1 - 0 Sold\n[\s\S]*### ラウンド1\n/);
     assert.deepEqual([app.elements["match-export-message"].dataset.state, app.elements["match-export-message"].textContent, app.files.length],
-      ["saved", "テキストをコピーしました（1ラウンド）", 0]);
+      ["saved", "対戦結果をコピーしました（1ラウンド）", 0]);
   }
 });
 
@@ -243,9 +243,11 @@ test("a clipboard the page cannot write to gives a .txt file with the same text"
 
 test("the page, the build and the publication list have the report", () => {
   const markup = read("../cc2-gui/index.html");
-  const actions = markup.slice(markup.indexOf('class="match-export-actions'), markup.indexOf('id="match-export-message"'));
-  assert.match(actions, /<button id="match-copy-report" type="button" disabled>テキストをコピー<\/button>/);
-  assert.match(source, /elements\["match-copy-report"\]\.addEventListener\("click", \(\) => \{\s*if \(elements\["match-copy-report"\]\.getAttribute\("aria-disabled"\) === "true"\) return;\s*copyMatchReport\(\);/);
+  // The report is for the developers, so the score is its button and no other one names it.
+  const score = markup.slice(markup.indexOf('id="match-copy-report"'));
+  assert.match(score.slice(0, score.indexOf("</button>")), /type="button" disabled>\s*<span class="match-score-action">対戦結果をコピー<\/span>[\s\S]*id="match-score-wins"/);
+  assert.equal(markup.split("match-copy-report").length, 2);
+  assert.match(source, /elements\["match-copy-report"\]\.addEventListener\("click", \(event\) => \{\s*if \(elements\["match-copy-report"\]\.getAttribute\("aria-disabled"\) === "true"\) return;[\s\S]{0,200}?\.blur\(\);\s*copyMatchReport\(\);/);
   assert.match(read("../scripts/build-pages.mjs"), /<meta name="s2-build" content="/);
   assert.match(source, /querySelector\('meta\[name="s2-build"\]'\)/);
   assert.doesNotMatch(markup, /s2-build/, "the local server's page names no build");

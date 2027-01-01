@@ -1,4 +1,4 @@
-// What a match shows of a bot's own judgement (詳細指標 > 評価グラフ): the win rate of the experimental network bot, and the score of
+// What a match shows of a bot's own judgement (グラフ beside 詳細指標): the win rate of the experimental network bot, and the score of
 // the F14-core bots. Display only: nothing here reaches a bot, a saved round or the text report. No Node imports.
 //
 // A point is the evaluation of the position a move was decided in, not of the move. It is taken from the search that decided

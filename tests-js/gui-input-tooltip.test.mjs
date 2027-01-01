@@ -114,7 +114,7 @@ test("input execution tooltip counts the locks before the PPS deadline, and what
   assert.doesNotMatch(lines({ network: { ...network, noKeyLocks: { searching: 0, planning: 0, lapsed: 0, noMove: 0, unreached: 0, other: 0 } } }).join("\n"), /入力なしの自然接地/);
 });
 
-test("renderMatch uses the input execution formatter for the ATK readout tooltip", () => {
+test("renderMatch uses the input execution formatter for the tooltip of a side's name", () => {
   // The title is rebuilt from the view's diagnostics whenever they differ from the ones it was built from.
   assert.match(app, /renderInputExecutionTooltip\(side, inputExecutionSource\(bot\)\);/);
   const inputExecution = { plannedLocks: 1 }, rg = { decisions: 2 };
@@ -122,7 +122,7 @@ test("renderMatch uses the input execution formatter for the ATK readout tooltip
   assert.deepEqual(inputExecutionSource({ type: "cc2-s2-champion", rg }), { matchRg: rg });
   assert.equal(inputExecutionSource({ type: "cc2-raw" }), null);
   assert.equal(inputExecutionSource({ type: "human", inputExecution }), null);
-  assert.match(app, /node\.title = source === null \? "" : formatInputExecutionTooltip\(source\);/);
+  assert.match(app, /renderMatchNameTitle\(side, \{ execution: source === null \? "" : formatInputExecutionTooltip\(source\) \}\);/);
 });
 
 test("the match status names a side whose RG-CB failed during the round, with and without TTRM INPUT", () => {
@@ -149,19 +149,21 @@ test("RESET clears the previous round's diagnostics tooltip and its cache key", 
   // The renderer must forget the old key, so identical diagnostics in the next round repaint the title.
   const source = app.match(/function renderInputExecutionTooltip\(side, source\) \{[\s\S]*?\n\}\n/)?.[0];
   assert.ok(source, "renderInputExecutionTooltip not found");
+  const title = app.match(/function renderMatchNameTitle\(side, part\) \{[\s\S]*?\n\}\n/)?.[0];
+  assert.ok(title, "renderMatchNameTitle not found");
   const node = { title: "" };
   const keys = { left: undefined, right: undefined };
-  const render = new Function("elements", "inputExecutionTooltipKeys", "formatInputExecutionTooltip", `${source}\nreturn renderInputExecutionTooltip;`)(
-    { "match-left-stats": node }, keys, formatInputExecutionTooltip,
+  const render = new Function("elements", "inputExecutionTooltipKeys", "formatInputExecutionTooltip", "matchNameTitles", `${title}${source}\nreturn renderInputExecutionTooltip;`)(
+    { "match-left-name": node }, keys, formatInputExecutionTooltip, { left: { label: "Bot — full name", execution: "" } },
   );
   const diagnostics = { plannedLocks: 3, fallbackLocks: 0, naturalLocks: 0, lastFallback: null };
   render("left", diagnostics);
-  assert.match(node.title, /計画 3手/);
+  assert.match(node.title, /^Bot — full name\n\n[\s\S]*計画 3手/);
   render("left", null);
-  assert.equal(node.title, "");
+  assert.equal(node.title, "Bot — full name");
   assert.equal(keys.left, "");
   render("left", diagnostics);
-  assert.match(node.title, /計画 3手/);
+  assert.match(node.title, /^Bot — full name\n\n[\s\S]*計画 3手/);
 });
 
 test("outside TTRM INPUT the tooltip is the RG-CB counts alone, without a reuse count", () => {

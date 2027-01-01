@@ -157,6 +157,7 @@ export function initReplayView({ onAnalyze = null, onOpenRecent = null, shortNam
       if (event.detail > 0) elements[id].blur();
       const toggle = elements["replay-metrics-graph"];
       toggle.checked = graph;
+      elements["replay-metrics-panel"].open = true;
       renderDetailForm();
       // The page saves it, as every choice.
       toggle.dispatchEvent(new Event("change"));
@@ -211,7 +212,7 @@ function handleKeyDown(event) {
       event.target.closest("input, select, textarea, [contenteditable='true'], [role='tab']") !== null) {
     return;
   }
-  // Reached by the keyboard, 数値 and 評価グラフ are pressed with Space like any button. A press with the mouse leaves no focus there.
+  // Reached by the keyboard, 詳細指標 and グラフ are pressed with Space like any button. A press with the mouse leaves no focus there.
   if (event.code === "Space" && event.target instanceof Element && event.target.closest(".metrics-scope") !== null) return;
   if (event.code === "Space") {
     event.preventDefault();
@@ -713,7 +714,7 @@ function render() {
   moveEvaluationCursor(elements["replay-evaluation-graph"], frame);
 }
 
-/* 数値 / 評価グラフ, as in a match. */
+/* 詳細指標 / グラフ, as in a match. */
 function renderDetailForm() {
   const graph = elements["replay-metrics-graph"].checked;
   elements["replay-metrics-figures-button"].setAttribute("aria-pressed", String(!graph));

@@ -64,6 +64,7 @@ import {
   addOverlayPiece,
   inputPieceOverlay,
   renderChainCounter,
+  MATCH_DETAIL_METRICS,
   renderDetailMetrics,
   renderFieldRateStats,
   renderGarbageGauge,
@@ -117,6 +118,7 @@ const BOT_SIDES = Object.freeze(["left", "right"]);
 /* Before a match the metrics read as a round that has not started, rather than
    being absent: the grid below each field keeps its height, so the arena does
    not jump when the first view arrives or after RESET. */
+const NO_MATCH_COUNTS = Object.freeze({ attack: 0, cancelled: 0, sent: 0, received: 0 });
 const EMPTY_MATCH_METRICS = calculatePlayerMetrics({ pieces: 0, attack: 0, garbageCleared: 0, elapsedFrames: 0 });
 const INPUT_EXECUTION_PROFILE = "s2-input-execution/2";
 const INPUT_MATCH_ENDPOINT = "/api/input-match";
@@ -297,6 +299,7 @@ let lastRenderedMatchElapsedMs = 0;
 let idleMatchClockPainted = null;
 // The diagnostics each ATK title was built from ("" for none); undefined before the first paint.
 const inputExecutionTooltipKeys = { left: undefined, right: undefined };
+const matchNameTitles = { left: { label: "", execution: "" }, right: { label: "", execution: "" } };
 let matchPlaybackDeadlineMs = 0;
 let matchPlaybackElapsedMs = 0;
 let matchComputeRatio = 1;
@@ -420,20 +423,22 @@ elements["match-save-replay"].addEventListener("click", () => {
   if (elements["match-save-replay"].getAttribute("aria-disabled") === "true") return;
   saveMatchExport();
 });
-elements["match-copy-report"].addEventListener("click", () => {
+elements["match-copy-report"].addEventListener("click", (event) => {
   if (elements["match-copy-report"].getAttribute("aria-disabled") === "true") return;
+  // The score keeps no focus from the mouse: the next Space belongs to the player.
+  if (event.detail > 0) elements["match-copy-report"].blur();
   copyMatchReport();
 });
 elements["match-open-replay"].addEventListener("click", () => {
   if (elements["match-open-replay"].getAttribute("aria-disabled") === "true") return;
   openMatchReplay();
 });
-for (const [id, match] of [["match-metrics-round-button", false], ["match-metrics-match-button", true]]) {
-  elements[id].addEventListener("click", () => selectMatchDetailScope(match));
-}
+elements["match-metrics-range-button"].addEventListener("click", () => selectMatchDetailScope(!elements["match-metrics-match"].checked));
 for (const [id, graph] of [["match-metrics-figures-button", false], ["match-metrics-graph-button", true]]) {
   elements[id].addEventListener("click", () => {
     elements["match-metrics-graph"].checked = graph;
+    // The two names stay on a folded panel and open it.
+    elements["match-metrics-panel"].open = true;
     renderMatchDetailForm();
     savePreferences();
   });
@@ -3969,8 +3974,16 @@ function renderMatchName(side, botType) {
   const label = botLabelFor(botType);
   const name = shortBotLabel(label);
   elements[`match-${side}-name`].textContent = name;
-  elements[`match-${side}-name`].title = label;
-  elements[`match-${side}-metrics-name`].textContent = `${sideName(side)} ${name}`;
+  renderMatchNameTitle(side, { label });
+  elements[`match-${side}-metrics-name`].textContent = name;
+}
+
+/* The title of a name: the full one, and under it what the bot did in the round (`renderInputExecutionTooltip`). */
+function renderMatchNameTitle(side, part) {
+  const { label, execution } = Object.assign(matchNameTitles[side], part);
+  const title = execution === "" ? label : `${label}\n\n${execution}`;
+  const node = elements[`match-${side}-name`];
+  if (node.title !== title) node.title = title;
 }
 
 /* "Sold Slear 1.7 — real spawn entry and spawn block-out root (current champion)" is Sold Slear 1.7.
@@ -3995,7 +4008,6 @@ function matchPlayerNames() {
 function clearMatchArena() {
   for (const side of BOT_SIDES) {
     renderIdleMatchName(side);
-    elements[`match-${side}-stats`].textContent = "0 ATK · 0 CNL · 0 SENT · 0 RECV";
     // Drop the last round's diagnostics tooltip and its cache key together, so the
     // next round's first diagnostics repaint the title even if they match the old ones.
     renderInputExecutionTooltip(side, null);
@@ -4306,7 +4318,9 @@ function renderMatchSaveButton() {
     (matchSeries?.roundRecords?.length ?? 0) === 0 ? null
       : matchRoundFinalization !== null ? "対局の記録をまとめています"
       : "",
-    "終わったラウンドの結果と設定、bot 動作情報を、1つのテキストにしてコピーします");
+    "押すと、終わったラウンドの結果・設定・bot の動作情報を文章でコピーします（開発者へのフィードバック用）");
+  // The button is the score between the boards, which is there without a record too.
+  elements["match-copy-report"].hidden = false;
   button.dataset.format = format;
   button.textContent = blocked !== "" ? ".ttrm 保存不可" : format === "ttrm" ? ".ttrm を保存" : ".json を保存";
   const busy = matchSaveInFlight ? "保存中です"
@@ -4344,6 +4358,7 @@ function setMatchExportButton(button, blockedReason, enabledTitle) {
 function setMatchExportMessage(state, text) {
   const message = elements["match-export-message"];
   message.textContent = text;
+  message.title = text;
   message.hidden = text === "";
   if (state === null) delete message.dataset.state;
   else message.dataset.state = state;
@@ -4400,7 +4415,7 @@ async function copyMatchReport() {
       score: { left: leftWins, right: rightWins, draws }, records });
     try {
       await navigator.clipboard.writeText(text);
-      setMatchExportMessage("saved", `テキストをコピーしました（${records.length}ラウンド）`);
+      setMatchExportMessage("saved", `対戦結果をコピーしました（${records.length}ラウンド）`);
     } catch {
       const stamp = date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
       const name = `s2-match-report-${config.seed}-${stamp}.txt`;
@@ -5050,7 +5065,6 @@ function paintMatchView(view) {
   for (const bot of view.bots) {
     const side = bot.id;
     renderMatchName(side, bot.type);
-    elements[`match-${side}-stats`].textContent = `${bot.stats.attack} ATK · ${bot.stats.garbageCancelled} CNL · ${bot.stats.garbageSent} SENT · ${bot.stats.garbageReceived} RECV`;
     renderInputExecutionTooltip(side, inputExecutionSource(bot));
     const clear = bot.lastClear;
     renderClearInfo(`match-${side}`, bot.b2b, bot.combo, clear === null
@@ -5096,16 +5110,15 @@ function renderRealtimeMatchClock(nowMs) {
   requestAnimationFrame(renderRealtimeMatchClock);
 }
 
-/* The diagnostics tooltip on the ATK readout is a dozen formatted lines, and a
+/* The diagnostics in the tooltip of a side's name are a dozen formatted lines, and a
    view arrives for every painted frame (up to 120 a second) while its counters
    change only with a decision or a lock. The title is rebuilt only when the
    diagnostics differ from the ones it was built from, so it stays current. */
 function renderInputExecutionTooltip(side, source) {
-  const node = elements[`match-${side}-stats`];
   const key = source === null ? "" : JSON.stringify(source);
   if (key === inputExecutionTooltipKeys[side]) return;
   inputExecutionTooltipKeys[side] = key;
-  node.title = source === null ? "" : formatInputExecutionTooltip(source);
+  renderMatchNameTitle(side, { execution: source === null ? "" : formatInputExecutionTooltip(source) });
 }
 
 function paintMatchClock(nowMs) {
@@ -5114,8 +5127,7 @@ function paintMatchClock(nowMs) {
   const text = formatGameClock(elapsedMs / 1000);
   if (text === lastRenderedMatchClock) return;
   lastRenderedMatchClock = text;
-  elements["match-left-clock"].textContent = text;
-  elements["match-right-clock"].textContent = text;
+  elements["match-clock"].textContent = text;
 }
 
 // The placement count leads the field-edge column so the rate figures below it
@@ -5126,15 +5138,20 @@ function renderMatchMetrics(side, metrics, pieces) {
   renderMatchDetails(side, metrics);
 }
 
-/* The detail grid of a side: `metrics` of the round on the boards, or with マッチ chosen the figures of the match, which are
-   those of the rounds' sums. */
+/* The detail grid of a side: `metrics` and the counts of the round on the boards, or with マッチ chosen the figures of the match,
+   which are those of the rounds' sums. */
 function renderMatchDetails(side, metrics) {
   const match = elements["match-metrics-match"].checked;
   const rounds = match ? matchSideStats(side) : [];
-  const total = sumPlayerStats(rounds);
-  renderDetailMetrics(elements[`match-${side}-metrics`],
-    !match ? metrics : total === null ? EMPTY_MATCH_METRICS : calculatePlayerMetrics(total));
-  setNodeText(elements[`match-${side}-metrics-rounds`], match ? `· ${rounds.length} ラウンドの合計` : "");
+  const total = match ? sumPlayerStats(rounds) : lastMatchView === null ? null : matchRoundStats(side);
+  const { attack, cancelled, sent, received } = total ?? (match || lastMatchView === null ? NO_MATCH_COUNTS : {});
+  renderDetailMetrics(elements[`match-${side}-metrics`], {
+    ...(!match ? metrics : total === null ? EMPTY_MATCH_METRICS : calculatePlayerMetrics(total)), attack, cancelled, sent, received,
+  }, MATCH_DETAIL_METRICS);
+  const note = match ? `${rounds.length}ラウンド計` : "";
+  setNodeText(elements[`match-${side}-metrics-rounds`], note);
+  // On a desktop the grids have no name row, and the heading says it once.
+  if (side === "left") setNodeText(elements["match-metrics-rounds"], note);
 }
 
 /* The counts of a side in the finished rounds and in the one being played. A round that failed is neither, and one whose view
@@ -5143,9 +5160,13 @@ function matchSideStats(side) {
   if (matchSeries === null) return [];
   const rounds = matchSeries.roundRecords.map((record) => record.sides[side].stats);
   if (matchSeries.roundOpen && !matchSeries.failed && lastMatchView !== null) {
-    rounds.push(playerStats(lastMatchView.bots.find(({ id }) => id === side), lastMatchView.clock.logicalFrame));
+    rounds.push(matchRoundStats(side));
   }
   return rounds.filter((stats) => stats !== null);
+}
+
+function matchRoundStats(side) {
+  return playerStats(lastMatchView.bots.find(({ id }) => id === side), lastMatchView.clock.logicalFrame);
 }
 
 function selectMatchDetailScope(match) {
@@ -5154,17 +5175,20 @@ function selectMatchDetailScope(match) {
   savePreferences();
 }
 
-/* ラウンド / マッチ and both grids, from the views as they are. */
+/* ⇄ ラウンド or マッチ and both grids, from the views as they are. */
 function renderMatchDetailScope() {
   const match = elements["match-metrics-match"].checked;
-  elements["match-metrics-round-button"].setAttribute("aria-pressed", String(!match));
-  elements["match-metrics-match-button"].setAttribute("aria-pressed", String(match));
+  const button = elements["match-metrics-range-button"];
+  const [now, other] = match ? ["マッチ", "ラウンド"] : ["ラウンド", "マッチ"];
+  setNodeText(button, `⇄ ${now}`);
+  button.setAttribute("aria-label", `集計範囲: ${now}`);
+  button.title = `${match ? "終わったラウンドと進行中のラウンドの合計です" : "いまのラウンドだけの値です"}。押すと「${other}」に切り替えます`;
   for (const side of BOT_SIDES) {
     renderMatchDetails(side, lastMatchView?.bots.find(({ id }) => id === side)?.metrics ?? EMPTY_MATCH_METRICS);
   }
 }
 
-/* 数値 / 評価グラフ. The graph is that of one round, so ラウンド / マッチ is away with the figures. */
+/* 詳細指標 / グラフ. The graph is that of one round, so the range is away with the figures. */
 function renderMatchDetailForm() {
   const graph = elements["match-metrics-graph"].checked;
   elements["match-metrics-figures-button"].setAttribute("aria-pressed", String(!graph));
