@@ -296,7 +296,6 @@
                     </label>
                     <input id="match-ttrm-compatible" type="checkbox" checked hidden>
                     <small class="match-scope-note" id="match-execution-note"></small>
-                    <small class="match-scope-note" id="match-experiment-note" role="status" hidden></small>
                     <div class="match-setting-dependent" id="match-realtime-settings">
                       <label class="toggle-setting time-progression-setting" title="観測S2ルールでは、120秒経過後に落下速度が、180秒経過後に火力（ガベージ倍率）が上がり続けます。OFFにするとどちらも開始時の値のままで対局します。">時間で加速（TIME PROGRESSION）
                         <span><input id="match-time-progression" type="checkbox" checked> 時間経過で落下速度・火力を上げる</span>
@@ -346,6 +345,7 @@
             </details>
             <button class="primary match-run-button" id="match-run" type="button" data-state="start" aria-pressed="false">▶ 対戦を開始</button>
           </div>
+          <small class="match-experiment-note" id="match-experiment-note" role="status" hidden></small>
         </section>
         <div class="match-fields">
           <div class="match-countdown" id="match-countdown" role="status" aria-live="assertive" hidden></div>
@@ -438,6 +438,7 @@
             </div>
             <div class="match-export-actions transport-zone transport-zone-end">
               <button id="match-save-replay" class="match-save-button" type="button" data-format="json" disabled>.json を保存</button>
+              <button id="match-copy-report" type="button" disabled>テキストをコピー</button>
               <button class="jump" id="match-open-replay" type="button" disabled>リプレイで見る</button>
             </div>
           </div>
@@ -445,14 +446,20 @@
         <output id="match-export-message" class="match-export-message" hidden></output>
         <p class="key-line" id="match-key-line"></p>
         <details class="metrics-panel" id="match-metrics-panel">
-          <summary>詳細指標</summary>
+          <summary>詳細指標
+            <span class="metrics-scope" role="group" aria-label="詳細指標の範囲">
+              <button id="match-metrics-round-button" type="button" aria-pressed="true" title="いまのラウンドだけの値を表示します">ラウンド</button>
+              <button id="match-metrics-match-button" type="button" aria-pressed="false" title="終わったラウンドと進行中のラウンドを合わせた値を表示します">マッチ</button>
+            </span>
+          </summary>
+          <input id="match-metrics-match" type="checkbox" hidden>
           <div class="metrics-pair">
             <div>
-              <p id="match-left-metrics-name">LEFT</p>
+              <p><span id="match-left-metrics-name">LEFT</span> <small id="match-left-metrics-rounds"></small></p>
               <dl class="match-metrics" id="match-left-metrics" aria-label="LEFT の詳細指標"></dl>
             </div>
             <div>
-              <p id="match-right-metrics-name">RIGHT</p>
+              <p><span id="match-right-metrics-name">RIGHT</span> <small id="match-right-metrics-rounds"></small></p>
               <dl class="match-metrics" id="match-right-metrics" aria-label="RIGHT の詳細指標"></dl>
             </div>
           </div>
@@ -664,6 +671,23 @@
         </div>
       </form>
     </dialog>
+
+    <dialog id="nn-download-dialog" class="help-dialog" aria-labelledby="nn-download-title" aria-describedby="nn-download-text">
+      <form method="dialog">
+        <header>
+          <h2 id="nn-download-title">Nold Nlear のダウンロード</h2>
+        </header>
+        <div class="help-dialog-body">
+          <p id="nn-download-text"></p>
+          <label class="nn-download-skip"><input id="nn-download-skip-choice" type="checkbox"> 次回から表示しない</label>
+        </div>
+        <div class="dialog-actions">
+          <button value="cancel">やめる</button>
+          <button class="primary" value="download">ダウンロードして始める</button>
+        </div>
+      </form>
+    </dialog>
+    <input id="nn-download-skip" type="checkbox" hidden>
 
     <dialog id="help-dialog" class="help-dialog" aria-labelledby="help-dialog-title">
       <form method="dialog">

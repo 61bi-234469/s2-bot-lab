@@ -95,6 +95,22 @@ export function calculatePlayerMetrics({
   };
 }
 
+/** The counts of one side of a round at `elapsedFrames`, as a match view has them; null where the view has none. */
+export function playerStats(bot, elapsedFrames) {
+  const { turns: pieces, attack, garbageCancelled: cancelled, garbageSent: sent, garbageReceived: received, garbageCleared } = bot?.stats ?? {};
+  const stats = { pieces, attack, cancelled, sent, received, garbageCleared, elapsedFrames };
+  return Object.values(stats).every(Number.isFinite) ? stats : null;
+}
+
+/**
+ * The counts of several rounds as the counts of one: what `calculatePlayerMetrics` makes of them are the figures of a match.
+ * Null without a round.
+ */
+export function sumPlayerStats(rounds) {
+  if (rounds.length === 0) return null;
+  return Object.fromEntries(Object.keys(rounds[0]).map((key) => [key, rounds.reduce((sum, stats) => sum + stats[key], 0)]));
+}
+
 export function formatGameClock(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "—";
   const totalMilliseconds = Math.round(seconds * 1000);

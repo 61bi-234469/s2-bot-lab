@@ -13,6 +13,7 @@ import { createGame, createGameFromReplayPosition, toS2GuiState } from "../cc2-g
 import { formatInputExecutionTooltip } from "../cc2-gui/field-render.mjs";
 import { LOAD_LIMIT_MS, NN_ANALYSIS_STATUS_EVENT, NN_MATCH_STATUS_EVENT, createNnClient } from "../cc2-gui/nn-analysis.mjs";
 import { MATCH_WORKER } from "../cc2-gui/nn-match.mjs";
+import { matchNotice, timeCutNotice } from "../cc2-gui/nn-notice.mjs";
 import { BACKENDS, answering, backendsOf, matching } from "../cc2-gui/nn-worker.mjs";
 import { createStaticCc2Runtime, createStaticNnAnalysis, createStaticNnMatchBot, installStaticTransport } from "../cc2-gui/static-host.mjs";
 import { ABSENT, DIFFERENT, MALFORMED_COUNTS, MALFORMED_PIECES, SAME, caseOf, cases, formFaults } from "../scripts/nn-analysis-cases.mjs";
@@ -254,7 +255,7 @@ test("with its parts the bot is the last of the list and for analysis only; with
   assert.deepEqual(listed, { ...without, bots: [...without.bots, { id: BOT_ID, label: BOT_LABEL, description: listed.bots.at(-1).description, summary: listed.bots.at(-1).summary,
     analysisOnly: true, experimental: true, available: true, reason: null, parameters: [] }] });
   // The size is said where the bot is chosen.
-  assert.match(listed.bots.at(-1).summary, /^初回に約 40〜43 MB ダウンロード · 最大 2,000 訪問 · 強さは未確認$/u);
+  assert.match(listed.bots.at(-1).summary, /^初回に約 40〜43 MB ダウンロード · 最大 2,000 訪問 · 強さは未確認（対戦では、遅い端末ほど先読みが時間で打ち切られます）$/u);
   assert.equal(BOT_ID in INPUT_BOT_PROFILES, false);
   assert.doesNotMatch(readFileSync("cc2-gui/index.html", "utf8"), new RegExp(BOT_ID, "u"));
 });
@@ -349,15 +350,15 @@ async function pageList(capabilities, { chosen }) {
   const ids = ["cc2-raw", "cc2-s2-champion"], saved = [], listeners = {}, elements = { "analysis-bot": select(ids), "left-bot": select(ids), "right-bot": select(["human", ...ids]),
     "think-ms": {}, "match-bot-note": {}, "candidate-status": {}, "match-status": {}, "match-experiment-note": {}, "match-ttrm-compatible": { checked: true } };
   for (const id of ["left-bot", "right-bot"]) Object.assign(elements[id], { id, value: "cc2-raw" });
-  const context = vm.createContext({ elements, document: { createElement: element }, window: { addEventListener: (type, listener) => { listeners[type] = listener; } }, NN_ANALYSIS_STATUS_EVENT, NN_MATCH_STATUS_EVENT, MULTITHREAD_UNAVAILABLE_EVENT: "other",
+  const context = vm.createContext({ elements, document: { createElement: element }, window: { addEventListener: (type, listener) => { listeners[type] = listener; } }, NN_ANALYSIS_STATUS_EVENT, NN_MATCH_STATUS_EVENT, NETWORK_ASSETS: ASSETS, matchNotice, timeCutNotice, MULTITHREAD_UNAVAILABLE_EVENT: "other",
     fetch: async () => ({ ok: true, json: async () => structuredClone(capabilities) }), localStorage: { setItem: (_, text) => saved.push(JSON.parse(text)) } });
-  vm.runInContext(`let b2bCharging = false, botCapabilities = new Map(), ordinaryAnalysisBot = null, normalAnalysisBot = null, analyzing = false, mode = "analysis", botParameters = {}, humanControls = {}, matchStarting = false, matchRunning = false;
+  vm.runInContext(`let b2bCharging = false, botCapabilities = new Map(), ordinaryAnalysisBot = null, normalAnalysisBot = null, analyzing = false, mode = "analysis", botParameters = {}, humanControls = {}, matchStarting = false, matchRunning = false, leftBotsNote = "", matchSeries = null;
 const BOT_PARAMETER_DEFINITIONS = {}, BOT_SIDES = ["left", "right"], CONTROL_PREFERENCE_IDS = ["analysis-bot", "left-bot", "right-bot"], TOGGLE_PREFERENCE_IDS = [], BOT_DEFAULTS_REVISION = 1, EXPERIMENTAL_DEFAULTS_REVISION = 1, PREFERENCES_STORAGE_KEY = "k";
 const INPUT_SUPPORTED_TYPES = new Set(["human", "cc2-raw", "cc2-s2-champion"]), ordinaryMatchBots = {};
 const renderAnalysisEngineIdentity = () => {}, turnOffUnavailableMultithread = () => {}, shortBotLabel = (label) => label;
 const renderBotSettingsSummary = () => {}, applyMultithreadIsolation = () => {}, renderMatchKeyLine = () => {}, renderMatchRunButton = () => {}, inputModeActive = () => false;
 const analysisOnlyBot = (id) => botCapabilities.get(id)?.analysisOnly === true;
-${["loadBotCapabilities", "renderAnalysisOnlyOptions", "savePreferences", "setCandidateStatus", "syncInputBotOptions", "inputBotAdmitted", "inputModeSelected", "leaveInputOnlyBots", "rememberOrdinaryMatchBot", "botLabelFor", "sideName"].map((name) => fn(app, name)).join("\n")}`, context);
+${["loadBotCapabilities", "renderAnalysisOnlyOptions", "savePreferences", "setCandidateStatus", "syncInputBotOptions", "inputBotAdmitted", "inputModeSelected", "leaveInputOnlyBots", "networkBotChosen", "renderExperimentNote", "matchSeriesWinner", "rememberOrdinaryMatchBot", "botLabelFor", "sideName"].map((name) => fn(app, name)).join("\n")}`, context);
   await vm.runInContext("loadBotCapabilities()", context);
   return { elements, listeners, run: (code) => vm.runInContext(code, context), stored: (id = "analysis-bot") => { vm.runInContext("savePreferences()", context); return saved.at(-1).controls[id]; } };
 }
@@ -414,14 +415,16 @@ test("both sides of a match have the bot in the same group where the host plays 
   page.run("matchStarting = true");
   assert.deepEqual([say("ダウンロード中"), say(null)], ["ダウンロード中", "ダウンロード中"]);
 
-  // Real time to real time: nothing happens. To the fixed search: both sides go back, with the reason, and the entry cannot be chosen.
+  // Real time to real time: nothing happens, and what the bot downloads stays said. To the fixed search: both sides go back, with the reason, and the entry cannot be chosen.
   const note = page.elements["match-experiment-note"], option = (select) => select.options.find(({ value }) => value === BOT_ID);
   page.run("leaveInputOnlyBots(); syncInputBotOptions()");
-  assert.deepEqual([sides.map(({ value }) => value), note.hidden, option(sides[0]).disabled], [[BOT_ID, BOT_ID], true, false]);
+  const notice = "Nold Nlear：初回に約 40〜43 MB をダウンロードします。遅い端末では先読みが時間で打ち切られ、調べる局面が減ります（強さへの影響は未確認）";
+  assert.deepEqual([sides.map(({ value }) => value), note.hidden, note.textContent, option(sides[0]).disabled], [[BOT_ID, BOT_ID], false, notice, false]);
   page.elements["match-ttrm-compatible"].checked = false;
   page.run("leaveInputOnlyBots(); syncInputBotOptions()");
   assert.deepEqual([sides.map(({ value }) => value), note.hidden], [["cc2-raw", "cc2-s2-champion"], false]);
   assert.match(note.textContent, /LEFT を .+ に戻しました（Nold Nlear 1\.3\.1（実験） は実時間 \.ttrm の対戦だけで使えます）。RIGHT を /u);
+  assert.doesNotMatch(note.textContent, /ダウンロード/u);
   for (const select of sides) {
     assert.equal(option(select).disabled, true);
     assert.equal(option(select).title, "固定探索 .json では使えません（実時間 .ttrm の対戦だけで使えます）");

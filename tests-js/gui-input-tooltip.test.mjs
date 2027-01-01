@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { formatInputExecutionTooltip, renderGarbageGauge } from "../cc2-gui/field-render.mjs";
+import { formatInputExecutionTooltip, inputExecutionSource, renderGarbageGauge } from "../cc2-gui/field-render.mjs";
 
 const app = readFileSync(new URL("../cc2-gui/app.mjs", import.meta.url), "utf8");
 const styles = readFileSync(new URL("../cc2-gui/styles.css", import.meta.url), "utf8");
@@ -96,9 +96,32 @@ test("input execution tooltip shows CRISIS PACE's early locks and banked frames,
   assert.doesNotMatch(formatInputExecutionTooltip(base), /CRISIS PACE/);
 });
 
+test("input execution tooltip counts the locks before the PPS deadline, and what gravity did to the network bot's pieces", () => {
+  const outcomes = { preferred: 12, fallback: 0, notFound: 0, stale: 0 };
+  const lines = (more) => formatInputExecutionTooltip({ plannedLocks: 12, fallbackLocks: 0, naturalLocks: 0, lastFallback: null, resolutionOutcomes: outcomes, pacedLocks: 20,
+    deadlineExceededLocks: 1, crisisPace: { earlyLocks: 2, earlyFrames: 45, savedFrames: 60 }, ...more }).split("\n");
+  const early = lines({ earlyLocks: 5 });
+  assert.equal(early[early.indexOf("PPS期限超過 / PPS有効接地: 1/20 (5.0%)") + 1], "PPS期限より早い接地 / PPS有効接地: 5/20 (25.0%)");
+  assert.ok(early.includes("CRISIS PACE: 早めに置いた手 2回（計 45F） / 貯めた時間 計 60F"));
+  assert.doesNotMatch(lines({}).join("\n"), /PPS期限より早い接地/);
+
+  const network = { backend: "WASM", moves: 4, visits: 400, lastVisits: 90, timeCuts: 2, searchMs: 80, cancelled: 1, assumedScreens: 0, noInput: {}, timeShortened: 8,
+    noKeyLocks: { searching: 3, planning: 1, lapsed: 2, noMove: 0, unreached: 4, other: 0 } };
+  const rows = lines({ network }).filter((line) => line.startsWith("網（実験）"));
+  assert.deepEqual(rows.slice(2), ["網（実験）: 自然接地に合わせて先読みを短くした回数 8回",
+    "網（実験）: 入力なしの自然接地 10回（先読みの答え待ち 3 / 経路の計画中 1 / 計画が間に合わず失効 2 / 置ける手なし 0 / 届く置き場所なし 4 / その他 0）"]);
+  // No such lock, no row.
+  assert.doesNotMatch(lines({ network: { ...network, noKeyLocks: { searching: 0, planning: 0, lapsed: 0, noMove: 0, unreached: 0, other: 0 } } }).join("\n"), /入力なしの自然接地/);
+});
+
 test("renderMatch uses the input execution formatter for the ATK readout tooltip", () => {
   // The title is rebuilt from the view's diagnostics whenever they differ from the ones it was built from.
-  assert.match(app, /renderInputExecutionTooltip\(side, bot\.type === "human" \? null : bot\.inputExecution \?\? \(bot\.rg \? \{ matchRg: bot\.rg \} : null\)\);/);
+  assert.match(app, /renderInputExecutionTooltip\(side, inputExecutionSource\(bot\)\);/);
+  const inputExecution = { plannedLocks: 1 }, rg = { decisions: 2 };
+  assert.equal(inputExecutionSource({ type: "nn-screen-o", inputExecution }), inputExecution);
+  assert.deepEqual(inputExecutionSource({ type: "cc2-s2-champion", rg }), { matchRg: rg });
+  assert.equal(inputExecutionSource({ type: "cc2-raw" }), null);
+  assert.equal(inputExecutionSource({ type: "human", inputExecution }), null);
   assert.match(app, /node\.title = source === null \? "" : formatInputExecutionTooltip\(source\);/);
 });
 

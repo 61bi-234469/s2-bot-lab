@@ -93,6 +93,8 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .match-setup .setup-row > label { color: var(--text); font-weight: 700; }
 .match-path { display: flex; grid-column: 1 / -1; align-items: center; gap: 8px 16px; border-top: 1px solid var(--line); padding-top: 8px; }
 .match-settings-disclosure { flex: 1; min-width: 0; }
+.match-experiment-note { grid-column: 1 / -1; color: var(--muted); font-size: 12px; line-height: 1.5; white-space: pre-line; }
+#analysis-bot-summary { white-space: normal; }
 #match-settings-state { color: #b1bbb1; font-size: 12px; overflow-wrap: anywhere; }
 /* Keep status and secondary actions downstream of the boards. A long
    result or a warning can wrap without moving either field. */
@@ -424,6 +426,7 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 /* An explained block keeps the button hoverable for its title, so it wears the
    disabled look without the disabled attribute. */
 .match-save-button[aria-disabled="true"], .match-save-button[aria-disabled="true"]:hover,
+#match-copy-report[aria-disabled="true"], #match-copy-report[aria-disabled="true"]:hover,
 #match-open-replay[aria-disabled="true"], #match-open-replay[aria-disabled="true"]:hover { border-color: var(--line-dim); background: transparent; color: var(--off); cursor: not-allowed; }
 .match-export-message { display: block; color: var(--muted); text-align: right; overflow-wrap: anywhere; }
 .match-export-message[data-state="saved"] { color: var(--green); }
@@ -434,8 +437,17 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .metrics-panel { padding: 7px 12px; border: 1px solid var(--line); background: var(--panel); }
 .metrics-panel > summary { cursor: pointer; }
 .metrics-panel > summary small { color: var(--muted); }
+/* ラウンド / マッチ, no taller than the line of the summary it stands in. */
+.metrics-scope { display: inline-flex; margin-left: 10px; vertical-align: top; }
+.metrics-scope button { height: 18px; min-height: 0; padding: 0 9px; border-color: var(--line); color: var(--muted); font-size: 11px; line-height: 1; }
+.metrics-scope button + button { margin-left: -1px; }
+.metrics-scope button[aria-pressed="true"] { position: relative; border-color: var(--green); color: var(--green); }
 .metrics-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding-top: 8px; }
 .metrics-pair p { overflow: hidden; margin: 0 0 4px; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+/* A long bot name gives way to the number of rounds beside it. */
+#match-metrics-panel .metrics-pair p { display: flex; gap: 6px; }
+#match-metrics-panel .metrics-pair p > span { overflow: hidden; text-overflow: ellipsis; }
+#match-metrics-panel .metrics-pair p > small { flex: none; }
 .match-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(106px, 1fr)); gap: 1px; margin: 0; padding: 1px; }
 .match-metrics > div { min-width: 0; padding: 3px 7px; box-shadow: 0 0 0 1px var(--line-dim); }
 .match-metrics dt { overflow: hidden; margin: 0; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
@@ -453,9 +465,10 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
   #match-metrics-panel .match-metrics dt { font-size: 11px; }
   #mode-panel-match {
     --match-chrome: 404px;
-    --arena-height: calc(100svh - var(--match-chrome) - var(--keys-height, 0px));
+    --arena-height: calc(100svh - var(--match-chrome) - var(--keys-height, 0px) - var(--note-height, 0px));
   }
   #mode-panel-match:has(#match-key-line:not(:empty)) { --keys-height: 46px; }
+  #mode-panel-match:has(#match-experiment-note:not([hidden])) { --note-height: 26px; }
   #mode-panel-match:has(#match-metrics-panel[open]) { --match-chrome: 530px; }
   /* Reserve one action row so the table stays in place as well. */
   #mode-panel-match .match-controls:has(#match-reset:disabled):has(#match-strip[hidden]) {
@@ -578,6 +591,7 @@ dialog form { margin: 0; }
 .dialog-actions button { min-height: 34px; min-width: 96px; }
 .dialog-note { flex: 1 1 auto; color: var(--muted); }
 .help-dialog { width: min(620px, calc(100vw - 20px)); }
+.nn-download-skip { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 .help-dialog-body { max-height: 70vh; padding: 13px 15px 16px; overflow-y: auto; }
 .help-dialog-body h3 { margin: 0 0 6px; font-size: 13px; }
 .help-dialog-body h4 { margin: 12px 0 4px; font-size: 12px; }

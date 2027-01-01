@@ -424,8 +424,8 @@ test("the deck exports through one button whose format follows the execution pat
 
   // A failed save has to report on the line that announced it, or the saving
   // notice would be left standing.
-  assert.equal([...app.matchAll(/setMatchExportMessage\("failed"/g)].length, 3,
-    "both save paths and the REPLAY handoff must report their own failure");
+  assert.equal([...app.matchAll(/setMatchExportMessage\("failed"/g)].length, 4,
+    "both save paths, the text report and the REPLAY handoff must report their own failure");
 });
 
 test("REPLAY opens the finished rounds of the current match in the replay tab", async () => {

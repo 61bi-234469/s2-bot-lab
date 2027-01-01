@@ -15,7 +15,8 @@ import {
   setMatchClockRunning,
   synchronizeMatchClock,
 } from "./match-clock.mjs";
-import { calculatePlayerMetrics, formatGameClock } from "./player-metrics.mjs";
+import { calculatePlayerMetrics, formatGameClock, playerStats, sumPlayerStats } from "./player-metrics.mjs";
+import { buildMatchReport, createRoundRecord } from "./match-report.mjs";
 import { INPUT_ACTION_SOUND_CUES, createSoundPlayer, matchSoundCues } from "./sound-effects.mjs";
 import {
   BOT_DEFAULTS_REVISION,
@@ -37,6 +38,7 @@ import {
 import { canonicalPlacementToGuiMove, isNoMoveAnswer } from "./analysis-proposal.mjs";
 import { MULTITHREAD_UNAVAILABLE_EVENT, multithreadIsolationState } from "./isolation.mjs";
 import { NN_ANALYSIS_STATUS_EVENT, NN_MATCH_STATUS_EVENT } from "./nn-analysis.mjs";
+import { NETWORK_ASSETS, downloadQuestion, isPhone, matchNotice, timeCutNotice } from "./nn-notice.mjs";
 import {
   CANDIDATE_COUNT_LIMIT,
   championCandidateRowsForDeck,
@@ -65,6 +67,7 @@ import {
   renderFieldRateStats,
   renderGarbageGauge,
   formatInputExecutionTooltip,
+  inputExecutionSource,
   MATCH_FIELD_ROWS,
   RATE_LEFT,
   RATE_LEFT_WITH_PIECES,
@@ -257,6 +260,10 @@ function rememberOrdinaryMatchBot(side) {
   const { id, value } = elements[`${side}-bot`];
   if (!analysisOnlyBot(value)) ordinaryMatchBots[id] = value;
 }
+/* Why a side left a bot that plays in real time only, until the next choice of a bot or a path. */
+let leftBotsNote = "";
+/* A phone has been asked about the network's download on this page, and the answer was yes. */
+let networkDownloadAgreed = false;
 let matchRunning = false;
 let matchAutoplay = false;
 /* Only true while a start request is in flight, which is the one moment the
@@ -337,6 +344,7 @@ let inputEventSequence = 0;
 const sound = createSoundPlayer();
 
 applyStoredPreferences();
+renderMatchDetailScope();
 syncSoundControls();
 render();
 initReplayView({ onAnalyze: openReplayPositionInAnalysis, onOpenRecent: openMatchReplay, shortName: shortBotLabel });
@@ -405,10 +413,17 @@ elements["match-save-replay"].addEventListener("click", () => {
   if (elements["match-save-replay"].getAttribute("aria-disabled") === "true") return;
   saveMatchExport();
 });
+elements["match-copy-report"].addEventListener("click", () => {
+  if (elements["match-copy-report"].getAttribute("aria-disabled") === "true") return;
+  copyMatchReport();
+});
 elements["match-open-replay"].addEventListener("click", () => {
   if (elements["match-open-replay"].getAttribute("aria-disabled") === "true") return;
   openMatchReplay();
 });
+for (const [id, match] of [["match-metrics-round-button", false], ["match-metrics-match-button", true]]) {
+  elements[id].addEventListener("click", () => selectMatchDetailScope(match));
+}
 elements["match-unlimited-turns"].addEventListener("change", syncMaxTurnsControl);
 elements["match-random-seed"].addEventListener("change", () => syncRandomSeedControl());
 elements["match-stall-lock"].addEventListener("change", () => {
@@ -469,7 +484,8 @@ elements["match-ttrm-compatible"].addEventListener("change", () => {
 for (const side of BOT_SIDES) {
   elements[`${side}-bot`].addEventListener("change", () => {
     rememberOrdinaryMatchBot(side);
-    elements["match-experiment-note"].hidden = true;
+    leftBotsNote = "";
+    renderExperimentNote();
     renderBotSettingsSummary(side);
     syncHumanMatchControls();
     syncFairComparisonControls();
@@ -710,6 +726,7 @@ async function loadBotCapabilities() {
     elements["match-bot-note"].textContent = `いま使えない bot: ${unavailable.map((bot) => `${bot.label}（${bot.reason}）`).join("、")}`;
   }
   renderAnalysisEngineIdentity();
+  renderExperimentNote();
   for (const side of BOT_SIDES) renderBotSettingsSummary(side);
   // A saved MULTITHREAD bot on a page that is not isolated is turned OFF.
   for (const side of BOT_SIDES) applyMultithreadIsolation(side);
@@ -969,7 +986,7 @@ function botParameterRow(parameter, values, { nested = false, describe = true, s
       input.max = Math.min(INPUT_QUEUE_DEPTH_MAXIMUM, parameter.maximum);
     }
     input.step = parameter.step;
-    input.value = values[parameter.key];
+    input.value = values[parameter.key] ?? parameter.defaultValue;
   }
   if (parameter.key === "pps" && ppsIsOverridden()) {
     input.value = effectivePps(values);
@@ -1388,6 +1405,8 @@ function renderBotSettingsSummary(side) {
     // A default-off opt-in is named only while it is ON: listing every one of
     // them as OFF buried the settings that do apply.
     if (parameter.omitDefault === true && parameter.type === "boolean") return values[parameter.key] === true;
+    // Any other value that is left out at its default is named only when it is another one.
+    if (parameter.omitDefault === true) return (values[parameter.key] ?? parameter.defaultValue) !== parameter.defaultValue;
     // A limit whose toggle is off does not bound anything, and listing it beside
     // that OFF was the same contradiction the dialog used to show.
     if (parameter.controlledBy === undefined) return true;
@@ -1421,6 +1440,7 @@ function renderBotSettingsSummary(side) {
       case "thinkMs": compact.push(`${value.toLocaleString("en-US")} ms`); break;
       case "visits": compact.push(`${value.toLocaleString("en-US")} VISITS`); break;
       case "queueDepth": compact.push(`Q${value}`); break;
+      case "nextPieces": compact.push(`NEXT ${value}`); break;
       case "ppsBandAutoEnabled": if (!value) compact.push("AUTO OFF"); else if (stopping.length > 0) compact.push("AUTO 停止"); break;
       // The current champion has it ON by default; for Raw CC2 and chouhy it is an opt-in, listed here only while it is ON.
       case "realSpawnEnabled": if (parameter.omitDefault === true) compact.push(label); else if (!value) compact.push("REAL SPAWN OFF"); break;
@@ -1476,6 +1496,19 @@ function scheduleAnalysis() {
 async function analyze(generation) {
   analysisStale = false;
   const engine = elements["analysis-bot"].value;
+  if (analysisOnlyBot(engine) && networkDownloadUnasked() && !await askNetworkDownload()) {
+    // Not searched: 自動, 最初の局面へ or opening the tab again asks once more.
+    analysisStale = true;
+    analyzing = false;
+    stopAutoplay();
+    emptyCandidateList();
+    elements["candidate-title"].textContent = "候補 0手";
+    setCandidateStatus("ダウンロードしていないため、解析していません");
+    elements["suggestion-detail"].textContent = "解析していません";
+    setStatus("idle", "待機中");
+    renderAnalysisControls();
+    return;
+  }
   const chosen = elements["analysis-bot"].selectedOptions[0];
   const count = candidateCount();
   // Every request receives a clone of this one position. Never read the
@@ -1782,9 +1815,52 @@ function leaveInputOnlyBots() {
     left.push(`${sideName(side)} を ${shortBotLabel(botLabelFor(select.value))} に戻しました（${bot.label} は実時間 .ttrm の対戦だけで使えます）`);
     renderBotSettingsSummary(side);
   }
-  elements["match-experiment-note"].hidden = left.length === 0;
-  elements["match-experiment-note"].textContent = left.join("。");
+  leftBotsNote = left.join("。");
+  renderExperimentNote();
   if (left.length > 0) { renderMatchKeyLine(); renderMatchRunButton(); }
+}
+
+/* The network bot where it stands on a side: a bot this host plays in real-time matches beside its ordinary ones. */
+function networkBotChosen() {
+  return BOT_SIDES.some((side) => botCapabilities.get(elements[`${side}-bot`].value)?.inputMatch === true);
+}
+
+/* Under the bots and the path: why a side left such a bot, and while one is chosen what it downloads, and how much of its
+   thinking the time ended in the match that is over. */
+function renderExperimentNote() {
+  const lines = [leftBotsNote];
+  if (networkBotChosen() && NETWORK_ASSETS !== null) lines.push(matchNotice(NETWORK_ASSETS));
+  if (networkBotChosen() && matchSeriesWinner() !== null) lines.push(timeCutNotice(matchSeries.roundRecords));
+  const text = lines.filter((line) => line !== "").join("\n");
+  elements["match-experiment-note"].hidden = text === "";
+  elements["match-experiment-note"].textContent = text;
+}
+
+/* Whether the network's download has to be asked about first: on a phone, until the answer was yes once on this page or the
+   question was turned off. */
+function networkDownloadUnasked() {
+  return NETWORK_ASSETS !== null && !networkDownloadAgreed && !elements["nn-download-skip"].checked && isPhone();
+}
+
+/* Resolves to whether to download. Only a yes turns the question off: after a no the next start would download unasked. */
+function askNetworkDownload() {
+  const dialog = elements["nn-download-dialog"], skip = elements["nn-download-skip-choice"];
+  elements["nn-download-text"].textContent = downloadQuestion(NETWORK_ASSETS);
+  skip.checked = false;
+  // A dialog closed with Escape keeps the last answer.
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => {
+      const agreed = dialog.returnValue === "download";
+      if (agreed) networkDownloadAgreed = true;
+      if (agreed && skip.checked) {
+        elements["nn-download-skip"].checked = true;
+        savePreferences();
+      }
+      resolve(agreed);
+    }, { once: true });
+  });
 }
 
 function analyzeNeighbour(direction) {
@@ -2177,7 +2253,10 @@ function requestSuggestion(engine, cc2State, s2State = null, { candidates = null
 
 async function startMatch(options = {}) {
   if (matchStartInFlight !== null) return matchStartInFlight;
-  const operation = performStartMatch(options);
+  // Asked before anything of the last match is dropped: a no leaves the page as it is.
+  const operation = inputModeSelected() && networkBotChosen() && networkDownloadUnasked()
+    ? askNetworkDownload().then((agreed) => (agreed ? performStartMatch(options) : undefined))
+    : performStartMatch(options);
   matchStartInFlight = operation;
   try {
     return await operation;
@@ -2642,7 +2721,7 @@ function handleHumanKeyDown(event) {
   // The keys belong to the game only where a person plays one: on another tab,
   // in a match between bots and under a dialog they stay with the page.
   if (mode !== "match" || selectedHumanSide() === null ||
-      ["bot-settings-dialog", "help-dialog"].some((id) => elements[id]?.open)) return;
+      ["bot-settings-dialog", "help-dialog", "nn-download-dialog"].some((id) => elements[id]?.open)) return;
   // Key-binding capture and numeric/text settings keep their native input
   // behavior. Everywhere else, reserve configured keys for the game only.
   if (isKeyboardEditingTarget(event.target)) return;
@@ -2795,6 +2874,10 @@ function createMatchSeries({ excludedRandomSeed = null } = {}) {
     draws: 0,
     totalTurns: 0,
     rounds: [],
+    // What the text report says about each of `rounds`, by the same index. Apart from them, because the saved .json holds them as they are.
+    roundRecords: [],
+    // The boards show a round that is not in `roundRecords`.
+    roundOpen: false,
     replayMeta: null,
     currentSeed: null,
   };
@@ -2917,6 +3000,7 @@ async function openSeriesGame() {
     startHumanGame(body);
   }
   elements["match-step"].disabled = true;
+  matchSeries.roundOpen = true;
   renderMatch(body);
   return { generation, body, inputMode };
 }
@@ -3512,14 +3596,18 @@ async function finishSeriesGame(view) {
     elements["match-status"].textContent = `bot が手を返せませんでした（${code}）`;
     renderMatchRunButton();
     renderMatchSaveButton();
+    renderMatchDetailScope();
     return;
   }
   playRoundResultSound(view);
   if (matchSeries === null) return;
   const generation = matchGeneration;
+  const record = roundRecord(view);
   elements["match-status"].textContent = "ラウンドの記録をまとめています";
   matchRoundFinalization = finalizeCurrentRound().then((round) => {
     if (round === null || generation !== matchGeneration || matchSeries === null) return;
+    matchSeries.roundRecords[matchSeries.rounds.length] = record;
+    matchSeries.roundOpen = false;
     matchSeries.rounds.push({ ...round, index: matchSeries.rounds.length });
     matchSeries.completed += 1;
     matchSeries.totalTurns += view.turnNumber;
@@ -3584,6 +3672,12 @@ function playRoundResultSound(view) {
   const label = roundResultLabel(view);
   if (label !== null) sound.play(({ WIN: "win", LOSE: "lose", DRAW: "draw" })[label] ?? "draw");
   else sound.play(view.outcome.winnerBotId === null ? "draw" : "win");
+}
+
+/* The counts, the execution info and the settings of the round that has just ended: the next round replaces them on the page. */
+function roundRecord(view) {
+  return createRoundRecord(view, { config: matchSeries.config, seed: matchSeries.currentSeed,
+    definitions: { ...BOT_PARAMETER_DEFINITIONS, ...EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS } });
 }
 
 async function finalizeCurrentRound() {
@@ -3687,6 +3781,7 @@ function handleMatchError(error) {
   setMatchSettingsDisabled(false);
   renderMatchRunButton();
   renderMatchSaveButton();
+  renderMatchDetailScope();
 }
 
 /* The button's reset: it holds a running match and drops it with its rounds,
@@ -4116,6 +4211,9 @@ function renderMatchSummary() {
     if (isMatchPoint && board?.dataset) board.dataset.matchPoint = "true";
   }
   renderMatchSaveButton();
+  // A new or dropped series has other rounds, or none.
+  renderMatchDetailScope();
+  renderExperimentNote();
 }
 
 /* The format is decided by the execution path the rounds were played on, not by
@@ -4177,6 +4275,12 @@ function renderMatchSaveButton() {
       : matchRoundFinalization !== null || (matchSeries?.rounds?.length ?? 0) === 0 ? null
       : "",
     "完了したラウンドを REPLAY タブで開きます");
+  // The report needs no replay file, so no rule of the match keeps it back.
+  setMatchExportButton(elements["match-copy-report"],
+    (matchSeries?.roundRecords?.length ?? 0) === 0 ? null
+      : matchRoundFinalization !== null ? "対局の記録をまとめています"
+      : "",
+    "終わったラウンドの結果と設定、bot 動作情報を、1つのテキストにしてコピーします");
   button.dataset.format = format;
   button.textContent = blocked !== "" ? ".ttrm 保存不可" : format === "ttrm" ? ".ttrm を保存" : ".json を保存";
   const busy = matchSaveInFlight ? "保存中です"
@@ -4257,6 +4361,40 @@ async function saveMatchReplay() {
     renderMatchSaveButton();
     renderMatchStrip();
   }
+}
+
+/* The finished rounds as one text. Where the browser does not let the page write to the clipboard, the text is saved as a file. */
+async function copyMatchReport() {
+  if (matchSeries === null || matchSeries.roundRecords.length === 0) return;
+  const { config, roundRecords: records, leftWins, rightWins, draws } = matchSeries;
+  const date = new Date();
+  try {
+    const text = buildMatchReport({ date, build: pageBuild(), config, names: matchPlayerNames(),
+      labels: { left: botLabelFor(config.left), right: botLabelFor(config.right) },
+      score: { left: leftWins, right: rightWins, draws }, records });
+    try {
+      await navigator.clipboard.writeText(text);
+      setMatchExportMessage("saved", `テキストをコピーしました（${records.length}ラウンド）`);
+    } catch {
+      const stamp = date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+      const name = `s2-match-report-${config.seed}-${stamp}.txt`;
+      const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setMatchExportMessage("saved", `コピーできなかったので、ファイルに保存しました: ${name}（${records.length}ラウンド）`);
+    }
+  } catch (error) {
+    setMatchExportMessage("failed", `テキストにできませんでした: ${error.message}`);
+  }
+}
+
+/* The build as scripts/build-pages.mjs writes it into the hosted page; null on the local server. */
+function pageBuild() {
+  const content = document.querySelector('meta[name="s2-build"]')?.content;
+  return content === undefined ? null : JSON.parse(content);
 }
 
 function matchReplayDocument(rounds) {
@@ -4875,8 +5013,7 @@ function paintMatchView(view) {
     const side = bot.id;
     renderMatchName(side, bot.type);
     elements[`match-${side}-stats`].textContent = `${bot.stats.attack} ATK · ${bot.stats.garbageCancelled} CNL · ${bot.stats.garbageSent} SENT · ${bot.stats.garbageReceived} RECV`;
-    // Outside TTRM INPUT a side has no input execution, only what RG-CB (EXPERIMENTAL) did on it (`rg`, present while it plays there).
-    renderInputExecutionTooltip(side, bot.type === "human" ? null : bot.inputExecution ?? (bot.rg ? { matchRg: bot.rg } : null));
+    renderInputExecutionTooltip(side, inputExecutionSource(bot));
     const clear = bot.lastClear;
     renderClearInfo(`match-${side}`, bot.b2b, bot.combo, clear === null
       ? ""
@@ -4947,8 +5084,45 @@ function paintMatchClock(nowMs) {
 function renderMatchMetrics(side, metrics, pieces) {
   renderFieldRateStats(elements[`match-${side}-rate-left`], { ...metrics, pieces }, RATE_LEFT_WITH_PIECES);
   renderFieldRateStats(elements[`match-${side}-rate-right`], metrics, RATE_RIGHT);
+  renderMatchDetails(side, metrics);
+}
 
-  renderDetailMetrics(elements[`match-${side}-metrics`], metrics);
+/* The detail grid of a side: `metrics` of the round on the boards, or with マッチ chosen the figures of the match, which are
+   those of the rounds' sums. */
+function renderMatchDetails(side, metrics) {
+  const match = elements["match-metrics-match"].checked;
+  const rounds = match ? matchSideStats(side) : [];
+  const total = sumPlayerStats(rounds);
+  renderDetailMetrics(elements[`match-${side}-metrics`],
+    !match ? metrics : total === null ? EMPTY_MATCH_METRICS : calculatePlayerMetrics(total));
+  setNodeText(elements[`match-${side}-metrics-rounds`], match ? `· ${rounds.length} ラウンドの合計` : "");
+}
+
+/* The counts of a side in the finished rounds and in the one being played. A round that failed is neither, and one whose view
+   has no counts is left out. */
+function matchSideStats(side) {
+  if (matchSeries === null) return [];
+  const rounds = matchSeries.roundRecords.map((record) => record.sides[side].stats);
+  if (matchSeries.roundOpen && !matchSeries.failed && lastMatchView !== null) {
+    rounds.push(playerStats(lastMatchView.bots.find(({ id }) => id === side), lastMatchView.clock.logicalFrame));
+  }
+  return rounds.filter((stats) => stats !== null);
+}
+
+function selectMatchDetailScope(match) {
+  elements["match-metrics-match"].checked = match;
+  renderMatchDetailScope();
+  savePreferences();
+}
+
+/* ラウンド / マッチ and both grids, from the views as they are. */
+function renderMatchDetailScope() {
+  const match = elements["match-metrics-match"].checked;
+  elements["match-metrics-round-button"].setAttribute("aria-pressed", String(!match));
+  elements["match-metrics-match-button"].setAttribute("aria-pressed", String(match));
+  for (const side of BOT_SIDES) {
+    renderMatchDetails(side, lastMatchView?.bots.find(({ id }) => id === side)?.metrics ?? EMPTY_MATCH_METRICS);
+  }
 }
 
 function render() {

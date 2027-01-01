@@ -41,7 +41,7 @@ function series({ ttrmCompatible = false, completed = 1 } = {}) {
     selectedHumanSide: () => null, matchCountingDown: () => false, inputModeSelected: () => false,
     ...Object.fromEntries(["cancelHumanMatchBotStep", "cancelStartCountdown", "cancelInputPump", "clearInputEvents",
       "stopHumanPlay", "setMatchSettingsDisabled", "renderTurnIndicator", "renderMatchStrip", "cancelRoundResultHold",
-      "setMatchExportMessage", "showReplayTab", "renderMatchStatus"].map((name) => [name, nothing])),
+      "setMatchExportMessage", "showReplayTab", "renderMatchStatus", "renderMatchDetailScope"].map((name) => [name, nothing])),
   });
   for (const name of SHIPPED) {
     vm.runInContext(source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"))[0], context, { filename: name });

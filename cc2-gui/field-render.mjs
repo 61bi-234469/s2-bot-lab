@@ -462,6 +462,12 @@ const BAND_UNAVAILABLE_TEXT = "PPS BAND AUTO: RG-CB の探索を起動できな�
 const bandFallbackText = (fallback) =>
   `PPS BAND AUTO: RG-CB の探索が対局の途中で失敗したため、${Number.isSafeInteger(fallback?.atTurn) ? `${fallback.atTurn + 1} 手目から` : "途中から"} OFF のときと同じ動きに切り替えました`;
 
+/** What a side's tooltip is made from, null on a person's side. Outside TTRM INPUT a side has no input execution, only what RG-CB
+ * (EXPERIMENTAL) did on it (`rg`, present while it plays there). */
+export function inputExecutionSource(bot) {
+  return bot.type === "human" ? null : bot.inputExecution ?? (bot.rg ? { matchRg: bot.rg } : null);
+}
+
 /**
  * Keep the input execution details available from the compact ATK readout.
  * The match view owns the data, while this formatter keeps the tooltip's
@@ -490,6 +496,8 @@ export function formatInputExecutionTooltip(inputExecution) {
     lines.push(`次候補選択 / 経路判定: ${rate(counts.fallback, decisions)}`);
     lines.push(`経路未発見 ${counts.notFound}回 / 予測失効 ${counts.stale}回`);
     lines.push(`PPS期限超過 / PPS有効接地: ${rate(inputExecution.deadlineExceededLocks, inputExecution.pacedLocks)}`);
+    // Before the frame the pace asks for, whatever the reason; CRISIS PACE's own early locks have their row below.
+    if (Number.isFinite(inputExecution.earlyLocks)) lines.push(`PPS期限より早い接地 / PPS有効接地: ${rate(inputExecution.earlyLocks, inputExecution.pacedLocks)}`);
   }
   // FRESH INCOMING: plans dropped and decided again because the incoming rows changed (present only while ON).
   if (Number.isFinite(inputExecution.incomingRedecisions)) {
@@ -526,6 +534,10 @@ export function formatInputExecutionTooltip(inputExecution) {
     const { hold = 0, unplayable = 0, candidates = 0, unreached = 0 } = network.noInput ?? {};
     lines.push(`網（実験）: 方式 ${network.backend} / 先読み ${network.moves}回 / 訪問 ${mean} / 時間 平均 ${thought} / 時間で打ち切り ${network.timeCuts}回`);
     lines.push(`網（実験）: 入力なし ${hold + unplayable + candidates + unreached}回（届く置き場所なし ${unreached} / 扱えない盤面 ${unplayable} / 候補なし ${candidates} / HOLD 使用済み ${hold}） / 取り消し ${network.cancelled}回 / 相手を仮定 ${network.assumedScreens}回`);
+    if (Number.isFinite(network.timeShortened)) lines.push(`網（実験）: 自然接地に合わせて先読みを短くした回数 ${network.timeShortened}回`);
+    const { searching = 0, planning = 0, lapsed = 0, noMove = 0, unreached: unreachable = 0, other = 0 } = network.noKeyLocks ?? {};
+    const noKey = searching + planning + lapsed + noMove + unreachable + other;
+    if (noKey > 0) lines.push(`網（実験）: 入力なしの自然接地 ${noKey}回（先読みの答え待ち ${searching} / 経路の計画中 ${planning} / 計画が間に合わず失効 ${lapsed} / 置ける手なし ${noMove} / 届く置き場所なし ${unreachable} / その他 ${other}）`);
   }
   const rg = formatRgTooltip(inputExecution.rg);
   if (rg !== "") lines.push(rg);

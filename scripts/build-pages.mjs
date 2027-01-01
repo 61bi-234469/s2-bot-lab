@@ -155,7 +155,6 @@ const index = await readFile(resolve(repo, "cc2-gui/index.html"), "utf8");
 const stylesPath = resolve(repo, "cc2-gui/styles.css");
 const styles = await readFile(stylesPath);
 const stylesVersion = createHash("sha256").update(styles).digest("hex").slice(0, 12);
-await writeFile(resolve(site, "index.html"), preparePagesIndex(index, appVersion, stylesVersion));
 await cp(stylesPath, resolve(site, "styles.css"));
 await cp(resolve(repo, "cc2-gui/og-image.png"), resolve(site, "og-image.png"));
 await cp(resolve(repo, "cc2-gui/inlay-v1.wav"), resolve(site, "inlay-v1.wav"));
@@ -181,6 +180,11 @@ if (existsSync(THREADED_WASM_ARTIFACT)) {
   wasm.push({ name: "cold_clear_2_s2_threads", bytes: bytes.length, sha256: threaded.sha256, imports: threaded.imports.length });
 }
 wasm.push(...nnWasm);
+// The build as the text report of a match names it (cc2-gui/match-report.mjs). In the page and not in the bundle, whose digest is part of it.
+const buildId = JSON.stringify({ app: appVersion, worker: workerVersion, nn: nnAssets?.version ?? null, wasm: Object.fromEntries(wasm.map(({ name, sha256 }) => [name, sha256])) });
+const page = preparePagesIndex(index, appVersion, stylesVersion);
+if (!page.includes("</head>")) throw new Error("Pages build id target is missing");
+await writeFile(resolve(site, "index.html"), page.replace("</head>", `  <meta name="s2-build" content="${buildId.replaceAll('"', "&quot;")}">\n</head>`));
 await writeFile(resolve(site, "THIRD_PARTY_LICENSES.txt"), `${licenses}\n\nBundled package inputs (generated):\n${[...nodeModulePackages].sort().map((name) => `- ${name}`).join("\n")}\n${nnAssets === null ? "" : "\nCopied package files (generated):\n- onnxruntime-web (nn/ort/); the notices of the components built into them are in nn/ort/ThirdPartyNotices.txt\n"}`);
 await writeFile(resolve(site, "wasm-manifest.json"), `${JSON.stringify(wasm, null, 2)}\n`);
 console.log(JSON.stringify({ site, nodeModulePackages: [...nodeModulePackages].sort(), wasm, nn: nnAssets }));
