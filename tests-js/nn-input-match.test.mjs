@@ -23,7 +23,7 @@ import { createInputExecutionRound } from "../src-js/input-execution-round.mjs";
 import { resolveInputJob } from "../src-js/input-public-job.mjs";
 import { decodeIndex, matchClock } from "../src-js/nn-analysis-request.mjs";
 import { networkMoves } from "../src-js/nn-input-decision.mjs";
-import { armOf, openSearch } from "../src-js/nn-search-bridge.mjs";
+import { armOf, openSearch, winRateOf } from "../src-js/nn-search-bridge.mjs";
 import { projectOpponentScreenObservation } from "../src-js/opponent-screen-observation.mjs";
 
 const WASM = "bot/s2-nn-search-wasm/target/wasm32-unknown-unknown/release/s2_nn_search_wasm.wasm";
@@ -789,6 +789,22 @@ test("with NEXT 5 the search answers every question with moves the engine locks,
   await close(played);
 });
 
+test("every move of the network bot leaves its search's win rate, at the turn and the frame it was asked about", { skip }, async (t) => {
+  const searched = new Map(), points = new Map();
+  const played = await match(t, { keys: drops, searched: (request, answer) => { searched.set(request.pieces + 1, winRateOf(answer.ranking)); },
+    until: (view) => { for (const point of view.bots[1].evaluation.points) points.set(point[0], point); return false; } });
+  assert.ok(points.size >= 5 && points.size >= played.bot.stats.turns, `${points.size} points, ${played.bot.stats.turns} pieces`);
+  for (const [turn, frame, value] of points.values()) {
+    assert.equal(value, searched.get(turn));
+    assert.ok(value > 0 && value < 1);
+    assert.ok(played.asks.some(({ frame: asked, message: { request } }) => request.pieces === turn - 1 && frame - asked <= 1), `turn ${turn} at ${frame}`);
+  }
+  assert.equal(played.view.bots[0].evaluation, null);
+  // The diagnostics, which the tooltip and the text report show, and what the bot is asked have none of it.
+  assert.doesNotMatch(JSON.stringify([played.bot.inputExecution, played.asks.map(({ message }) => message)]), /winRate|evaluation/u);
+  await close(played);
+});
+
 test("the piece is gone while it is thought about: the search is taken back, and the next piece is asked about after its answer", async () => {
   const { bot, asked } = scripted(), { call, start } = handlersOf(bot), { sessionId } = await start({ rightParameters: { ppsEnabled: false } });
   let view, frame = 0;
@@ -808,11 +824,13 @@ test("the piece is gone while it is thought about: the search is taken back, and
   assert.equal(view.inputExecution.network.moves, 0);
   // An answer that was on its way when the piece went is for a piece that is gone: it is not played.
   while (view.stats.turns === 1) await step();
-  asked[1].resolve({ move: 0, ranking: [], visits: 500, cut: false, ms: 1, backend: "WebGPU" });
+  asked[1].resolve({ move: 0, ranking: [], winRate: 0.5, visits: 500, cut: false, ms: 1, backend: "WebGPU" });
   await step();
   await step();
   assert.equal(asked.length, 3);
   assert.equal(asked[2].request.pieces, 2);
+  // Nor is either one a point of the evaluation graph.
+  assert.deepEqual(view.evaluation, { unit: "win-rate", scale: "win-rate", points: [], missing: null });
   await call("close", { sessionId });
 });
 

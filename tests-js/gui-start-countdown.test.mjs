@@ -123,6 +123,7 @@ function harness({ humanSide = 'left', inputMode = false } = {}) {
     performance: { now: () => 0 },
     fetch: async () => ({ ok: true, json: async () => view }),
     elements: {
+      'match-metrics-graph': { checked: false },
       'match-status': { textContent: '' },
       'match-step': { disabled: true },
       'match-countdown': { textContent: '', hidden: true },

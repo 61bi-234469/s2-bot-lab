@@ -208,7 +208,7 @@ test("RG-CB outside TTRM INPUT: the local server and the static handlers play th
     const ok = async (path, sent) => { const { status, body: answer } = await call(path, sent); assert.equal(status, 200, JSON.stringify(answer)); return answer; };
     let view = await ok("/api/match/start", sent);
     const moves = [];
-    for (let step = 0; step < 24; step += 1) { view = await ok("/api/match/step", {}); moves.push(view.bots.map(({ move, board }) => ({ move, board }))); }
+    for (let step = 0; step < 24; step += 1) { view = await ok("/api/match/step", {}); moves.push(view.bots.map(({ move, board, evaluation }) => ({ move, board, evaluation }))); }
     const { ms, ...counts } = view.bots[0].rg;
     assert.ok(ms > 0);
     assert.equal(Object.hasOwn(view.bots[1], "rg"), false);
@@ -224,8 +224,16 @@ test("RG-CB outside TTRM INPUT: the local server and the static handlers play th
     // By default PPS BAND AUTO chooses the very same play (Sold Slear 1.7.2).
     const byDefault = { ...body, leftParameters: { selectionLimit: 512 } }, automatic = { ...local, counts: { ...local.counts, auto: "rg-cb-untimed" } };
     assert.deepEqual(await play((path, sent) => staticHost.handle({ method: "POST", path, body: sent }), byDefault), automatic);
+    // The evaluation graph: the side with RG-CB has its points anyway, the other one only in a match that was started with the graph, and the moves are the same.
+    const graphed = { ...body, evaluationGraph: true }, drawn = await play((path, sent) => staticHost.handle({ method: "POST", path, body: sent }), graphed);
+    const bare = ({ moves }) => moves.map((bots) => bots.map(({ move, board }) => ({ move, board })));
+    assert.deepEqual(bare(drawn), bare(local));
+    const turns = ({ moves }) => [0, 1].map((side) => [...new Set(moves.flatMap((bots) => bots[side].evaluation.points.map(([turn]) => turn)))]), all = Array.from({ length: 24 }, (_, i) => i + 1);
+    assert.deepEqual([turns(local), turns(drawn)], [[all, []], [all, all]]);
+    assert.deepEqual([local, drawn].map(({ moves }) => moves[0][1].evaluation.missing), ["not-asked", null]);
     await withNativeServer(async (call) => {
       assert.deepEqual(await play(call), local);
+      assert.deepEqual(await play(call, graphed), drawn);
       assert.deepEqual(await play(call, byDefault), automatic);
       const turn = { left: "human", right: "cc2-s2-champion", rightParameters: bot(true), seed: SEED, maxTurns: null, firstTo: 1 };
       await call("/api/match/start", { ...turn, turnMatch: { enabled: true, order: "bot-first" } });

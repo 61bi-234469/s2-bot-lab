@@ -10,6 +10,7 @@
 // works only where the time of a move does not count: between two bots, and in a turn match. A 1P match in real time ignores it.
 import { applyChampionPlacement, isF14CoreType, resolveChampionDecision } from "./champion-parameters.mjs";
 import { ppsBandAutoParameters, tallyPerMoveBudget } from "./gui-input-match.mjs";
+import { askWithRootValues } from "./match-evaluation.mjs";
 import { rgStateFromRequest } from "./rg-input.mjs";
 import { createRgRule } from "./rg-spike-rerank.mjs";
 
@@ -74,6 +75,8 @@ export function createMatchRgCb({ sides, types, parameters, round, now = () => p
   return Object.freeze({
     /** Whether side `id` has RG-CB in this match, also after it was given up. */
     has: (id) => Object.hasOwn(counts, id),
+    /** Whether side `id` still asks its core for the root child values. */
+    asks: (id) => Object.hasOwn(counts, id) && !without.has(id),
     counts: (id) => (Object.hasOwn(counts, id) ? structuredClone(counts[id]) : null),
     /** The parameters side `id` searches its next move with; null on a side without RG-CB. */
     parameters: (id) => (!Object.hasOwn(counts, id) ? null : without.has(id) ? parameters[id] : played[id]),
@@ -85,26 +88,32 @@ export function createMatchRgCb({ sides, types, parameters, round, now = () => p
     },
     release,
     end() { ended = true; return release(); },
-    /** The decision of side `id`: `ask(request)` asks the core. `response` is the core's own answer, `resolved` the move played. */
-    async decide(id, { state, gui, request, parameters, type, ask: askCore }) {
+    /** The decision of side `id`: `ask(request)` asks the core. `response` is the core's own answer, `resolved` the move played, and
+     * `rootChildValues` what the core reported of its root moves: null once RG-CB is given up, unless `graph` (match-evaluation.mjs
+     * `asking`) has them asked for. */
+    async decide(id, { state, gui, request, parameters, type, ask: askCore, graph = null }) {
       const ask = async (sent) => {
         const response = await askCore(sent);
         tallyPerMoveBudget(counts[id].perMoveBudget, sent, response);
         return response;
       };
       const verified = (response) => ({ response, resolved: resolveChampionDecision({ state, gui, request, response, parameters, type }) });
-      if (without.has(id)) return verified(await ask(request));
+      const withoutRgCb = async () => {
+        const { response, rootChildValues } = graph === null ? { response: await ask(request), rootChildValues: null } : await askWithRootValues(ask, request, graph);
+        return { ...verified(response), rootChildValues };
+      };
+      if (without.has(id)) return withoutRgCb();
       const atTurn = state.time.piecesPlaced;
       let opening;
       try { opening = client(id); } catch (error) {
         if (!playsOn(id, error, atTurn)) throw error;
-        return verified(await ask(request));
+        return withoutRgCb();
       }
       // Handled here as well, so a pool that cannot start is no unhandled rejection while the core is still thinking.
       opening.catch(() => {});
       const asked = await ask({ ...request, diagnostics: { rootChildValues: true } });
       const { rootChildValues = null, ...diagnostics } = asked?.diagnostics ?? {};
-      const own = verified(asked?.diagnostics === undefined ? asked : { ...asked, diagnostics });
+      const own = { ...verified(asked?.diagnostics === undefined ? asked : { ...asked, diagnostics }), rootChildValues };
       const count = counts[id];
       let result, ms;
       try {
@@ -125,7 +134,7 @@ export function createMatchRgCb({ sides, types, parameters, round, now = () => p
       if (result.choice === null) return own;
       count.changed += 1;
       if (result.cbTriggered) count.cbChanged += 1;
-      return { response: own.response, resolved: applyChampionPlacement({ state, request, response: own.response, placement: result.resolvedChoice.placement, witness: "rg-cb-placement" }) };
+      return { ...own, resolved: applyChampionPlacement({ state, request, response: own.response, placement: result.resolvedChoice.placement, witness: "rg-cb-placement" }) };
     },
   });
 }

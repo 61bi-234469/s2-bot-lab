@@ -12,6 +12,12 @@ export const leavesFor = (visits, rows = SETTINGS.leaves) => Math.min(rows, Math
  *  engine (`spawn-blockout-clutch/2`). */
 export const armOf = (visits) => `s:${SETTINGS.c}:${visits}:${leavesFor(visits)}_spawn`;
 export const ARM = armOf(SETTINGS.visits);
+/** The win rate of the position, 0 to 1, in a search's `ranking` (`[move, visits, sum of values]`): the mean value of its visits; null
+ *  without any, as where the only move was played without a search. */
+export function winRateOf(ranking) {
+  const visits = ranking.reduce((sum, [, count]) => sum + count, 0);
+  return visits > 0 ? ranking.reduce((sum, [, , values]) => sum + values, 0) / visits : null;
+}
 /** The time of a match does not end a search with fewer visits than this. */
 export const LEAST_VISITS = 32;
 

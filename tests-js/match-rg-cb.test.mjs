@@ -30,9 +30,9 @@ function fakeCore({ children = true } = {}) {
     async closeSessions() { this.closed += 1; } };
 }
 
-/** Spike pools that find the second candidate 10 rows lower, so RG plays it. `start(id)` runs before a pool starts; a pool's `fail` is what
+/** Spike pools that find the second candidate 10 rows lower (at `other`), so RG plays it. `start(id)` runs before a pool starts; a pool's `fail` is what
  * its requests reject with. */
-function fakePools({ start = null } = {}) {
+function fakePools({ start = null, other = 5 } = {}) {
   const pools = [];
   const factory = async (id) => {
     if (start !== null) await start(id);
@@ -40,7 +40,7 @@ function fakePools({ start = null } = {}) {
       lease() {
         const lease = { closed: false, async request({ requests }) {
           if (pool.fail !== null) throw new Error(pool.fail);
-          return { replies: requests.map(({ id: line }, k) => ({ id: line, results: [{ F: k === 0 ? 15 : 5, attack: 0, aliveDepth: 12, horizon: 12, balanceScore: 0 }] })) };
+          return { replies: requests.map(({ id: line }, k) => ({ id: line, results: [{ F: k === 0 ? 15 : other, attack: 0, aliveDepth: 12, horizon: 12, balanceScore: 0 }] })) };
         }, async close() { lease.closed = true; } };
         pool.leases.push(lease);
         return lease;
@@ -225,6 +225,29 @@ test("where PPS BAND AUTO chose it a failure never stops the match: the side pla
     // The fake core's second move collides with its first, so the later steps are only asked for, not checked.
     for (let step = 0; step < 6 && core.asked.length < 2; step += 1) await call(api, "step");
     assert.deepEqual(core.asked.slice(0, 2).map(({ budget, diagnostics }) => [budget, diagnostics !== null]), [[true, true], [false, false]]);
+  }
+});
+
+test("the evaluation graph has the core's score whatever RG-CB does with the move, and once it is given up only where it was asked for", async () => {
+  const points = (left) => left.evaluation.points, graph = { evaluationGraph: true };
+  // The rule plays the other root move, or leaves the core's.
+  for (const [pools, changed] of [[fakePools(), 1], [fakePools({ other: 15 }), 0]]) {
+    const core = fakeCore(), api = host(core, pools);
+    await ok(api, "start", match());
+    const left = (await stepUntilAsked(api, core)).bots[0];
+    assert.deepEqual([left.rg.changed, points(left), left.evaluation.missing], [changed, [[1, 0, 1]], null]);
+  }
+  // Its failure after the search keeps that search's score; given up before it, the core is asked for the graph alone.
+  for (const [extra, later] of [[{}, "not-asked"], [graph, null]]) {
+    const core = fakeCore(), pools = fakePools(), api = host(core, pools);
+    await ok(api, "start", match({ leftParameters: {}, ...extra }));
+    pools.pools[0].fail = "worker crashed";
+    const failed = (await stepUntilAsked(api, core)).bots[0];
+    assert.deepEqual([failed.rg.auto, points(failed), failed.evaluation.missing], ["fallback", [[1, 0, 1]], later]);
+    const other = fakeCore(), without = host(other, null);
+    await ok(without, "start", match({ leftParameters: {}, ...extra }));
+    const left = (await stepUntilAsked(without, other)).bots[0];
+    assert.deepEqual([left.rg.auto, other.asked[0].diagnostics !== null, points(left), left.evaluation.missing], ["unavailable", later === null, later === null ? [[1, 0, 1]] : [], later]);
   }
 });
 

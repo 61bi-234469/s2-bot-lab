@@ -307,6 +307,53 @@ test('champion INPUT answers a speculation hit from the rerank without a fresh s
   await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
 });
 
+// The evaluation graph. Every search values its position by the turn, and by whether it ran ahead; a rerank reports no values.
+test('a champion round started with the evaluation graph asks every search for its values and keeps those of the search that served each piece', async () => {
+  const play = async (extra) => {
+    const requests = [], served = new Map(), points = new Map();
+    const searched = (request, ahead) => {
+      const decision = fakeCoreDecision(request, 0);
+      return request.diagnostics === undefined ? decision : { ...decision, diagnostics: { ...decision.diagnostics, rootChildValues: {
+        schema: 'cc2-s2-root-child-values/1', draws: 1, children: [{ identity: decision.selectedIdentity, value: -(request.selector.time.piecesPlaced + 1) - (ahead ? 0.5 : 0), draws: 1 }] } } };
+    };
+    const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: {
+      propose: () => assert.fail('the champion never asks a CC2 proposal process'),
+      decideF14: async ({ request }) => { requests.push(['fresh', request]); return searched(request, false); },
+      speculateF14: async ({ request }) => { requests.push(['ahead', request]); return searched(request, true); },
+      rerankF14: async ({ request }) => { requests.push(['rerank', request]); return fakeCoreDecision(request, 0); },
+      resolveInput: async payload => resolveInputJob(payload),
+      closeSessions: async () => {},
+    }, championDecisionAudit: (id, { request, source }) => {
+      // A rerank of the same piece keeps the values of the search before it.
+      if (source !== 'rerank') served.set(request.selector.time.piecesPlaced + 1, source === 'speculation');
+    } });
+    const { status, body: started } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: {
+      left: 'human', right: 'cc2-s2-champion', rightParameters: { ppsBandAutoEnabled: false }, seed: 42, maxTurns: null, ...extra } });
+    assert.equal(status, 200, JSON.stringify(started));
+    let view = started;
+    for (let frame = 1; frame <= 2000 && view.bots[1].inputExecution.championSpeculationHits < 3; frame++) {
+      const result = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId: started.sessionId, frame } });
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      view = result.body;
+      for (let i = 0; i < 3; i++) await flush();
+      for (const point of view.bots[1].evaluation.points) points.set(point[0], point);
+    }
+    await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
+    return { requests, served, points, view };
+  };
+  const plain = await play({}), graphed = await play({ evaluationGraph: true });
+  assert.ok(plain.requests.length > 0 && plain.requests.every(([, request]) => !Object.hasOwn(request, 'diagnostics')));
+  assert.deepEqual([plain.points.size, plain.view.bots[1].evaluation.missing], [0, 'not-asked']);
+  // The same searches in the same order, each with the flag and nothing else new.
+  assert.deepEqual(graphed.requests.map(([kind, { diagnostics, ...request }]) => [kind, diagnostics, request]),
+    plain.requests.map(([kind, request]) => [kind, { rootChildValues: true }, request]));
+  assert.ok(['fresh', 'ahead', 'rerank'].every(kind => graphed.requests.some(([asked]) => asked === kind)));
+  assert.ok([...graphed.served.values()].filter(Boolean).length >= 2 && graphed.points.size >= 3);
+  for (const [turn, , value] of graphed.points.values()) assert.equal(value, -turn - (graphed.served.get(turn) ? 0.5 : 0));
+  assert.deepEqual([...graphed.points.keys()], Array.from({ length: graphed.points.size }, (_, index) => index + 1));
+  assert.ok(graphed.served.size - graphed.points.size <= 1, 'every accepted decision but one of the last frame has a point');
+});
+
 test('champion INPUT treats a core with no legal placement as no controller input', async () => {
   for (const empty of [
     { status: 'root-no-move', reason: 'no-legal-placement' },

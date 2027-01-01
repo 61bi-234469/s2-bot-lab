@@ -453,6 +453,29 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .match-metrics dt { overflow: hidden; margin: 0; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .match-metrics dd { overflow: hidden; margin: 0; font-size: 15px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 
+/* 評価グラフ, in the place of the grids. LEFT is solid and RIGHT dashed: the two colours hold for red-green colour blindness, which
+   those of the names do not. */
+.evaluation-graph { --evaluation-left: #1a9fb0; --evaluation-right: #d9772b; display: flex; flex-wrap: wrap; gap: 4px 14px; min-height: 126px; padding-top: 4px; }
+.evaluation-figure { flex: none; }
+.evaluation-graph p { overflow: hidden; margin: 0; color: var(--muted); font-size: 11px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.evaluation-legend { display: flex; gap: 2px 18px; }
+.evaluation-legend > span { overflow: hidden; text-overflow: ellipsis; }
+.evaluation-legend svg { margin-right: 6px; }
+.evaluation-plot { position: relative; touch-action: pan-y; }
+.evaluation-plot svg { display: block; }
+.evaluation-graph text { fill: var(--muted); font-size: 11px; }
+.evaluation-graph .evaluation-value { fill: var(--text); font-size: 12px; }
+.evaluation-grid { stroke: var(--line-dim); }
+.evaluation-grid[data-middle] { stroke: #555c55; }
+.evaluation-line { fill: none; stroke: var(--evaluation-left); stroke-width: 2; stroke-linejoin: round; }
+.evaluation-line[data-side="right"] { stroke: var(--evaluation-right); stroke-dasharray: 5 2; }
+.evaluation-dot, .evaluation-end { fill: var(--evaluation-left); }
+.evaluation-dot[data-side="right"], .evaluation-end[data-side="right"] { fill: var(--evaluation-right); }
+.evaluation-end { stroke: var(--panel); stroke-width: 2; }
+.evaluation-cursor { stroke: var(--muted); }
+.evaluation-readout { position: absolute; top: 4px; padding: 2px 7px; border: 1px solid var(--line); background: var(--bg); pointer-events: none; }
+.evaluation-graph .evaluation-readout p { color: var(--text); }
+
 /* Keep all 17 metrics visible in three rows per player on a desktop.
    Budget for the status/actions even before start. INPUT has three extra
    rows above the field, so its twenty rows use 20/23 of the free height. */
@@ -492,6 +515,9 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
   .match-deck:has(#match-metrics-panel[open]) .player-stats { flex: 0 0 auto; font-size: 11px; }
   .match-deck:has(#match-metrics-panel[open]) .transport button { height: 32px; }
   #match-metrics-panel .metrics-pair p { display: none; }
+  /* The names carry the note as their title. */
+  .evaluation-graph { min-height: 108px; }
+  .evaluation-note { display: none; }
 }
 
 /* MATCH SETTINGS opens as a sheet over the boards, so opening it moves nothing. */
@@ -727,6 +753,9 @@ dialog form { margin: 0; }
   #replay-swap { margin-left: auto; }
   .replay-file-info { flex: 1 1 100%; order: -1; }
   .metrics-pair { grid-template-columns: minmax(0, 1fr); }
+  /* A finger cannot read a title, so the whole note is there. */
+  .evaluation-graph .evaluation-note { white-space: normal; }
+  .evaluation-graph .evaluation-legend { flex-wrap: wrap; }
   #human-key-fields { grid-template-columns: minmax(0, 1fr); }
   .rule-row { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .rule-row:has(> input[type="checkbox"]) { grid-template-columns: minmax(0, 1fr) auto; }

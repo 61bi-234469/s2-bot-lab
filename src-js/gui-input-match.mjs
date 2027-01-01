@@ -24,6 +24,7 @@ import { rgH1SpikeRows } from './rg-spike-rerank.mjs';
 import { matchRequest } from './nn-analysis-request.mjs';
 import { networkAnswerForm, networkMoves } from './nn-input-decision.mjs';
 import { armOf } from './nn-search-bridge.mjs';
+import { createMatchEvaluations, searchScore, winRate } from './match-evaluation.mjs';
 
 const IDS = ['left', 'right'];
 const KEYS = new Set(['moveLeft', 'moveRight', 'softDrop', 'hardDrop', 'rotateCW', 'rotateCCW', 'rotate180', 'hold']);
@@ -386,7 +387,9 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     return Object.freeze({ ...profile, weightOverrides: Object.freeze(Object.fromEntries(Object.keys(merged).sort().map(key => [key, merged[key]]))) });
   };
   const rgWait = (id) => normalizeRgWait(typeof championRgWait === 'function' ? championRgWait(id) : championRgWait);
-  const withRgDiagnostics = (session, id, request) => (session.rg[id] ? { ...request, diagnostics: { rootChildValues: true } } : request);
+  // The core is asked for its root child values on a side with RG, and for the evaluation graph (match-evaluation.mjs).
+  const asksRootValues = (session, id) => Boolean(session.rg[id]) || session.evaluations.asking(id) !== null;
+  const withRootValues = (session, id, request) => (asksRootValues(session, id) ? { ...request, diagnostics: { rootChildValues: true } } : request);
   let current = null;
   let generation = 0;
   const ok = body => ({ status: 200, body });
@@ -550,7 +553,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
               stallPenaltyForgivenessId: stallPenalty.enabled && stallPenalty.penalty === 'penalty-line' ? 'left' : null,
               initialGarbageById: { ...initialGarbageById, ...(handicapTerrain === null ? {} : { [humanSide]: handicapGarbageCells(handicapTerrain) }) },
               handlingById: types.left === 'human' ? { left: humanEngineHandling(body.humanControls) } : {} }), closed: false, failure: null,
-            rg, rgPools, fresh, lockDue: Object.fromEntries(IDS.map(id => [id, lockTimeDueSides === null || lockTimeDueSides.includes(id)])),
+            rg, rgPools, evaluations: createMatchEvaluations({ types, graph: body.evaluationGraph === true }), fresh, lockDue: Object.fromEntries(IDS.map(id => [id, lockTimeDueSides === null || lockTimeDueSides.includes(id)])),
             clearSpeculation, crisisPace, paceBank: {}, paceTarget: {}, h1Rows: {}, network, asks: {}, networkStages: {}, jobs: {}, ready: {}, plans: {}, proposals: {}, speculations: {}, f14Requests: 0, pathWaits: {}, naturalLockChecks: {}, lastLock: {}, lockCounts: {}, misses: {}, leadFrames: {}, paceDeadline: {}, saved: null, maxTurns: body.maxTurns ?? null,
             selections: {}, cachedPlans: {}, incomingObserved: {}, incomingWait: {}, freshRedecisions: {}, stallPenalty: { ...stallPenalty, rows: 0,
               forcedLockPending: false, dueFrame: stallPenalty.enabled ? 60 / stallPenalty.pps : null },
@@ -980,7 +983,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
         publicBagState: publicBagState(id),
       });
       const marked = next && decision.incoming.dueThisLockRows > 0 ? { ...next, dueClear: true } : next;
-      return marked && session.rg[id] ? { ...marked, request: withRgDiagnostics(session, id, marked.request) } : marked;
+      return marked && { ...marked, request: withRootValues(session, id, marked.request) };
     } catch {
       return null;
     }
@@ -1030,7 +1033,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
       },
         () => { if (session.speculations[id] === speculation) delete session.speculations[id]; });
   }
-  // The experimental network bot's decision for the piece of `decision`: `{ status: 'no-input' }`, `{ moves, preferredWitness }`,
+  // The experimental network bot's decision for the piece of `decision`: `{ status: 'no-input' }`, `{ moves, preferredWitness, winRate }`,
   // or null when the question was taken back. What it is asked is read here, before the first await: the opponent's screen is
   // that of the frame `decision` was made in. `initial` is the side's public state of that frame: whether its last lock cleared
   // lines, and how long the piece has before gravity locks it.
@@ -1063,7 +1066,9 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     stats.searchMs += answer.ms;
     stats.skippedMoves += skipped;
     if (answer.cut) stats.timeCuts++;
-    return moves.length === 0 ? none('candidates') : { moves, preferredWitness: structuredClone(witness) };
+    return moves.length === 0 ? none('candidates')
+      // A question that was taken back may still have been answered with a move: its evaluation is not shown.
+      : { moves, preferredWitness: structuredClone(witness), winRate: takenBack ? null : winRate(answer.winRate) };
   }
   function schedule(session, id) {
     if (!live(session) || session.types[id] === 'human' || session.jobs[id] || session.plans[id] || session.ready[id]) return;
@@ -1121,6 +1126,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     // The speculation that may serve this request keeps this count from now on (see the step loop).
     const servedBy = session.speculations[id];
     if (threat !== undefined && servedBy?.request?.selector?.time?.piecesPlaced === initial.decision.lockTime.piecesPlaced) servedBy.h1Threat = threat;
+    // The turn and the frame of the position that is decided now, for its evaluation.
+    const at = { turn: initial.decision.lockTime.piecesPlaced + 1, frame: session.round.frame };
     const work = (async () => {
       // Reuse only the current piece's proposals for exactly the same native
       // input. Incoming row counts remain in the key; when only they change,
@@ -1150,7 +1157,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
         } else if (session.network[id]) {
           const decided = await networkDecision(session, id, decision, initial, interval);
           if (decided === null) return;
-          proposed = { identity, state: savedState, ...decided };
+          const { winRate: value = null, ...move } = decided;
+          proposed = { identity, state: savedState, ...move, evaluation: { ...at, value } };
         } else if (F14_CORE_TYPES.has(type)) {
           // The same SELECTION / THINK TIME / QUEUE DEPTH the other CC2 bots
           // take here; THINK TIME is fitted to the pace like theirs.
@@ -1158,7 +1166,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             : session.turnMatch.enabled || parameters.ppsEnabled === false ? parameters.thinkMs
               : realtimeCc2ThinkMs({ thinkMs: parameters.thinkMs, stepFrames: interval }) }, type));
           const payload = { sessionKey, type, engine: { botType: type, engineId: type },
-            request: withRgDiagnostics(session, id, createChampionInputRequest(championVisibleState(decision, parameters.queueDepth),
+            request: withRootValues(session, id, createChampionInputRequest(championVisibleState(decision, parameters.queueDepth),
               { requestId: `f14-input-${++session.f14Requests}`, profile, queueDepth: parameters.queueDepth,
                 ...(publicBagState(id) ? { bagState: 'public-below-14', publicQueue: [initial.decision.pieces.current,
                   ...initial.decision.pieces.known].filter(piece => piece != null) } : {}) })),
@@ -1204,9 +1212,11 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           assertF14CoreResponse(payload.request, decided, { allowQueuePrefix: inputQueuePrefixHit ? retainedPrefix : 0 });
           championDecisionAudit?.(id, { request: payload.request, response: decided, source: !usedRerank ? 'fresh' : speculationHit ? 'speculation' : 'rerank' });
           let rgResult = null, rgNext = decided, rootChildValues = null;
-          if (session.rg[id] && decided.status === 'move') {
+          if (asksRootValues(session, id) && decided.status === 'move') {
             rootChildValues = !usedRerank ? decided.diagnostics?.rootChildValues ?? null
               : speculationHit ? (await speculated.response)?.diagnostics?.rootChildValues ?? null : previousRoot;
+          }
+          if (session.rg[id] && decided.status === 'move') {
             const rgStarted = now();
             try { rgResult = await session.rg[id].apply(payload.request, decided, rootChildValues, ...(threat === undefined ? [] : [threat])); }
             catch (error) {
@@ -1239,6 +1249,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
               }), rgResult),
               queuePrefix: inputQueuePrefixHit ? retainedPrefix : 0,
               rootChildValues,
+              evaluation: { ...at, value: searchScore(rootChildValues) },
               // What this piece's speculative RG guesses the next piece's incoming rows from.
               ...(session.rg[id] ? { rgBasis: { request: payload.request, placement: rgNext.selectedPlacement ?? null } } : {}),
               // The core's spin witness for its selected move (RG's resolved
@@ -1278,6 +1289,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
       // the piece for as long as the rows keep changing.
       if (!equal(nativeInputStateWithoutIncoming(proposed.state), nativeInputStateWithoutIncoming(latestState))) return;
       session.proposals[id] = proposed;
+      session.evaluations.put(id, proposed.evaluation);
       if (proposed.status === 'no-input') {
         session.diagnostics[id].noInputResponses++;
         return;
@@ -1415,6 +1427,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
         garbageCleared: player.stats.garbage.cleared };
       return { ...player, type: session.types[player.id], preLockPreview: null,
         inputExecution: structuredClone(session.diagnostics[player.id]),
+        evaluation: session.evaluations.view(player.id, { asked: Boolean(session.rg[player.id]) }),
         // Consumed TTRM events against the per-player budget (MAX_TTRM_EVENTS_PER_PLAYER).
         executedEvents: typeof session.round.executedEventCount === 'function' ? session.round.executedEventCount(player.id) : null,
         stats, score: null, combo: Math.max(0, player.stats.combo + 1), b2b: Math.max(0, player.stats.b2b + 1),

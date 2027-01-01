@@ -40,6 +40,7 @@ import { matchOutcome, normalizeBotMatchOptions, ppsForCc2Parameters } from "./b
 import { realtimeCc2ThinkMs } from "./bot-match-options.mjs";
 import { runBotProposals } from "./bot-proposal-runner.mjs";
 import { createLiveMatchMutationQueue } from "./live-match-mutation.mjs";
+import { askWithRootValues, createMatchEvaluations, searchScore } from "./match-evaluation.mjs";
 import { createMatchRgCb, matchRgCbSides } from "./match-rg-cb.mjs";
 import { createRgPoolKeeper } from "./rg-pool-keeper.mjs";
 import { realtimeDeadlineDelayMs, realtimeScheduledLockFrame } from "./realtime-match-pacing.mjs";
@@ -256,7 +257,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         }),
       });
       session = {
-        types: { left, right }, humanSide, botParameters, config, rgCb, ttrmCompatible, queueModel, invalidated: false, turnMatch, toppedOut: [],
+        types: { left, right }, humanSide, botParameters, config, rgCb, evaluations: createMatchEvaluations({ types, graph: body.evaluationGraph === true }), ttrmCompatible, queueModel, invalidated: false, turnMatch, toppedOut: [],
         handicap: handicapStart?.record ?? { id: HANDICAP_GARBAGE_ID, enabled: false },
         mutations: createLiveMatchMutationQueue(), inFlightStep: null,
         queueSeeds: { left: scenario.bagSeed, right: scenario.bagSeed }, match, recording: createMatchRecording({
@@ -430,7 +431,10 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         commitMatchLocks(activeSession, submissions, { advance: { scheduledLockFrame },
           penalty: humanTurn?.penalty ?? null, heldOut: humanTurn?.heldOut === true ? activeSession.humanSide : null });
         const locked = activeSession.match !== before;
-        if (locked) activeSession.lastSubmissions = submissions;
+        if (locked) {
+          activeSession.lastSubmissions = submissions;
+          for (const { botId, evaluation } of proposals) activeSession.evaluations.put(botId, evaluation);
+        }
         finalize(activeSession);
         const view = matchView(activeSession, locked ? before : null);
         if (view.outcome.complete) cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] });
@@ -572,8 +576,9 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     try {
       if (isF14CoreType(type)) {
         const decision = await decideChampion(bot.id, canonicalState, gui,
-          championMatchParameters(activeSession, bot.id, dueCount), type, { rgCb: activeSession.rgCb });
-        return { botId: bot.id, type, moves: [decision.response.selectedMove], publicDecision: decision, searchedState: bot.state };
+          championMatchParameters(activeSession, bot.id, dueCount), type, { rgCb: activeSession.rgCb, graph: activeSession.evaluations.asking(bot.id) });
+        return { botId: bot.id, type, moves: [decision.response.selectedMove], publicDecision: decision, searchedState: bot.state,
+          evaluation: { turn: bot.stats.turns + 1, frame: preparedMatch.clock.logicalFrame, value: searchScore(decision.rootChildValues) } };
       }
       proposal = await cc2Runtime.propose({ sessionKey: bot.id, engine: type, state,
         ...cc2MatchSearchBudget(activeSession, bot.id, dueCount) });
@@ -659,7 +664,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     );
   }
 
-  async function decideChampion(sessionKey, state, gui, parameters, type, { rootChildValues = false, closeBetween = false, rgCb = null } = {}) {
+  async function decideChampion(sessionKey, state, gui, parameters, type, { rootChildValues = false, closeBetween = false, rgCb = null, graph = null } = {}) {
     if (typeof cc2Runtime?.decideF14 !== "function") throw new Error("CC2 F14 WASM decision is unavailable");
     const request = createChampionRequest(state, parameters, {
       requestId: `f14-wasm-${++publicRequestSequence}`,
@@ -673,11 +678,11 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       return cc2Runtime.decideF14({ sessionKey, type, engine: publicEngine(type), request: sent, profile: request.execution });
     };
     if (rgCb?.has(sessionKey) === true) {
-      return { request, ...await rgCb.decide(sessionKey, { state, gui, request, parameters, type, ask: decide }), rootChildValues: null };
+      return { request, ...await rgCb.decide(sessionKey, { state, gui, request, parameters, type, ask: decide, graph }) };
     }
     const decided = rootChildValues
       ? await decideWithRootChildValues(decide, request)
-      : { response: await decide(request), rootChildValues: null };
+      : graph !== null ? await askWithRootValues(decide, request, graph) : { response: await decide(request), rootChildValues: null };
     const resolved = resolveChampionDecision({ state, gui, request, response: decided.response, parameters, type });
     return { request, response: decided.response, resolved, rootChildValues: decided.rootChildValues };
   }
@@ -769,6 +774,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         outgoing: last?.result?.transition?.cancelResult?.outgoingAfterCancel ?? 0, score: last?.score ?? null, move: last?.move ?? null,
         stats: bot.stats, metrics: calculatePlayerMetrics({ pieces: bot.stats.turns, attack: bot.stats.attack, garbageCleared: bot.stats.garbageCleared, elapsedFrames: activeSession.match.clock.logicalFrame }),
         lastWasClear: bot.state.movement.lastWasClear, toppedOut: activeSession.toppedOut.includes(bot.id),
+        evaluation: activeSession.evaluations.view(bot.id, { asked: activeSession.rgCb?.asks(bot.id) === true }),
         ...(activeSession.rgCb?.has(bot.id) ? { rg: activeSession.rgCb.counts(bot.id) } : {}) };
     });
     const outcome = activeSession.forcedOutcome ??

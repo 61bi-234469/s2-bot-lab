@@ -48,6 +48,7 @@ export const CONTROL_PREFERENCE_IDS = Object.freeze([
 export const TOGGLE_PREFERENCE_IDS = Object.freeze([
   "match-metrics-panel",
   "match-metrics-match",
+  "match-metrics-graph",
   "replay-metrics-panel",
   "match-fair-comparison",
   "match-pre-lock-preview",

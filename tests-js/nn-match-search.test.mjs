@@ -7,7 +7,7 @@ import test from "node:test";
 import { NN_MATCH_STATUS_EVENT } from "../cc2-gui/nn-analysis.mjs";
 import { MATCH_WORKER, SILENT_LIMIT_MS, createNnMatchBot } from "../cc2-gui/nn-match.mjs";
 import { matching } from "../cc2-gui/nn-worker.mjs";
-import { LEAST_VISITS, armOf, openSearch } from "../src-js/nn-search-bridge.mjs";
+import { LEAST_VISITS, armOf, openSearch, winRateOf } from "../src-js/nn-search-bridge.mjs";
 
 const WASM = "bot/s2-nn-search-wasm/target/wasm32-unknown-unknown/release/s2_nn_search_wasm.wasm";
 const skip = !existsSync(WASM) && "search WASM not built: cargo build --release --target wasm32-unknown-unknown --manifest-path bot/s2-nn-search-wasm/Cargo.toml";
@@ -141,7 +141,7 @@ async function side({ cost = () => 10, during = () => {}, load, rows = 8 } = {})
   return { send, posted, computed, clock, answers: () => posted.filter(({ answer }) => answer !== undefined) };
 }
 const question = (id, i, limits = { visits: 500, ms: null }) => ({ id, request: positions[i], limits });
-const answerOf = (i, answers = expected) => ({ move: answers[i].move, ranking: answers[i].ranking.map(([index]) => index), visits: answers[i].visits, cut: false, backend: "WebGPU" });
+const answerOf = (i, answers = expected) => ({ move: answers[i].move, ranking: answers[i].ranking.map(([index]) => index), winRate: winRateOf(answers[i].ranking), visits: answers[i].visits, cut: false, backend: "WebGPU" });
 
 test("the worker computes every number of rows once before a match, and answers with the move and the order of the others", { skip }, async () => {
   const { send, posted, computed, clock } = await side();

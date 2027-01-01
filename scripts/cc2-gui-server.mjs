@@ -16,6 +16,7 @@ import { BOT_PARAMETER_DEFINITIONS, defaultBotParameters } from "../src-js/bot-p
 import { isInputBotType } from '../src-js/input-bot-contract.mjs';
 import { createNativeInputRuntime } from '../src-js/native-input-runtime.mjs';
 import { createNodeSpikePool } from './rg-wasm/node-spike-pool.mjs';
+import { askWithRootValues, createMatchEvaluations, searchScore } from '../src-js/match-evaluation.mjs';
 import { createMatchRgCb, matchRgCbSides } from '../src-js/match-rg-cb.mjs';
 import { createRgPoolKeeper } from '../src-js/rg-pool-keeper.mjs';
 import {
@@ -674,6 +675,7 @@ const server = createServer(async (request, response) => {
         queueModel,
         cc2Sessions: new Map(),
         rgCb,
+        evaluations: createMatchEvaluations({ types, graph: body.evaluationGraph === true }),
         inFlightStep: null,
         queueSeeds: { left: scenario.bagSeed, right: scenario.bagSeed },
         match,
@@ -985,6 +987,7 @@ async function runScheduledBots(session, { requestedWallFrame = null, humanTurn 
     }) : null;
     commitMatchLocks(session, submissions, { advance: { scheduledLockFrame },
       penalty: humanTurn?.penalty ?? null, heldOut: humanTurn?.heldOut === true ? session.humanSide : null });
+    if (session.match !== before) for (const { botId, evaluation } of proposals) session.evaluations.put(botId, evaluation);
     const view = session.match === before ? matchView(session) : matchView(session, submissions, before);
     finalizeMatchRecording(session, view.outcome);
     return view;
@@ -1078,16 +1081,16 @@ async function searchForBot(session, match, bot, dueCount) {
         requestId: `gui-${bot.id}-${bot.stats.turns + 1}`, generation: bot.stats.turns + 1, type,
       });
       const ask = (sent) => cc2Session.decideF14({ request: sent, profile: request.execution });
-      const resolved = await matchDecision(session, bot, { gui, request, parameters: champion, type, ask });
-      return { botId: bot.id, type, nativeResolved: resolved, searchedState: bot.state,
+      const { resolved, evaluation } = await matchDecision(session, match, bot, { gui, request, parameters: champion, type, ask });
+      return { botId: bot.id, type, nativeResolved: resolved, searchedState: bot.state, evaluation,
         proposalResult: successfulProposal({ diagnostics: { botId: bot.id, engineType: type }, latencyMs: performance.now() - searchStartedAt }) };
     }
     if (engine.f14Compat) {
       const request = createChampionRequest(bot.state, nativeChampionParameters(parameters), {
         requestId: `gui-${bot.id}-${bot.stats.turns + 1}`, generation: bot.stats.turns + 1, type,
       });
-      const resolved = await matchDecision(session, bot, { gui, request, parameters, type, ask: (sent) => cc2Session.decide({ request: sent }) });
-      return { botId: bot.id, type, nativeResolved: resolved, searchedState: bot.state,
+      const { resolved, evaluation } = await matchDecision(session, match, bot, { gui, request, parameters, type, ask: (sent) => cc2Session.decide({ request: sent }) });
+      return { botId: bot.id, type, nativeResolved: resolved, searchedState: bot.state, evaluation,
         proposalResult: successfulProposal({ diagnostics: { botId: bot.id, engineType: type }, latencyMs: performance.now() - searchStartedAt }) };
     }
     cc2 = await cc2Session.suggest({
@@ -1133,12 +1136,17 @@ async function searchForBot(session, match, bot, dueCount) {
   };
 }
 
-/** The verified move of an F14-core bot: the core's own, or on a side with RG-CB (EXPERIMENTAL) ON the one its rule plays. */
-async function matchDecision(session, bot, { gui, request, parameters, type, ask }) {
+/** The verified move of an F14-core bot: the core's own, or on a side with RG-CB (EXPERIMENTAL) ON the one its rule plays.
+ * `evaluation` is the core's own of the position, for the view once the move is locked. */
+async function matchDecision(session, match, bot, { gui, request, parameters, type, ask }) {
+  const graph = session.evaluations.asking(bot.id), position = { state: bot.state, gui, request, parameters, type };
+  const evaluationOf = (rootChildValues) => ({ turn: bot.stats.turns + 1, frame: match.clock.logicalFrame, value: searchScore(rootChildValues) });
   if (session.rgCb?.has(bot.id) === true) {
-    return (await session.rgCb.decide(bot.id, { state: bot.state, gui, request, parameters, type, ask })).resolved;
+    const { resolved, rootChildValues } = await session.rgCb.decide(bot.id, { ...position, ask, graph });
+    return { resolved, evaluation: evaluationOf(rootChildValues) };
   }
-  return resolveChampionDecision({ state: bot.state, gui, request, response: await ask(request), parameters, type });
+  const { response, rootChildValues } = graph === null ? { response: await ask(request), rootChildValues: null } : await askWithRootValues(ask, request, graph);
+  return { resolved: resolveChampionDecision({ ...position, response }), evaluation: evaluationOf(rootChildValues) };
 }
 
 /** Turns a searched proposal into a submission against the current position, or into the forfeit of `s2-simple` without a placement. */
@@ -1550,6 +1558,7 @@ function matchView(session, submissions = [], preLockMatch = null) {
       }),
       lastWasClear: bot.state.movement.lastWasClear,
       toppedOut: session.toppedOut.includes(bot.id),
+      evaluation: session.evaluations?.view(bot.id, { asked: session.rgCb?.asks(bot.id) === true }) ?? null,
       ...(session.rgCb?.has(bot.id) ? { rg: session.rgCb.counts(bot.id) } : {}),
     };
   });

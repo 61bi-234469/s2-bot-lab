@@ -15,6 +15,7 @@ import {
   setMatchClockRunning,
   synchronizeMatchClock,
 } from "./match-clock.mjs";
+import { mergePoints, renderEvaluationGraph, renderIdleEvaluationGraph } from "./evaluation-graph.mjs";
 import { calculatePlayerMetrics, formatGameClock, playerStats, sumPlayerStats } from "./player-metrics.mjs";
 import { buildMatchReport, createRoundRecord } from "./match-report.mjs";
 import { INPUT_ACTION_SOUND_CUES, createSoundPlayer, matchSoundCues } from "./sound-effects.mjs";
@@ -273,6 +274,11 @@ let matchStartInFlight = null;
 let humanMatchRestartInFlight = null;
 let lastStartedMatchSeed = null;
 let matchSeries = null;
+/* The evaluations of the round on the boards, by side: a view brings only the last of them. */
+let matchEvaluations = { left: null, right: null };
+/* What the graph was drawn from: it is drawn again when a point or the width is new, and not with every view. */
+let matchEvaluationDrawn = null;
+let matchEvaluationWidth = 0;
 let matchRoundStatus = "";
 let matchRoundFinalization = null;
 let matchSaveInFlight = false;
@@ -345,6 +351,7 @@ const sound = createSoundPlayer();
 
 applyStoredPreferences();
 renderMatchDetailScope();
+renderMatchDetailForm();
 syncSoundControls();
 render();
 initReplayView({ onAnalyze: openReplayPositionInAnalysis, onOpenRecent: openMatchReplay, shortName: shortBotLabel });
@@ -424,6 +431,18 @@ elements["match-open-replay"].addEventListener("click", () => {
 for (const [id, match] of [["match-metrics-round-button", false], ["match-metrics-match-button", true]]) {
   elements[id].addEventListener("click", () => selectMatchDetailScope(match));
 }
+for (const [id, graph] of [["match-metrics-figures-button", false], ["match-metrics-graph-button", true]]) {
+  elements[id].addEventListener("click", () => {
+    elements["match-metrics-graph"].checked = graph;
+    renderMatchDetailForm();
+    savePreferences();
+  });
+}
+// Also when the panel opens or the graph is chosen: it has no width before.
+new ResizeObserver(([{ contentRect }]) => {
+  matchEvaluationWidth = Math.floor(contentRect.width);
+  renderMatchEvaluation();
+}).observe(elements["match-evaluation-graph"]);
 elements["match-unlimited-turns"].addEventListener("change", syncMaxTurnsControl);
 elements["match-random-seed"].addEventListener("change", () => syncRandomSeedControl());
 elements["match-stall-lock"].addEventListener("change", () => {
@@ -2956,6 +2975,8 @@ async function openSeriesGame() {
       seed,
       maxTurns: config.maxTurns,
       firstTo: config.firstTo,
+      // Not in the config, which is saved with the match: this is about the screen alone.
+      ...(elements["match-metrics-graph"].checked ? { evaluationGraph: true } : {}),
     }),
   });
   const body = await response.json();
@@ -3000,6 +3021,7 @@ async function openSeriesGame() {
     startHumanGame(body);
   }
   elements["match-step"].disabled = true;
+  matchEvaluations = { left: null, right: null };
   matchSeries.roundOpen = true;
   renderMatch(body);
   return { generation, body, inputMode };
@@ -3866,6 +3888,7 @@ async function resetMatch({ restartCurrentGame = false, rerollRandomSeed = false
   matchComputeLimited = false;
   paintMatchClock(performance.now());
   clearMatchArena();
+  renderMatchEvaluation();
   renderMatchSummary();
   renderMatchSaveButton();
   setMatchExportMessage(null, "");
@@ -4949,8 +4972,17 @@ function randomUint32Except(excluded) {
   return Number.isSafeInteger(excluded) && value === excluded ? (value + 1) >>> 0 : value;
 }
 
+/* The points of a view join those of its round before the paints are merged: a view that is never painted has its points too. */
+function keepEvaluations(view) {
+  for (const { id, evaluation = null } of view.bots) {
+    matchEvaluations[id] = evaluation === null ? null
+      : { ...evaluation, points: mergePoints(matchEvaluations[id]?.points ?? [], evaluation.points) };
+  }
+}
+
 function acceptMatchView(view) {
   lastMatchView = view;
+  keepEvaluations(view);
   /* A match a human is playing keeps one free-running clock from the moment it
      started: that clock is what their own lock frames are read from, so it must
      not be pulled back to the last confirmed lock or held at the opponent's
@@ -5035,6 +5067,7 @@ function paintMatchView(view) {
     renderGarbageGauge(elements[`match-${side}-gauge`], bot.garbage.packets, `${side} bot`);
     renderMatchMetrics(side, bot.metrics, bot.stats.turns);
   }
+  renderMatchEvaluation();
   renderTurnIndicator();
   renderMatchSaveButton();
 }
@@ -5123,6 +5156,34 @@ function renderMatchDetailScope() {
   for (const side of BOT_SIDES) {
     renderMatchDetails(side, lastMatchView?.bots.find(({ id }) => id === side)?.metrics ?? EMPTY_MATCH_METRICS);
   }
+}
+
+/* 数値 / 評価グラフ. The graph is that of one round, so ラウンド / マッチ is away with the figures. */
+function renderMatchDetailForm() {
+  const graph = elements["match-metrics-graph"].checked;
+  elements["match-metrics-figures-button"].setAttribute("aria-pressed", String(!graph));
+  elements["match-metrics-graph-button"].setAttribute("aria-pressed", String(graph));
+  elements["match-metrics-scope"].hidden = graph;
+  elements["match-metrics-figures"].hidden = graph;
+  elements["match-evaluation-graph"].hidden = !graph;
+}
+
+function renderMatchEvaluation() {
+  const container = elements["match-evaluation-graph"], width = matchEvaluationWidth;
+  if (width === 0) return;
+  if (lastMatchView === null) {
+    matchEvaluationDrawn = null;
+    renderIdleEvaluationGraph(container);
+    return;
+  }
+  const sides = Object.fromEntries(BOT_SIDES.map((side) => {
+    const evaluation = matchEvaluations[side], { type } = lastMatchView.bots.find(({ id }) => id === side);
+    return [side, { name: shortBotLabel(botLabelFor(type)), unit: null, scale: null, missing: null, points: [], ...evaluation }];
+  }));
+  const drawn = JSON.stringify([width, matchGeneration, BOT_SIDES.map((side) => { const { points, ...rest } = sides[side]; return [rest, points.length, points.at(-1)]; })]);
+  if (drawn === matchEvaluationDrawn) return;
+  matchEvaluationDrawn = drawn;
+  renderEvaluationGraph(container, { sides, width, round: matchGeneration, narrow: matchMedia("(max-width: 720px)").matches });
 }
 
 function render() {

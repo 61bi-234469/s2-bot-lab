@@ -4,7 +4,7 @@
    A worker started under the name MATCH_WORKER plays one side of real-time matches (`matching`), any other one answers the
    analysis (`answering`): they are never the same worker. */
 import { ROW, agreeing, gpuNetworkOf, networkOf, rowsOf } from "../src-js/nn-network-rows.mjs";
-import { SETTINGS, SMALL, openSearch } from "../src-js/nn-search-bridge.mjs";
+import { SETTINGS, SMALL, openSearch, winRateOf } from "../src-js/nn-search-bridge.mjs";
 import { MATCH_WORKER } from "./nn-match.mjs";
 
 const THREADS = 4;
@@ -59,7 +59,7 @@ export function matching({ load, post, turn, now = () => performance.now() }) {
     const answer = await live.stopped() ? { cancelled: true } : await search(request, network, live, rows);
     asked.delete(id);
     if (answer.cancelled || answer.cannotHandle) { post({ id, answer }); return; }
-    post({ id, answer: { move: answer.move, ranking: answer.ranking.map(([index]) => index), visits: answer.visits, cut: answer.cut, ms: answer.ms.total, backend } });
+    post({ id, answer: { move: answer.move, ranking: answer.ranking.map(([index]) => index), winRate: winRateOf(answer.ranking), visits: answer.visits, cut: answer.cut, ms: answer.ms.total, backend } });
   }
   async function warm() {
     parts ??= load((loading) => post({ loading }));

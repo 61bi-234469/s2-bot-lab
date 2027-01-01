@@ -447,13 +447,19 @@
         <p class="key-line" id="match-key-line"></p>
         <details class="metrics-panel" id="match-metrics-panel">
           <summary>詳細指標
-            <span class="metrics-scope" role="group" aria-label="詳細指標の範囲">
+            <span class="metrics-scope" role="group" aria-label="詳細指標の表示">
+              <button id="match-metrics-figures-button" type="button" aria-pressed="true" title="17個の数値を表示します">数値</button>
+              <button id="match-metrics-graph-button" type="button" aria-pressed="false" title="bot 自身の評価（Nold Nlear は勝率、Sold Slear はスコア）を折れ線で表示します">評価グラフ</button>
+            </span>
+            <span class="metrics-scope" id="match-metrics-scope" role="group" aria-label="詳細指標の範囲">
               <button id="match-metrics-round-button" type="button" aria-pressed="true" title="いまのラウンドだけの値を表示します">ラウンド</button>
               <button id="match-metrics-match-button" type="button" aria-pressed="false" title="終わったラウンドと進行中のラウンドを合わせた値を表示します">マッチ</button>
             </span>
           </summary>
           <input id="match-metrics-match" type="checkbox" hidden>
-          <div class="metrics-pair">
+          <input id="match-metrics-graph" type="checkbox" hidden>
+          <div class="evaluation-graph" id="match-evaluation-graph" hidden></div>
+          <div class="metrics-pair" id="match-metrics-figures">
             <div>
               <p><span id="match-left-metrics-name">LEFT</span> <small id="match-left-metrics-rounds"></small></p>
               <dl class="match-metrics" id="match-left-metrics" aria-label="LEFT の詳細指標"></dl>

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { mergePoints } from '../cc2-gui/evaluation-graph.mjs';
 import { createInputExecutionRound } from '../src-js/input-execution-round.mjs';
 import { buildExecutedInputTtrm } from '../src-js/replay/bot-match-ttrm-export.mjs';
 import { parseTtrm } from '../src-js/replay/ttrm-parser.mjs';
@@ -496,7 +497,7 @@ function paintHarness() {
     sound: { play() { return false; } }, matchSoundCues: () => [],
     lastMatchView: null, matchPaintView: null, matchPaintRequested: false,
     matchGeneration: 1, matchComputeLimited: false, matchRoundStatus: "",
-    human: null, matchClock: {},
+    human: null, matchClock: {}, mergePoints, matchEvaluations: { left: null, right: null },
     inputModeActive: () => true,
     performance: { now: () => 0 },
     synchronizeMatchClock: (_clock, elapsedMs) => ({ elapsedMs }),
@@ -504,7 +505,7 @@ function paintHarness() {
     requestAnimationFrame: (fn) => { raf.push(fn); return raf.length; },
     paintMatchView: (view) => { painted.push(view); },
   });
-  for (const name of ['acceptMatchView', 'cancelMatchPaint', 'flushMatchPaint', 'requestMatchPaint', 'renderMatch']) {
+  for (const name of ['keepEvaluations', 'acceptMatchView', 'cancelMatchPaint', 'flushMatchPaint', 'requestMatchPaint', 'renderMatch']) {
     const match = source.match(new RegExp(`(?:async )?function ${name}\\([\\s\\S]*?^}`, 'm'));
     assert.ok(match, name);
     vm.runInContext(match[0], context);
@@ -516,8 +517,9 @@ function paintHarness() {
 
 test('renderMatch accepts the confirmed view before the paint callback', () => {
   const app = paintHarness();
-  const first = { turnNumber: 1, clock: { logicalFrame: 4 }, metricElapsedMs: 80 };
-  const second = { turnNumber: 1, clock: { logicalFrame: 5 }, metricElapsedMs: 100 };
+  const bots = (...points) => [{ id: 'left' }, { id: 'right', evaluation: { unit: 'score', scale: 'a', missing: null, points } }];
+  const first = { turnNumber: 1, clock: { logicalFrame: 4 }, metricElapsedMs: 80, bots: bots([1, 0, -5]) };
+  const second = { turnNumber: 1, clock: { logicalFrame: 5 }, metricElapsedMs: 100, bots: bots([2, 4, -6]) };
   app.renderMatch(first);
   assert.equal(app.lastMatchView, first);
   assert.equal(app.painted.length, 0);
@@ -528,18 +530,20 @@ test('renderMatch accepts the confirmed view before the paint callback', () => {
   assert.equal(app.raf.length, 1);
   app.raf[0]();
   assert.deepEqual(app.painted, [second]);
+  // The view that was never painted has left its point of the evaluation graph.
+  assert.deepEqual(JSON.parse(JSON.stringify(app.matchEvaluations)), { left: null, right: { ...second.bots[1].evaluation, points: [[1, 0, -5], [2, 4, -6]] } });
 });
 
 test('a hidden document paints immediately and RESET drops a pending paint', () => {
   const app = paintHarness();
   app.document.hidden = true;
-  const view = { turnNumber: 2, clock: { logicalFrame: 8 } };
+  const view = { turnNumber: 2, clock: { logicalFrame: 8 }, bots: [] };
   app.renderMatch(view);
   assert.equal(app.lastMatchView, view);
   assert.deepEqual(app.painted, [view]);
   app.document.hidden = false;
   app.painted.length = 0;
-  app.renderMatch({ turnNumber: 2, clock: { logicalFrame: 9 } });
+  app.renderMatch({ turnNumber: 2, clock: { logicalFrame: 9 }, bots: [] });
   app.cancelMatchPaint();
   app.matchGeneration += 1;
   if (app.raf[0]) app.raf[0]();
@@ -787,12 +791,13 @@ test('NO GRAVITY enters the series, the start request and the stored preferences
     assert.ok(at >= 0, name);
     return source.slice(at, source.indexOf('\n}\n', at) + 3);
   };
-  const run = async (on) => {
+  const run = async (on, graph = false) => {
     const ids = ['left-bot', 'right-bot', 'match-seed', 'match-random-seed', 'match-unlimited-turns', 'match-pre-lock-preview', 'match-status',
-      'match-time-progression', 'match-no-gravity'];
+      'match-time-progression', 'match-no-gravity', 'match-metrics-graph'];
     const elements = Object.fromEntries(ids.map(id => [id, { value: '1', checked: false }]));
     elements['match-time-progression'].checked = true;
     elements['match-no-gravity'].checked = on;
+    elements['match-metrics-graph'].checked = graph;
     const sent = [], stored = [];
     const app = vm.createContext({ elements, structuredClone, matchGeneration: 0, matchSeries: null, lastStartedMatchSeed: null, INPUT_MATCH_ENDPOINT: '/api/input-match',
       botParameters: { left: { 1: {} }, right: { 1: {} } }, humanControls: {}, mode: 'match', normalAnalysisBot: null, localStorage: { setItem: (_, text) => stored.push(JSON.parse(text)) },
@@ -812,6 +817,9 @@ test('NO GRAVITY enters the series, the start request and the stored preferences
   }
   assert.deepEqual(off.toggles, { 'match-time-progression': true });
   assert.deepEqual(on.toggles, { 'match-time-progression': true, 'match-no-gravity': true });
+  // The evaluation graph on the screen is said in the start request alone: the config is saved with the match.
+  const graph = await run(false, true);
+  assert.deepEqual([graph.config, graph.body], [off.config, { ...off.body, evaluationGraph: true }]);
 });
 
 test('NO GRAVITY is greyed in the legacy path and in a turn match', () => {
