@@ -167,6 +167,14 @@ test("the persisted schema covers every mode, both sides and no duplicate contro
   assert.equal(new Set(ids).size, ids.length);
 });
 
+test("NO GRAVITY is remembered while ON, and a document without it leaves the control at its default", () => {
+  assert.ok(TOGGLE_PREFERENCE_IDS.includes("match-no-gravity"));
+  const read = (toggles) => sanitizePreferences(JSON.parse(JSON.stringify({ toggles })), normalizeBotParameters).toggles;
+  assert.deepEqual(read({ "match-no-gravity": true }), { "match-no-gravity": true });
+  assert.deepEqual(read({ "match-time-progression": false }), { "match-time-progression": false });
+  assert.deepEqual(read({ "match-no-gravity": "on" }), {});
+});
+
 test("the 1P match-rule controls keep their preference ids", () => {
   const stored = sanitizePreferences({
     controls: { "match-turn-order": "human-first", "match-stall-lock-pps": "2.5", "match-stall-lock-penalty": "forced-lock" },

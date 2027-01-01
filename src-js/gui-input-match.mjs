@@ -425,6 +425,11 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           // stays inside the exportable profile.
           const timeProgression = body.timeProgression ?? true;
           if (typeof timeProgression !== 'boolean') throw new Error('invalid TIME PROGRESSION setting');
+          // NO GRAVITY sends `false`: no piece falls or locks by itself on either side. A turn match is played so anyway,
+          // and its own record already says it.
+          const requestedGravity = body.naturalGravity === undefined ? true : body.naturalGravity;
+          if (typeof requestedGravity !== 'boolean') throw new Error('invalid NO GRAVITY setting');
+          const naturalGravity = requestedGravity && !turnMatch.enabled;
           if (IDS.some(id => types[id] !== 'human' && (parameters[id].queueDepth < INPUT_QUEUE_DEPTH_MINIMUM || parameters[id].queueDepth > INPUT_QUEUE_DEPTH_MAXIMUM))) throw new Error(`TTRM INPUT supports QUEUE DEPTH ${INPUT_QUEUE_DEPTH_MINIMUM}-${INPUT_QUEUE_DEPTH_MAXIMUM} (current + 1 to ${INPUT_EXECUTION_PROFILE.publicNextMaximum} NEXT)`);
           if (body.maxTurns != null && (!Number.isSafeInteger(body.maxTurns) || body.maxTurns < 1 || body.maxTurns > 10000)) throw new Error('invalid MAX TURNS');
           if (current) current.closed = true;
@@ -519,8 +524,9 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             bandPools: Object.fromEntries(IDS.filter(id => id in unbanded && rg[id] !== null).map(id => [id, spikes[id]])),
             // A turn match removes natural gravity: the piece then waits where
             // the player leaves it and only a hard drop locks it, which is the
-            // movement contract a turn needs on this 60 Hz route too.
-            round: createInputExecutionRound({ seed: body.seed, ...(rightSeedXor === null ? {} : { seedById: { left: body.seed, right: (body.seed ^ rightSeedXor) >>> 0 } }), timeProgression, naturalGravity: !turnMatch.enabled,
+            // movement contract a turn needs on this 60 Hz route too. NO
+            // GRAVITY asks for the same descent rule and keeps the pace.
+            round: createInputExecutionRound({ seed: body.seed, ...(rightSeedXor === null ? {} : { seedById: { left: body.seed, right: (body.seed ^ rightSeedXor) >>> 0 } }), timeProgression, naturalGravity,
               stallPenaltyForgivenessId: stallPenalty.enabled && stallPenalty.penalty === 'penalty-line' ? 'left' : null,
               initialGarbageById: { ...initialGarbageById, ...(handicapTerrain === null ? {} : { [humanSide]: handicapGarbageCells(handicapTerrain) }) },
               handlingById: types.left === 'human' ? { left: humanEngineHandling(body.humanControls) } : {} }), closed: false, failure: null,
@@ -567,6 +573,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
               ? { id: HANDICAP_GARBAGE_ID, enabled: false }
               : handicapRecord({ seed: body.seed, columnHeights: handicapTerrain, appliedTo: humanSide }),
             config: { seed: body.seed, firstTo: body.firstTo ?? 1, fairComparison: false, timeProgression,
+              // Present only while NO GRAVITY applies.
+              ...(requestedGravity || turnMatch.enabled ? {} : { naturalGravity: false }),
               maxTurns: body.maxTurns ?? null, stallLock: stallPenalty,
               turnMatch: { ...turnMatch },
               handicap: { id: HANDICAP_GARBAGE_ID, enabled: handicap.enabled } } };
@@ -653,7 +661,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
               adopt(session, id);
               const plan = session.plans[id];
               if (plan) inputs[id] = plan.events.filter(event => event.frame === frame);
-              else if (turnLockSubstitutesGravity(session, id)) {
+              else if (dropSubstitutesGravity(session, id)) {
                 inputs[id] = ['keydown', 'keyup'].map(type => ({ frame, type, data: { key: 'hardDrop', subframe: 0 } }));
               }
               if (session.incomingWait[id] !== undefined && inputs[id]?.some(event => event.type === 'keydown')) {
@@ -709,7 +717,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                   const parameters = session.parameters[id];
                   // A turn match has no pace: the opponent's lock is what
                   // releases the next one, so no PPS deadline is claimed.
-                  const interval = session.turnMatch.enabled || parameters.ppsEnabled === false ? 0 : 60 / parameters.pps;
+                  const interval = paceInterval(session, id);
                   const due = session.paceDeadline[id] ?? interval;
                   session.paceDeadline[id] = (lock.frame !== paceFrame(due) ? lock.frame : due) + interval;
                   const stats = session.diagnostics[id];
@@ -829,20 +837,35 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     if (stall.penalty === 'forced-lock' && session.round.status === 'active') stall.forcedLockPending = true;
   }
   /* Both no-input outcomes below wait for gravity to lock the piece where it
-     stands. A turn match switches gravity off, so that lock would never come
-     and a bot with no placement left could never top out. On its own turn the
-     piece is hard-dropped instead: the same straight-down resting place a
-     natural lock reaches, only without the wait, so a piece with nowhere to go
-     below the ceiling ends the round exactly as it would with gravity on. */
-  function turnLockSubstitutesGravity(session, id) {
-    if (!session.turnMatch.enabled || session.round.naturalGravity || !turnAllowsLock(session, id) ||
+     stands. A turn match and NO GRAVITY switch gravity off, so that lock would
+     never come and a bot with no placement left could never top out. The piece
+     is hard-dropped instead, on the bot's own turn or, under NO GRAVITY, at the
+     piece's PPS deadline (at once with PPS off): the same straight-down resting
+     place a natural lock reaches, so a piece with nowhere to go below the
+     ceiling ends the round exactly as it would with gravity on. */
+  function dropSubstitutesGravity(session, id) {
+    if (session.round.naturalGravity || !turnAllowsLock(session, id) ||
         session.jobs[id] || session.ready[id]) return false;
+    const proposed = session.proposals[id];
+    if (!session.pathWaits[id] && proposed?.status !== 'no-input') return false;
+    const turn = session.turnMatch.enabled;
+    if (!turn && session.round.frame < (session.paceTarget[id] ?? nominalDueFrame(session, id))) return false;
     const latest = session.round.publicState(id);
     const identity = pieceIdentity(latest);
     if (session.pathWaits[id] && equal(session.pathWaits[id], identity)) return true;
-    const proposed = session.proposals[id];
+    // Under NO GRAVITY the same piece is enough: incoming rows alone make no placement possible, and waiting for an
+    // answer on the present ones would hold the piece past its deadline for as long as rows keep arriving.
     return proposed?.status === 'no-input' && equal(proposed.identity, identity) &&
-      equal(proposed.state, nativeInputState(latest.decision, session.parameters[id], session.types[id]));
+      (!turn || equal(proposed.state, nativeInputState(latest.decision, session.parameters[id], session.types[id])));
+  }
+  /** Frames between two locks at the side's PPS LIMIT; 0 without a pace (PPS off, or a turn match). */
+  function paceInterval(session, id) {
+    const parameters = session.parameters[id];
+    return session.turnMatch.enabled || parameters.ppsEnabled === false ? 0 : 60 / parameters.pps;
+  }
+  /** The frame the side's PPS LIMIT lets its present piece lock at, before CRISIS PACE moves it. */
+  function nominalDueFrame(session, id) {
+    return paceFrame(session.paceDeadline[id] ?? paceInterval(session, id));
   }
   function dropStaleIncomingPlan(session, id, incoming, frame) {
     const ready = session.ready[id];
@@ -1022,10 +1045,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     }
     const type = session.types[id];
     const parameters = session.parameters[id];
-    const interval = session.turnMatch.enabled || parameters.ppsEnabled === false ? 0 : 60 / parameters.pps;
-    let dueFrame = session.turnMatch.enabled
-      ? session.round.frame
-      : paceFrame(session.paceDeadline[id] ?? interval);
+    const interval = paceInterval(session, id);
+    let dueFrame = session.turnMatch.enabled ? session.round.frame : nominalDueFrame(session, id);
     // CRISIS PACE moves the frame this piece aims to lock at, from the board and incoming rows it is decided on.
     if (session.crisisPace[id]) {
       dueFrame = crisisPaceDueFrame({ nominalFrame: dueFrame, interval, bank: session.paceBank[id] ?? 0,

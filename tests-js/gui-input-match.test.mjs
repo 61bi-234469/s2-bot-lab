@@ -1658,3 +1658,151 @@ test(`crisis pace ${label}: the frames the champion locks at`, async t => {
   assert.equal(stats.pacedLocks, 3);
   await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
 });
+
+// NO GRAVITY (`naturalGravity: false` in the start body): no piece of either side falls or locks by itself.
+const noGravity = { naturalGravity: false };
+/** One frame a step, each worker answer taken before the next; `inputs(frame)` are the player's keys. */
+async function playFrames(handlers, body, frames, { inputs = () => [], until = () => false } = {}) {
+  const start = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: { ...config, ...body } });
+  assert.equal(start.status, 200, JSON.stringify(start.body));
+  let view = start.body;
+  const locks = [];
+  for (let frame = 0; frame < frames && !view.outcome.complete && !until(view); frame++) {
+    const step = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: {
+      sessionId: start.body.sessionId, frame: frame + 1, inputs: inputs(frame) } });
+    assert.equal(step.status, 200, JSON.stringify(step.body));
+    view = step.body;
+    if (view.bots[1].stats.turns > locks.length) locks.push(view.bots[1].lastLock.frame);
+    for (let i = 0; i < 3; i++) await flush();
+  }
+  return { view, locks, sessionId: start.body.sessionId };
+}
+
+test('NO GRAVITY reaches the round: a piece left alone stays, and the record exists only while it applies', async () => {
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: {
+    propose: async () => new Promise(() => {}), resolveInput: () => assert.fail('no proposal is pending'), closeSessions: async () => {} } });
+  const still = await playFrames(handlers, noGravity, 1500);
+  assert.equal(still.view.config.naturalGravity, false);
+  assert.deepEqual(still.view.bots.map(bot => bot.stats.turns), [0, 0]);
+  assert.deepEqual(still.view.turnMatch.enabled, false);
+  assert.equal(still.view.pacing.authority, 'realtime-input');
+  const falling = await playFrames(handlers, {}, 1500);
+  assert.equal(Object.hasOwn(falling.view.config, 'naturalGravity'), false);
+  assert.ok(falling.view.bots.every(bot => bot.stats.turns >= 1), 'the default round still locks by itself');
+  // Sending the default, and a turn match (without gravity anyway), leave the record as it is without the setting.
+  for (const [extra, same] of [[{ naturalGravity: true }, {}], [{ ...noGravity, turnMatch: { enabled: true, order: 'bot-first' } }, { turnMatch: { enabled: true, order: 'bot-first' } }]]) {
+    assert.deepEqual((await playFrames(handlers, extra, 0)).view.config, (await playFrames(handlers, same, 0)).view.config);
+  }
+  const invalid = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: { ...config, naturalGravity: 'off' } });
+  for (const value of [null, 0]) {
+    const refused = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: { ...config, naturalGravity: value } });
+    assert.equal(refused.status, 409);
+    assert.match(refused.body.error, /NO GRAVITY/);
+  }
+  assert.equal(invalid.status, 409);
+  assert.match(invalid.body.error, /NO GRAVITY/);
+});
+
+test('NO GRAVITY: a paced bot locks on its deadlines on a stack where gravity locks it earlier', async () => {
+  // Columns 3-6 are 19 high, so a piece comes out on the stack; the bot places at the open left side.
+  const cells = Array.from({ length: 19 * 4 }, (_, index) => [3 + index % 4, Math.floor(index / 4)]);
+  const play = body => playFrames(createGuiInputMatchHandlers({ now: () => 0, initialGarbageById: { right: cells }, runtime: {
+    propose: async ({ state }) => {
+      const symbol = state.queue[0];
+      const piece = new Tetromino({ symbol: symbol.toLowerCase(), initialRotation: 0, boardHeight: 20, boardWidth: 10 });
+      piece.x = 0;
+      piece.y = 10;
+      piece.y -= Math.min(...piece.absoluteBlocks.map(([, y]) => y));
+      while (piece.absoluteBlocks.some(([x, y]) => state.board[y]?.[x] != null)) piece.y++;
+      return { moves: [canonicalPlacementToGuiMove({ piece: symbol, rotation: 'spawn', x: 0,
+        y: piece.y - (symbol === 'I' ? 3 : symbol === 'O' ? 1 : 2), usedHold: false,
+        rotationEvidence: { lastInputWasRotation: false, kickIndex: null, kickId: null, kickOffset: null } })] };
+    },
+    resolveInput: async payload => resolveInputJob(payload), closeSessions: async () => {} } }),
+  // 0.2 PPS: 300 frames a piece, more than the 120 that one forecast reaches.
+  { ...body, rightParameters: { pps: 0.2 } }, 700, { until: view => view.bots[1].stats.turns >= 2 });
+  const still = await play(noGravity);
+  assert.deepEqual(still.locks, [300, 600]);
+  const stats = still.view.bots[1].inputExecution;
+  assert.deepEqual([stats.plannedLocks, stats.naturalLocks, stats.pacedLocks, stats.deadlineExceededLocks], [2, 0, 2, 0]);
+  const falling = await play({});
+  assert.ok(falling.locks[0] < 300, `gravity locks the same piece early, at frame ${falling.locks[0]}`);
+});
+
+// What leaves a bot without input: CC2's searched empty answer, a path search that ran out of its budget, and the F14
+// core's empty answer, here decided on the rows that are due only by the deadline.
+const noInput = {
+  'a searched empty answer': { runtime: { propose: async () => { throw searchedEmpty(); }, resolveInput: () => assert.fail('nothing to resolve') } },
+  'a path budget that ran out': { runtime: { propose: async ({ state }) => ({ moves: [spawnMove(state)] }),
+    resolveInput: async payload => ({ status: 'not-found', boundary: resolveInputJob(payload).boundary, attempts: [{ status: 'not-found', reason: 'node-budget' }] }) } },
+  'an empty answer of the champion': { right: 'cc2-s2-champion', runtime: { propose: () => assert.fail('the champion never asks a CC2 proposal process'),
+    resolveInput: () => assert.fail('nothing to resolve'),
+    decideF14: async () => ({ status: 'error', reason: 'empty-candidates', profileId: 'f14-leaf-conversion-gated-b/1',
+      diagnostics: { finalOrderPolicyId: 'cc2-rank-order/1' } }) } },
+};
+for (const [label, { right = config.right, runtime }] of Object.entries(noInput))
+test(`NO GRAVITY: after ${label} the piece is hard-dropped at its deadline, and the side tops out and exports`, async t => {
+  const tick = Engine.prototype.tick;
+  let receiver;
+  t.mock.method(Engine.prototype, 'tick', function(events) {
+    if (events.some(event => event.type === 'ige' && event.data.type === 'target' && event.data.data.targets[0] === 1)) receiver = this;
+    // Rows that arrive during the first piece and are due before its deadline.
+    return tick.call(this, right === 'cc2-s2-champion' && this === receiver && this.frame === 5 ? [...events,
+      { frame: 5, type: 'ige', data: { type: 'interaction', data: { type: 'garbage', amt: 2, size: 1, iid: 1, gameid: 1, ackiid: 0 } } },
+      { frame: 5, type: 'ige', data: { type: 'interaction_confirm', data: { type: 'garbage', iid: 1, gameid: 1, frame: 5 } } }] : events);
+  });
+  for (const [parameters, interval] of [[{ pps: 1 }, 60], [{ pps: 7 }, 60 / 7], [{ ppsEnabled: false }, null]]) {
+    const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: { ...runtime, closeSessions: async () => {} } });
+    const played = await playFrames(handlers, { ...noGravity, right,
+      rightParameters: { ...(right === 'cc2-s2-champion' ? { ppsBandAutoEnabled: false } : {}), ...parameters } }, 2000);
+    const { view, locks } = played;
+    assert.equal(view.outcome.complete, true, 'a side with nowhere to go ends the round');
+    assert.equal(view.outcome.winnerBotId, 'left');
+    assert.equal(view.bots[1].inputExecution.plannedLocks, 0);
+    if (interval === null) {
+      locks.forEach((frame, index) => assert.ok(frame - (locks[index - 1] ?? 0) <= 5, `without a pace the drop does not wait: ${locks}`));
+    } else assert.deepEqual(locks, locks.map((_, index) => Math.ceil((index + 1) * interval - 1e-9)));
+    // The injected rows are no part of the consumed log, so only the other rounds can be written.
+    if (right === 'cc2-s2-champion') continue;
+    const saved = await handlers.handle({ method: 'GET', path: '/api/input-match/round' });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    for (const { replay: { options } } of parseTtrm(saved.body.executedTtrm.text).replay.rounds[0]) assert.deepEqual([options.g, options.gincrease], [0, 0]);
+    assert.ok(importedRound(saved).players.every(player => player.verification.matched));
+  }
+});
+
+test('NO GRAVITY: rows that arrive after an empty answer do not hold the piece past its deadline', async t => {
+  const tick = Engine.prototype.tick;
+  let receiver;
+  t.mock.method(Engine.prototype, 'tick', function(events) {
+    if (events.some(event => event.type === 'ige' && event.data.type === 'target' && event.data.data.targets[0] === 1)) receiver = this;
+    return tick.call(this, this === receiver && this.frame === 50 ? [...events,
+      { frame: 50, type: 'ige', data: { type: 'interaction', data: { type: 'garbage', amt: 2, size: 1, iid: 1, gameid: 1, ackiid: 0 } } },
+      { frame: 50, type: 'ige', data: { type: 'interaction_confirm', data: { type: 'garbage', iid: 1, gameid: 1, frame: 50 } } }] : events);
+  });
+  const { right, runtime } = noInput['an empty answer of the champion'];
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: { ...runtime, closeSessions: async () => {} } });
+  const { sessionId } = await playFrames(handlers, { ...noGravity, right, rightParameters: { ppsBandAutoEnabled: false, pps: 1 } }, 1);
+  // One step from before the rows to after the deadline, as on a busy computer: no answer on the new rows can come first.
+  const { body: view } = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId, frame: 61 } });
+  assert.equal(view.bots[1].inputExecution.incomingChanges, 1);
+  assert.equal(view.bots[1].lastLock?.frame, 60);
+});
+
+test('NO GRAVITY: a player round with soft drops is saved with its gravity and opens in REPLAY', async () => {
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, runtime: {
+    propose: async ({ state }) => ({ moves: [spawnMove(state)] }),
+    resolveInput: async payload => resolveInputJob(payload), closeSessions: async () => {} } });
+  const { view } = await playFrames(handlers, { ...noGravity, timeProgression: true, rightParameters: { pps: 1 } }, 2000,
+    { inputs: frame => frame % 20 === 0 ? tap(frame, 'softDrop') : frame % 20 === 10 ? tap(frame, 'hardDrop') : [] });
+  assert.equal(view.outcome.winnerBotId, 'right');
+  const saved = await handlers.handle({ method: 'GET', path: '/api/input-match/round' });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  for (const { replay: { options } } of parseTtrm(saved.body.executedTtrm.text).replay.rounds[0]) {
+    assert.deepEqual([options.g, options.gincrease], [0, 0]);
+    assert.ok(options.garbageincrease > 0, 'TIME PROGRESSION keeps the rise of damage');
+  }
+  const round = importedRound(saved);
+  assert.equal(round.players[0].locks.length, view.bots[0].stats.turns);
+  assert.ok(round.players.every(player => player.verification.matched));
+});

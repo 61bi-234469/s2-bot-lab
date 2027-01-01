@@ -575,7 +575,8 @@ function savePreferences() {
       controls: Object.fromEntries(CONTROL_PREFERENCE_IDS.map((id) =>
         [id, id !== "analysis-bot" ? (analysisOnlyBot(elements[id].value) ? ordinaryMatchBots[id] : elements[id].value)
           : normalAnalysisBot ?? (analysisOnlyBot(elements[id].value) ? ordinaryAnalysisBot : elements[id].value)])),
-      toggles: Object.fromEntries(TOGGLE_PREFERENCE_IDS.map((id) => [id, elements[id].open ?? elements[id].checked])),
+      // NO GRAVITY is stored only while ON, so a document without it reads as before.
+      toggles: Object.fromEntries(TOGGLE_PREFERENCE_IDS.filter((id) => id !== "match-no-gravity" || elements[id].checked).map((id) => [id, elements[id].open ?? elements[id].checked])),
       botParameters,
       humanControls,
       botDefaultsRevision: BOT_DEFAULTS_REVISION,
@@ -2751,6 +2752,7 @@ function createMatchSeries({ excludedRandomSeed = null } = {}) {
       firstTo: readBoundedInteger("match-count", 1, 100),
       preLockPreview: elements["match-pre-lock-preview"].checked,
       timeProgression: timeProgressionSetting(),
+      ...(noGravitySetting() ? { naturalGravity: false } : {}),
       stallLock: stallLockSettings(),
       handicap: handicapSettings(),
       turnMatch: turnMatchSettings(),
@@ -2832,6 +2834,7 @@ async function openSeriesGame() {
       fairComparison: config.fairComparison,
       ...(inputMode ? { ttrmCompatible: true, humanControls: structuredClone(humanControls),
         timeProgression: config.timeProgression !== false,
+        ...(config.naturalGravity === false ? { naturalGravity: false } : {}),
         stallLock: structuredClone(config.stallLock ?? { enabled: false, pps: null, penalty: null }) } : {}),
       turnMatch: structuredClone(config.turnMatch ?? { enabled: false }),
       handicap: structuredClone(config.handicap ?? { enabled: false }),
@@ -4412,7 +4415,7 @@ function matchSeriesWinner() {
 function setMatchSettingsDisabled(disabled) {
   for (const id of [
     "left-bot", "right-bot", "left-bot-settings", "right-bot-settings",
-    "match-fair-comparison", "match-pre-lock-preview", "match-ttrm-compatible", "match-time-progression", "match-seed", "match-max-turns", "match-unlimited-turns", "match-count",
+    "match-fair-comparison", "match-pre-lock-preview", "match-ttrm-compatible", "match-time-progression", "match-no-gravity", "match-seed", "match-max-turns", "match-unlimited-turns", "match-count",
     "match-stall-lock", "match-handicap-garbage", "match-turn-match", "match-turn-order",
     "match-path-ttrm", "match-path-json",
   ]) elements[id].disabled = disabled;
@@ -4442,6 +4445,12 @@ function syncHumanMatchControls(matchSettingsDisabled = false) {
   elements["match-time-progression"].title = inputMode
     ? "観測S2ルールでは、120秒経過後に落下速度が、180秒経過後に火力（ガベージ倍率）が上がり続けます。OFFにするとどちらも開始時の値のままで対局します。"
     : "従来モードはこのEngineを使わないため、この設定は適用されません";
+  const turnMatch = elements["match-turn-match"].checked && playing;
+  elements["match-no-gravity"].disabled = matchSettingsDisabled || !inputMode || turnMatch;
+  elements["match-no-gravity"].title = !inputMode
+    ? "従来モードにはもともと自然落下がないため、この設定は適用されません"
+    : turnMatch ? "ターン勝負はもともと落下を止めて進むため、この設定は適用されません"
+    : "ミノは自分では落ちず、置くまで固定されません。BOTは PPS 制限の時刻に置きます。";
   elements["match-step"].title = inputMode
     ? "TTRM INPUT は固定の実入力プロファイルで1フレームずつ進みます"
     : playing
@@ -4503,6 +4512,13 @@ function renderExecutionScopeNotes() {
       ? "ON：観測S2ルール通り、120秒経過後は落下速度が、180秒経過後は火力（ガベージ倍率）が上がり続けます。"
       : "OFF：落下速度も火力も開始時の値のまま対局します。この設定は .ttrm のオプションに記録され、保存は通常どおり行えます。観測S2ルールの対局ではないため、強度の根拠には使えません。"
     : "「時間で加速」は実時間 .ttrm の対戦だけで使います。固定探索 .json では使いません。";
+  elements["match-no-gravity-note"].textContent = !inputMode
+    ? "「重力なし」は実時間 .ttrm の対戦だけで使います。固定探索 .json にはもともと自然落下がありません。"
+    : elements["match-turn-match"].checked && playing
+      ? "ターン勝負はもともと落下を止めて進むため、「重力なし」は使いません。"
+      : elements["match-no-gravity"].checked
+        ? "ON：ミノは自分では落ちず、置くまで固定されません（両側）。「時間で加速」は火力だけに効きます。この設定は .ttrm のオプションに記録され、保存は通常どおり行えます。観測S2ルールの対局ではないため、強度の根拠には使えません。"
+        : "OFF：ミノは自然に落ち、接地したままだと固定されます。";
   elements["match-legacy-settings"].dataset.inactive = String(inputMode);
   elements["match-legacy-note"].textContent = inputMode
     ? "実時間 .ttrm では使いません（操作中のミノとゴーストをいつも表示します）。"
@@ -4567,6 +4583,7 @@ function matchSettingsStateText(inputMode) {
   if (inputMode) {
     if (ttrmSaveBlockedReason() !== "") parts.unshift(".ttrm 保存不可");
     if (elements["match-time-progression"].checked) parts.push("時間で加速 ON");
+    if (noGravitySetting()) parts.push("重力なし ON");
   } else {
     if (elements["match-fair-comparison"].checked) parts.push("公平比較 ON");
     if (elements["match-pre-lock-preview"].checked) parts.push("置く前の表示 ON");
@@ -4617,6 +4634,13 @@ function stallLockSettings() {
    rules rather than a switch it never applied. */
 function timeProgressionSetting() {
   return !inputModeSelected() || elements["match-time-progression"].checked;
+}
+
+/* Whether the match is played with NO GRAVITY, read once when a series starts.
+   The legacy path has no natural gravity, and a turn match switches it off by
+   itself, so neither asks for it. */
+function noGravitySetting() {
+  return inputModeSelected() && elements["match-no-gravity"].checked && !turnMatchSettings().enabled;
 }
 
 /* Read once, when a series starts, like the other match settings. A person who

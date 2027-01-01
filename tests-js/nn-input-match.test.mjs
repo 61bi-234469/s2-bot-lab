@@ -534,8 +534,8 @@ test("when the planner reaches none of the candidates the piece waits, whatever 
     const { boundary } = resolveInputJob(payload);
     return { status: "not-found", boundary, attempts: reasons[wanted].map((reason) => ({ status: "not-found", reason })) };
   };
-  // The turn of a match by turns: no gravity takes the piece down, the hard drop of a bot without a plan does.
-  for (const start of [{}, { turnMatch: { enabled: true, ratio: 1 } }]) {
+  // The turn of a match by turns, and NO GRAVITY: no gravity takes the piece down, the hard drop of a bot without a plan does.
+  for (const start of [{}, { turnMatch: { enabled: true, ratio: 1 } }, { naturalGravity: false }]) {
     const byTurns = start.turnMatch !== undefined;
     const played = await match(t, { resolve, start, frames: byTurns ? 200 : 5000, keys: (frame) => (byTurns && frame % 5 === 0 ? tap(frame, "hardDrop") : []), until: (view) => view.bots[1].stats.turns > reasons.length });
     assert.equal(played.view.status, "active");
@@ -548,12 +548,15 @@ test("when the planner reaches none of the candidates the piece waits, whatever 
   }
 });
 
-test("a piece whose HOLD is used already is not asked about", { skip }, async (t) => {
+for (const [title, start, turns] of [["", {}, 0], [", and with NO GRAVITY it is hard-dropped", { naturalGravity: false }, 1]])
+test(`a piece whose HOLD is used already is not asked about${title}`, { skip }, async (t) => {
   // The HOLD of a plan was pressed and the plan then dropped; here the engine's HOLD is simply used.
-  const played = await match(t, { frames: 20, hidden: (engine, side) => { if (side === "right" && engine.stats.pieces === 0) engine.holdLocked = true; return undefined; } });
-  assert.equal(played.asks.length, 0);
+  const played = await match(t, { start, frames: 20, until: (view) => view.bots[1].stats.turns > 0,
+    hidden: (engine, side) => { if (side === "right" && engine.stats.pieces === 0) engine.holdLocked = true; return undefined; } });
+  assert.equal(played.asks.filter(({ message: { request } }) => request.pieces === 0).length, 0);
   assert.equal(played.stats.noInput.hold, 1);
   assert.equal(played.view.status, "active");
+  assert.equal(played.bot.stats.turns, turns);
   await close(played);
 });
 

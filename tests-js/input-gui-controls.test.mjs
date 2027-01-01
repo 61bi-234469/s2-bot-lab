@@ -582,7 +582,7 @@ test('GUI FT export retains both completed input rounds and replays their origin
 /* The 1P handicap's browser side, run as the shipped functions: its note and
    export behavior remain in the settings dialog while the closed bar stays
    focused on execution-path settings. */
-function handicapDeck({ checked = true, human = true, inputMode = true, series = null, timeProgression = true } = {}) {
+function handicapDeck({ checked = true, human = true, inputMode = true, series = null, timeProgression = true, noGravity = false, turnMatch = false } = {}) {
   const checkbox = (value) => ({ checked: value, value: String(value) });
   const elements = {
     'match-handicap-garbage': checkbox(checked),
@@ -591,7 +591,7 @@ function handicapDeck({ checked = true, human = true, inputMode = true, series =
     'match-stall-lock-penalty': { value: 'penalty-line' },
     'match-stall-lock-pps': { value: '2' },
     'match-stall-lock-note': { textContent: '' },
-    'match-turn-match': checkbox(false),
+    'match-turn-match': checkbox(turnMatch),
     'match-turn-order': { value: 'simultaneous' },
     'match-turn-note': { textContent: '' },
     'match-legacy-settings': { dataset: {} },
@@ -599,6 +599,8 @@ function handicapDeck({ checked = true, human = true, inputMode = true, series =
     'match-execution-note': { textContent: '' },
     'match-time-progression': checkbox(timeProgression),
     'match-time-progression-note': { textContent: '' },
+    'match-no-gravity': checkbox(noGravity),
+    'match-no-gravity-note': { textContent: '' },
     'match-settings-state': { textContent: '' },
     'match-fair-comparison': checkbox(false),
     'match-pre-lock-preview': checkbox(false),
@@ -630,7 +632,7 @@ function handicapDeck({ checked = true, human = true, inputMode = true, series =
   };
   for (const name of ['renderExecutionScopeNotes', 'renderTurnMatchNote', 'matchSettingsStateText',
     'handicapSettings', 'turnMatchSelected', 'turnMatchSettings',
-    'timeProgressionSetting', 'selectedExportFormat', 'inputReplayBlockingRule', 'ttrmSaveBlockedReason',
+    'timeProgressionSetting', 'noGravitySetting', 'selectedExportFormat', 'inputReplayBlockingRule', 'ttrmSaveBlockedReason',
     'replayOpenBlockedReason', 'renderMatchSaveButton',
     'setMatchExportButton']) {
     vm.runInContext(declaration(name), app);
@@ -739,4 +741,87 @@ test('the settings bar reports time progression and switching it off keeps the .
   assert.doesNotMatch(legacy.elements['match-settings-state'].textContent, /時間で加速/);
   assert.match(legacy.elements['match-time-progression-note'].textContent, /固定探索 \.json では使いません/);
   assert.equal(legacy.timeProgressionSetting(), true);
+});
+
+test('NO GRAVITY is off by default, named on the settings bar only while it applies, and keeps the .ttrm export', () => {
+  const markup = readFileSync(new URL('../cc2-gui/index.html', import.meta.url), 'utf8');
+  const group = markup.slice(markup.indexOf('data-scope="execution"'), markup.indexOf('id="match-legacy-settings"'));
+  assert.match(group, /重力なし（NO GRAVITY）\s*<span><input id="match-no-gravity" type="checkbox">/, 'in the execution group, unchecked');
+
+  const off = handicapDeck({ checked: false });
+  off.renderExecutionScopeNotes();
+  assert.equal(off.noGravitySetting(), false);
+  assert.equal(off.elements['match-settings-state'].textContent, '実時間 · FT1 · SEED ランダム · 時間で加速 ON');
+  assert.match(off.elements['match-no-gravity-note'].textContent, /^OFF：/);
+
+  const on = handicapDeck({ checked: false, noGravity: true });
+  on.renderExecutionScopeNotes();
+  assert.equal(on.noGravitySetting(), true);
+  assert.equal(on.elements['match-settings-state'].textContent, '実時間 · FT1 · SEED ランダム · 時間で加速 ON · 重力なし ON');
+  assert.match(on.elements['match-no-gravity-note'].textContent, /^ON：.*置くまで固定されません.*保存は通常どおり/);
+  assert.doesNotMatch(on.elements['match-execution-note'].textContent, /保存対象外/);
+  on.renderMatchSaveButton();
+  assert.equal(on.elements['match-save-replay'].textContent, '.ttrm を保存');
+
+  // A turn match has no gravity by itself, and the legacy path never has: the setting does not apply there.
+  const turn = handicapDeck({ checked: false, noGravity: true, turnMatch: true });
+  turn.renderExecutionScopeNotes();
+  assert.equal(turn.noGravitySetting(), false);
+  assert.doesNotMatch(turn.elements['match-settings-state'].textContent, /重力なし/);
+  assert.match(turn.elements['match-no-gravity-note'].textContent, /「重力なし」は使いません/);
+  assert.equal(handicapDeck({ checked: false, human: false, noGravity: true, turnMatch: true }).noGravitySetting(), true,
+    'without You (1P) a stored turn match is not played');
+  const legacy = handicapDeck({ checked: false, inputMode: false, noGravity: true });
+  legacy.renderExecutionScopeNotes();
+  assert.equal(legacy.noGravitySetting(), false);
+  assert.doesNotMatch(legacy.elements['match-settings-state'].textContent, /重力なし/);
+  assert.match(legacy.elements['match-no-gravity-note'].textContent, /実時間 \.ttrm の対戦だけ/);
+});
+
+/* The shipped functions from the switch to the start request: nothing is added while it is off. */
+test('NO GRAVITY enters the series, the start request and the stored preferences only while ON', async () => {
+  const declaration = (name) => {
+    const at = source.search(new RegExp(`(?:async )?function ${name}\\(`));
+    assert.ok(at >= 0, name);
+    return source.slice(at, source.indexOf('\n}\n', at) + 3);
+  };
+  const run = async (on) => {
+    const ids = ['left-bot', 'right-bot', 'match-seed', 'match-random-seed', 'match-unlimited-turns', 'match-pre-lock-preview', 'match-status',
+      'match-time-progression', 'match-no-gravity'];
+    const elements = Object.fromEntries(ids.map(id => [id, { value: '1', checked: false }]));
+    elements['match-time-progression'].checked = true;
+    elements['match-no-gravity'].checked = on;
+    const sent = [], stored = [];
+    const app = vm.createContext({ elements, structuredClone, matchGeneration: 0, matchSeries: null, lastStartedMatchSeed: null, INPUT_MATCH_ENDPOINT: '/api/input-match',
+      botParameters: { left: { 1: {} }, right: { 1: {} } }, humanControls: {}, mode: 'match', normalAnalysisBot: null, localStorage: { setItem: (_, text) => stored.push(JSON.parse(text)) },
+      CONTROL_PREFERENCE_IDS: [], TOGGLE_PREFERENCE_IDS: ['match-time-progression', 'match-no-gravity'], PREFERENCES_STORAGE_KEY: 'k', BOT_DEFAULTS_REVISION: 1, EXPERIMENTAL_DEFAULTS_REVISION: 1,
+      inputModeSelected: () => true, readBoundedInteger: () => 1, stallLockSettings: () => ({ enabled: false }), handicapSettings: () => ({ enabled: false }), turnMatchSettings: () => ({ enabled: false }),
+      fetch: async (path, { body }) => { sent.push({ path, body: JSON.parse(body) }); return { ok: false, json: async () => ({ error: 'stop here' }) }; } });
+    for (const name of ['createMatchSeries', 'openSeriesGame', 'timeProgressionSetting', 'noGravitySetting', 'savePreferences']) vm.runInContext(declaration(name), app);
+    vm.runInContext('matchSeries = createMatchSeries(); savePreferences();', app);
+    await assert.rejects(vm.runInContext('openSeriesGame()', app), /stop here/);
+    assert.equal(sent[0].path, '/api/input-match/start');
+    return { config: JSON.parse(JSON.stringify(app.matchSeries.config)), body: sent[0].body, toggles: stored[0].toggles };
+  };
+  const off = await run(false), on = await run(true);
+  for (const part of ['config', 'body']) {
+    assert.equal(Object.hasOwn(off[part], 'naturalGravity'), false, part);
+    assert.deepEqual(on[part], { ...off[part], naturalGravity: false }, part);
+  }
+  assert.deepEqual(off.toggles, { 'match-time-progression': true });
+  assert.deepEqual(on.toggles, { 'match-time-progression': true, 'match-no-gravity': true });
+});
+
+test('NO GRAVITY is greyed in the legacy path and in a turn match', () => {
+  const at = source.indexOf('function syncHumanMatchControls('), body = source.slice(at, source.indexOf('\n}\n', at) + 3);
+  const disabled = ({ inputMode = true, turnMatch = false, human = true, running = false }) => {
+    const elements = new Proxy({ 'match-turn-match': { checked: turnMatch } }, { get: (all, id) => (all[id] ??= {}) });
+    const nothing = () => {};
+    const app = vm.createContext({ elements, matchRunning: false, selectedHumanSide: () => (human ? 'left' : null), inputModeSelected: () => inputMode, inputModeActive: () => inputMode,
+      syncInputBotOptions: nothing, syncTurnMatchControl: nothing, renderExecutionScopeNotes: nothing });
+    vm.runInContext(body, app);
+    app.syncHumanMatchControls(running);
+    return elements['match-no-gravity'].disabled;
+  };
+  assert.deepEqual([{}, { human: false, turnMatch: true }, { turnMatch: true }, { inputMode: false }, { running: true }].map(disabled), [false, false, true, true, true]);
 });
