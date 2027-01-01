@@ -171,7 +171,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       const verified = verifiedAnalysisPlacement({ engineId, state, placement: placementOf(answer.move, state) });
       if (verified.status !== 200) return verified;
       return ok({ engine: { botType: engineId, engineId },
-        info: { name: "s2-nn-search-wasm", version: `網 ${SCREEN_NETWORK}（${assumed ? "相手は空の盤面と仮定" : "相手の画面あり"}）· ${answer.visits} 訪問 · ${answer.backend}`,
+        info: { name: "s2-nn-search-wasm", version: `網 ${SCREEN_NETWORK}（${assumed ? "相手は空の盤面と仮定" : "相手の画面あり"}）· ${answer.visits.toLocaleString("en-US")} 訪問 · ${answer.backend}`,
           network: SCREEN_NETWORK, visits: answer.visits, evaluations: answer.evaluations, backend: answer.backend, experimental: true },
         suggestion: { moves: [verified.body.move] }, verification: verified.body });
     } catch (error) { return fail(422, { error: messageOf(error) }); }

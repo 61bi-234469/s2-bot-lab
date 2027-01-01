@@ -1,6 +1,7 @@
 //! The search on made-up answers, driven here natively and without this crate's calls; tests-js/nn-search-bridge.test.mjs drives
-//! the WASM through the page's own bridge. Both have to give expected.jsonl.
-//! positions.jsonl holds 12 made-up requests, the last four with blocks in row 20 or above. `SAVE_EXPECTED=1 cargo test` writes expected.jsonl, only for a
+//! the WASM through the page's own bridge. Both have to give the saved answers of each search the page makes: expected-32.jsonl
+//! with 2,000 visits and 32 leaves, expected.jsonl with 500 and 8.
+//! positions.jsonl holds 12 made-up requests, the last four with blocks in row 20 or above. `SAVE_EXPECTED=1 cargo test` writes the answers, only for a
 //! change of the search that is meant.
 use s2_nn_search_wasm::moves::{spawn_row, uses_hold};
 use s2_nn_search_wasm::search::{Ahead, Rules, Tree, STAGE0};
@@ -9,9 +10,12 @@ use s2_nn_search_wasm::{answer, cut, open, result, rules, start, view_of};
 use serde_json::{json, Value};
 
 fn positions() -> Vec<Value> {
+    asked(500, 8)
+}
+fn asked(visits: u32, leaves: u32) -> Vec<Value> {
     include_str!("positions.jsonl").lines().map(|line| {
         let mut r: Value = serde_json::from_str(line).unwrap();
-        (r["visits"], r["c"], r["leaves"]) = (json!(500), json!(0.7), json!(8));
+        (r["visits"], r["c"], r["leaves"]) = (json!(visits), json!(0.7), json!(leaves));
         r
     }).collect()
 }
@@ -38,23 +42,27 @@ fn searched(r: &Value) -> Value {
 
 #[test]
 fn the_search_gives_the_saved_answers() {
-    let got: Vec<String> = positions().iter().map(|r| searched(r).to_string()).collect();
-    if std::env::var_os("SAVE_EXPECTED").is_some() {
-        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/expected.jsonl"), got.join("\n") + "\n").unwrap();
-        return;
+    for (visits, leaves, file) in [(500, 8, "expected.jsonl"), (2000, 32, "expected-32.jsonl")] {
+        let got: Vec<String> = asked(visits, leaves).iter().map(|r| searched(r).to_string()).collect();
+        let path = format!("{}/tests/{file}", env!("CARGO_MANIFEST_DIR"));
+        if std::env::var_os("SAVE_EXPECTED").is_some() {
+            std::fs::write(path, got.join("\n") + "\n").unwrap();
+            continue;
+        }
+        let saved = std::fs::read_to_string(path).unwrap();
+        assert_eq!(got.len(), 12);
+        assert_eq!(got, saved.lines().collect::<Vec<_>>(), "{file}");
     }
-    let expected: Vec<&str> = include_str!("expected.jsonl").lines().collect();
-    assert_eq!(got.len(), 12);
-    assert_eq!(got, expected);
 }
 
-/// What `s:0.7:500:8_spawn` means, the search that the page asks for.
+/// What `s:0.7:2000:32_spawn` and `s:0.7:500:8_spawn` mean, the searches that the page asks for.
 #[test]
-fn the_rules_are_those_of_the_match_with_eight_leaves() {
+fn the_rules_are_those_of_the_matches() {
     let of = |visits: Value, c: Value, leaves: Value| rules(&json!({ "visits": visits, "c": c, "leaves": leaves }));
     let got = of(json!(500), json!(0.7), json!(8)).unwrap();
     assert_eq!(got, Rules { visits: 500, c: 0.7, value: true, chain: false, rain: 0.0, leaves: 8 });
     assert_eq!(got, Rules { visits: 500, c: 0.7, leaves: 8, ..STAGE0 });
+    assert_eq!(of(json!(2000), json!(0.7), json!(32)).unwrap(), Rules { visits: 2000, c: 0.7, leaves: 32, ..STAGE0 });
     assert_eq!(open(&positions()[0]).unwrap().ahead, Ahead::Spawn);
     for (visits, c, leaves) in [(json!(1), json!(0.7), json!(8)), (json!(60_001), json!(0.7), json!(8)), (json!(500), json!("0.7"), json!(8)), (json!(500), json!(0.7), json!(65)), (json!(500), json!(0.7), Value::Null)] {
         assert!(of(visits, c, leaves).is_err());
@@ -73,7 +81,7 @@ fn a_request_without_a_usable_screen_is_refused() {
 /// A search that is cut answers as one that was told that many visits from the start, wherever it is cut; and not while a leaf waits.
 #[test]
 fn a_cut_search_is_the_search_of_that_many_visits() {
-    for r in positions() {
+    for (most, r) in [(500, 8), (2000, 32)].into_iter().flat_map(|(visits, leaves)| asked(visits, leaves).into_iter().map(move |r| (visits, r))) {
         let mut cuts = 0;
         for calls in [2, 5, 6, 20, 41] {
             let mut tree = open(&r).unwrap();
@@ -83,7 +91,7 @@ fn a_cut_search_is_the_search_of_that_many_visits() {
                 assert_eq!(cut(&mut tree).unwrap_err(), "leaves wait for their answers");
                 answered(&mut tree);
             }
-            if tree.visits >= 500 { continue }
+            if tree.visits >= most { continue }
             assert!(tree.chosen.is_none());
             let got = cut(&mut tree).unwrap();
             let mut short = r.clone();

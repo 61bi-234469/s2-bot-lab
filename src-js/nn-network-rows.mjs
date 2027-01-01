@@ -96,9 +96,31 @@ export function madeUpRows(count, seed) {
   return bytes;
 }
 
+/**
+ * `many` when a call of that many rows takes this device at most twice as long as one of `few`, and otherwise `few`. A GPU that
+ * spends most of a call on other things than the rows computes more of them in about the same time; on one that does not, a search
+ * would look at no more positions in that time, and choose more of them without the answers before. Each is called once before,
+ * because a backend prepares itself at the first call of a number of rows, and the shortest of `times` calls in turn counts:
+ * something else on the GPU only makes a call longer. A device that cannot compute `many` at all gets `few` as well, as long as
+ * it still computes those; this throws when it does not.
+ */
+export async function rowsOf(network, { few, many, times = 5, now = () => performance.now() }) {
+  const shortest = new Map([[few, Infinity], [many, Infinity]]);
+  for (let time = 0; time <= times; time += 1) for (const rows of shortest.keys()) {
+    const bytes = madeUpRows(rows, 20270101 + time), from = now();
+    try { await network(bytes, rows); } catch (error) {
+      if (rows !== many) throw error;
+      await network(madeUpRows(few, 20270101), few);
+      return few;
+    }
+    if (time > 0) shortest.set(rows, Math.min(shortest.get(rows), now() - from));
+  }
+  return shortest.get(many) <= 2 * shortest.get(few) ? many : few;
+}
+
 /** The numbers of rows the networks are compared on, one call after another: a session that captures its graph records the first
- *  call and plays it again from the second, and a call may have fewer rows than the network. */
-const COMPARED = [8, 8, 8, 3, 1, 8];
+ *  call and plays it again from the second, and a call may have fewer rows than the network, which takes `most`. */
+const compared = (most) => [most, most, most, 3, 1, most];
 /**
  * The first of `ways` that computes the network as `reference` does, or null. A way is `{ name, open() }`, and `open` gives
  * `{ network, close() }`. A way that cannot be opened, fails, or answers a number that is not finite or further than `tolerance`
@@ -109,9 +131,9 @@ const COMPARED = [8, 8, 8, 3, 1, 8];
  * answers its first call again, and this throws when it no longer can or answers differently: the caller then has no network
  * on this backend.
  */
-export async function agreeing(ways, reference, { most = COMPARED[0], tolerance = 1e-3, refused = () => {} } = {}) {
+export async function agreeing(ways, reference, { most = 8, tolerance = 1e-3, refused = () => {} } = {}) {
   const wanted = [];
-  for (const [call, rows] of COMPARED.entries()) {
+  for (const [call, rows] of compared(most).entries()) {
     const count = Math.min(rows, most), bytes = madeUpRows(count, 20261230 + call), { value, policy } = await reference(bytes, count);
     wanted.push({ bytes, count, value: Float32Array.from(value), policy: Float32Array.from(policy) });
   }

@@ -366,7 +366,7 @@ export const BOT_PARAMETER_DEFINITIONS = Object.freeze({
  */
 export const EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS = Object.freeze({
   "nn-screen-o": Object.freeze({
-    label: "Nold Nlear 1.2（実験）",
+    label: "Nold Nlear 1.3（実験）",
     description: [
       "由来：このプロジェクトで、自己対戦だけから学習したニューラルネットワークの bot です。",
       "調整・意図：相手の画面も見て、訪問数（VISITS）ぶんの先読みで手を選びます。",
@@ -378,7 +378,7 @@ export const EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS = Object.freeze({
     }),
     parameters: Object.freeze([
       ...CC2_PARAMETERS.filter(({ key }) => key === "ppsEnabled" || key === "pps"),
-      Object.freeze({ key: "visits", label: "VISITS", group: "budget", type: "integer", minimum: 50, maximum: 2000, step: 10, defaultValue: 500, suffix: "visits",
+      Object.freeze({ key: "visits", label: "VISITS", group: "budget", type: "integer", minimum: 50, maximum: 2000, step: 10, defaultValue: 2000, suffix: "visits",
         description: "先読みで調べる局面の数の上限です。THINK TIME が ON のときは、時間が先に尽きれば、そこまでに調べた分で手を選びます。" }),
       ...CC2_PARAMETERS.filter(({ key }) => key === "thinkTimeEnabled" || key === "thinkMs").map((parameter) => Object.freeze({ ...parameter,
         defaultValue: parameter.key === "thinkMs" ? 500 : true })),

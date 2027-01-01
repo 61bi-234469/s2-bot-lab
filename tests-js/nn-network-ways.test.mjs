@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { POLICY, ROW, agreeing, features, gpuNetworkOf, madeUpRows } from "../src-js/nn-network-rows.mjs";
+import { POLICY, ROW, agreeing, features, gpuNetworkOf, madeUpRows, rowsOf } from "../src-js/nn-network-rows.mjs";
 
 const ort = { Tensor: class { constructor(type, data, dims) { Object.assign(this, { type, data, dims }); } static fromGpuBuffer(gpuBuffer, { dataType, dims }) { return { gpuBuffer, dataType, dims }; } } };
 /** A network in the plain shape whose answers depend on every row: the value is the sum of the row's bytes, the policy that sum plus the place. */
@@ -59,6 +59,39 @@ test("another way is used only when every one of its calls answers as the plain 
   calls.length = 0;
   assert.equal((await agreeing([way("small", plain)], plain, { most: 2 })).name, "small");
   assert.deepEqual(calls.map(([, count]) => count), [2, 2, 2, 2, 1, 2]);
+  // One of more rows is compared on as many: what is wrong only behind the eighth is found.
+  calls.length = 0;
+  const wrongBehind = async (rows, count) => { const { value, policy } = await plain(rows, count); if (count > 8) value[count - 1] += 1; return { value, policy }; };
+  assert.equal((await agreeing([way("behind", wrongBehind), way("wide", plain)], plain, { most: 32 })).name, "wide");
+  assert.deepEqual(calls.map(([, count]) => count), [32, 32, 32, 32, 3, 1, 32]);
+});
+
+test("a call gets many rows only where they take at most twice the time of few, by the shortest of several calls each", async () => {
+  const chosen = async (cost) => {
+    const clock = { at: 0 }, asked = [], seen = { 8: 0, 32: 0 };
+    const network = async (rows, count) => { assert.equal(rows.length, count * ROW); asked.push(count); clock.at += cost(count, seen[count] += 1); return plain(rows, count); };
+    return [await rowsOf(network, { few: 8, many: 32, now: () => clock.at }), asked];
+  };
+  // The first call of each number of rows prepares the backend, and its time says nothing.
+  const [rows, asked] = await chosen((count, time) => (time === 1 && count === 32 ? 900 : 10));
+  assert.equal(rows, 32);
+  assert.deepEqual(asked, Array.from({ length: 12 }, (_, i) => (i % 2 === 0 ? 8 : 32)));
+  assert.equal((await chosen((count) => count))[0], 8, "the time grows with the rows");
+  assert.equal((await chosen((count) => (count === 8 ? 10 : 20)))[0], 32);
+  assert.equal((await chosen((count) => (count === 8 ? 10 : 21)))[0], 8);
+  // Something else on the GPU now and then does not decide it.
+  assert.equal((await chosen((count, time) => (time % 2 === 0 ? 10 : 400)))[0], 32);
+  assert.equal((await chosen((count, time) => (count === 8 && time % 2 === 0 ? 400 : count)))[0], 8);
+
+  // A device that cannot compute 32 rows keeps 8, unless that stopped the network altogether or it computes none at all.
+  const failing = (fails) => { const asked = []; return { asked, network: async (rows, count) => { asked.push(count); if (fails(count, asked)) throw new Error(`no ${count} rows`); return plain(rows, count); } }; };
+  const narrow = failing((count) => count === 32);
+  assert.equal(await rowsOf(narrow.network, { few: 8, many: 32 }), 8);
+  assert.deepEqual(narrow.asked, [8, 32, 8]);
+  const later = failing((count, asked) => count === 32 && asked.length > 4);
+  assert.equal(await rowsOf(later.network, { few: 8, many: 32 }), 8);
+  await assert.rejects(rowsOf(failing((count, asked) => asked.includes(32)).network, { few: 8, many: 32 }), /no 8 rows/u);
+  await assert.rejects(rowsOf(failing(() => true).network, { few: 8, many: 32 }), /no 8 rows/u);
 });
 
 test("a way that takes the plain one down with it leaves no network on that backend", async () => {

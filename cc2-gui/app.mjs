@@ -19,6 +19,7 @@ import { calculatePlayerMetrics, formatGameClock } from "./player-metrics.mjs";
 import { INPUT_ACTION_SOUND_CUES, createSoundPlayer, matchSoundCues } from "./sound-effects.mjs";
 import {
   BOT_DEFAULTS_REVISION,
+  EXPERIMENTAL_DEFAULTS_REVISION,
   CONTROL_PREFERENCE_IDS,
   GUI_MODES,
   PREFERENCES_STORAGE_KEY,
@@ -578,6 +579,7 @@ function savePreferences() {
       botParameters,
       humanControls,
       botDefaultsRevision: BOT_DEFAULTS_REVISION,
+      experimentalDefaultsRevision: EXPERIMENTAL_DEFAULTS_REVISION,
     }));
   } catch {
     // Nothing to recover: the session keeps running with unsaved settings.

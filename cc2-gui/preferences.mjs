@@ -19,6 +19,13 @@ export const PREFERENCES_STORAGE_KEY = "s2-analysis-engine.gui-preferences/1";
    mostly carry the former 512 as the champion limit. */
 export const BOT_DEFAULTS_REVISION = 2;
 const BOT_DEFAULTS_REVISION_RESETS = Object.freeze({ "cc2-s2-champion": Object.freeze(["selectionLimit"]) });
+/* The same for a bot that only some builds have. The pages of one origin share the document, and a page resets the keys
+   above for a document of any other revision than its own: raising that one here would take the champion's SELECTION away
+   each time the page without this bot is opened after this one. So these defaults have a revision of their own, which
+   other pages neither read nor write. Only the former default itself is reset: another value was chosen. Revision 1
+   (2027-01-01): VISITS of the network bot became 2,000 with version 1.3, and was 500 before. */
+export const EXPERIMENTAL_DEFAULTS_REVISION = 1;
+const EXPERIMENTAL_FORMER_DEFAULTS = Object.freeze({ "nn-screen-o": Object.freeze({ visits: 500 }) });
 export const GUI_MODES = Object.freeze(["analysis", "match", "replay"]);
 export const PREFERENCE_SIDES = Object.freeze(["left", "right"]);
 /* Controls read back through `element.value`, so they are stored as strings. */
@@ -82,6 +89,7 @@ export function sanitizePreferences(input, normalizeParameters, sanitizeControls
 
   const botParameters = plainObject(stored.botParameters);
   const outdatedDefaults = stored.botDefaultsRevision !== BOT_DEFAULTS_REVISION;
+  const outdatedExperimental = stored.experimentalDefaultsRevision !== EXPERIMENTAL_DEFAULTS_REVISION;
   for (const side of PREFERENCE_SIDES) {
     for (const [botType, values] of Object.entries(plainObject(botParameters[side]))) {
       try {
@@ -89,6 +97,10 @@ export function sanitizePreferences(input, normalizeParameters, sanitizeControls
         if (outdatedDefaults && Object.hasOwn(BOT_DEFAULTS_REVISION_RESETS, botType)) {
           kept = { ...kept };
           for (const key of BOT_DEFAULTS_REVISION_RESETS[botType]) delete kept[key];
+        }
+        if (outdatedExperimental && Object.hasOwn(EXPERIMENTAL_FORMER_DEFAULTS, botType)) {
+          const former = EXPERIMENTAL_FORMER_DEFAULTS[botType];
+          kept = Object.fromEntries(Object.entries(kept).filter(([key, value]) => !Object.hasOwn(former, key) || former[key] !== value));
         }
         preferences.botParameters[side][botType] = { ...normalizeParameters(botType, kept) };
       } catch {

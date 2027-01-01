@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   BOT_DEFAULTS_REVISION,
+  EXPERIMENTAL_DEFAULTS_REVISION,
   CONTROL_PREFERENCE_IDS,
   GUI_MODES,
   PREFERENCE_SIDES,
@@ -63,6 +64,20 @@ test("a document from an older defaults revision drops the champion's stored SEL
   const current = sanitizePreferences({ ...stored, botDefaultsRevision: BOT_DEFAULTS_REVISION }, normalizeBotParameters);
   assert.equal(current.botParameters.left["cc2-s2-champion"].selectionLimit, 512);
   assert.equal(current.botParameters.right["cc2-s2-champion"].selectionLimit, 640);
+});
+
+// VISITS of the network bot became 2,000 on 2027-01-01 (Nold Nlear 1.3).
+test("a document written before the network bot's present default drops the former default of VISITS once, and no value that was chosen", () => {
+  const network = defaultBotParameters("nn-screen-o"), champion = defaultBotParameters("cc2-s2-champion");
+  assert.equal(network.visits, 2000);
+  const botParameters = { left: { "nn-screen-o": { ...network, visits: 500, pps: 2 }, "cc2-s2-champion": { ...champion, selectionLimit: 640 } }, right: { "nn-screen-o": { ...network, visits: 800 } } };
+  const read = (revisions) => sanitizePreferences({ botDefaultsRevision: BOT_DEFAULTS_REVISION, ...revisions, botParameters }, normalizeBotParameters).botParameters;
+  const before = read({});
+  assert.deepEqual(before, { left: { "nn-screen-o": { ...network, pps: 2 }, "cc2-s2-champion": { ...champion, selectionLimit: 640 } }, right: { "nn-screen-o": { ...network, visits: 800 } } });
+  const since = read({ experimentalDefaultsRevision: EXPERIMENTAL_DEFAULTS_REVISION });
+  assert.deepEqual([since.left["nn-screen-o"].visits, since.right["nn-screen-o"].visits], [500, 800]);
+  // The pages of one origin share the document, and one without this bot has the revision of the other defaults alone: that one is as it was.
+  assert.equal(BOT_DEFAULTS_REVISION, 2);
 });
 
 // PPS BAND AUTO became the current champion's default on 2026-12-19 (Sold Slear 1.6). The builds before stored the key

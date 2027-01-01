@@ -2,10 +2,15 @@
 // is chosen. The one place that ties answers to leaves: the page's worker gives it the network, the test a stand-in.
 import { POLICY, ROW } from "./nn-network-rows.mjs";
 
-/** The search of every move here; in the short form that a request carries, ARM. A match may ask for another number of visits.
- *  `_spawn`: a side is out when its next piece cannot spawn, as in the match engine (`spawn-blockout-clutch/2`). */
-export const SETTINGS = Object.freeze({ visits: 500, c: 0.7, leaves: 8 });
-export const armOf = (visits) => `s:${SETTINGS.c}:${visits}:${SETTINGS.leaves}_spawn`;
+/** The search of an analysis, and SMALL in its place where a call of the network takes fewer rows than it has leaves. */
+export const SETTINGS = Object.freeze({ visits: 2000, c: 0.7, leaves: 32 }), SMALL = Object.freeze({ visits: 500, c: 0.7, leaves: 8 });
+/** The leaves that wait at once in a match's search of so many visits: the same share of them as in the two searches above, but
+ *  never fewer than in SMALL nor more than the `rows` of a call. More of them are more moves chosen without the answers before. */
+export const leavesFor = (visits, rows = SETTINGS.leaves) => Math.min(rows, Math.max(SMALL.leaves, Math.floor(visits * SETTINGS.leaves / SETTINGS.visits)));
+/** The search in the short form that a request carries. The worker's `rows` may allow fewer leaves than it names, and the module reads
+ *  the settings that `search` adds and not this name. `_spawn`: a side is out when its next piece cannot spawn, as in the match
+ *  engine (`spawn-blockout-clutch/2`). */
+export const armOf = (visits) => `s:${SETTINGS.c}:${visits}:${leavesFor(visits)}_spawn`;
 export const ARM = armOf(SETTINGS.visits);
 /** The time of a match does not end a search with fewer visits than this. */
 export const LEAST_VISITS = 32;
@@ -14,10 +19,10 @@ export const LEAST_VISITS = 32;
  * The module of these bytes, with no imports. `search(request, answer)` makes one move: `request` is that of
  * nn-analysis-request.mjs, `answer(rows, count)` gives `{ value, policy }` for `count` rows of 224 bytes, one value and
  * 5,760 logits a row, and may say in `spent` which of its milliseconds were the `network`'s and which `glue`. One move at
- * a time. For a side without a move the answer is `{ cannotHandle }`.
+ * a time. For a side without a move the answer is `{ cannotHandle }`. `rows` is the most rows a call may have.
  *
  * `live` is for a move of a real-time match, and changes nothing without it. Its `visits` stand in place of those of
- * SETTINGS. After each call of the network whose answers are all in the search, `progress(visits)` is told, the search ends
+ * SETTINGS, and the leaves follow them (`leavesFor`). After each call of the network whose answers are all in the search, `progress(visits)` is told, the search ends
  * with `{ cancelled: true }` when `stopped()` says so, and it ends with the best move so far (`cut`) when another call as
  * long as the longest one of this move would not end within `ms` milliseconds of `since` (null: no limit). Leaves that wait are
  * always answered first, by the network.
@@ -58,9 +63,9 @@ export async function openSearch(bytes, now = () => performance.now()) {
   };
 
   return {
-    async search(request, answer, live = null) {
+    async search(request, answer, live = null, rows = SETTINGS.leaves) {
       const started = now(), parts = spent = { network: 0, search: 0, glue: 0 };
-      const settings = live === null ? SETTINGS : { ...SETTINGS, visits: live.visits };
+      const settings = live !== null ? { ...SETTINGS, visits: live.visits, leaves: leavesFor(live.visits, rows) } : rows < SETTINGS.leaves ? SMALL : SETTINGS;
       const refused = said(call("search_start", timed("glue", () => encoder.encode(JSON.stringify({ ...request, ...settings })))));
       if (refused !== null) return refused;
       let longest = 0, cut = false;

@@ -10,7 +10,7 @@ import { projectS2AmountOnlyIncomingSnapshot } from "./s2-amount-only-incoming-s
 import { createPlacedTetromino } from "./triangle/placement-adapter.mjs";
 
 /** The bot on every host that offers it, and its name where it is for SINGLE ANALYSIS alone (its name in matches, with the same version, is in src-js/bot-parameters.mjs). */
-export const BOT_ID = "nn-screen-o", BOT_LABEL = "Nold Nlear 1.2（実験・局面分析のみ）";
+export const BOT_ID = "nn-screen-o", BOT_LABEL = "Nold Nlear 1.3（実験・局面分析のみ）";
 /** The letter of its network that sees the opponent's screen, in every message that names it. The id above is only a name: its letter is that of the first network. */
 export const SCREEN_NETWORK = "R";
 /** An analysed position: the engine plays 500 locks at most, and the search's multiplier table ends shortly after. */

@@ -78,8 +78,8 @@ async function match(t, { left = "human", right = BOT, seed = 42, parameters = P
         load: async (loading) => {
           loading("WebGPU");
           const { search, standIn } = await openSearch(bytes);
-          return { backend: "WebGPU", network: async (rows, count) => standIn(rows, count),
-            search: async (request, network, live) => { const answer = await search(request, network, live); return searched?.(request, answer, this.index) ?? answer; } };
+          return { backend: "WebGPU", rows: 32, network: async (rows, count) => standIn(rows, count),
+            search: async (request, network, live, rows) => { const answer = await search(request, network, live, rows); return searched?.(request, answer, this.index) ?? answer; } };
         } });
       assert.equal(options.name, "s2-nn-match");
     }
@@ -622,8 +622,8 @@ function handlersOf(bot, resolve = async () => ({ status: "stale" })) {
 }
 
 test("PPS LIMIT, VISITS and THINK TIME reach the question", async () => {
-  const wanted = [[{}, { visits: 500, ms: 500 }], [{ pps: 2, thinkMs: 1000 }, { visits: 500, ms: 350 }], [{ pps: 1, thinkMs: 900 }, { visits: 500, ms: 700 }], [{ pps: 1, thinkMs: 120, visits: 80 }, { visits: 80, ms: 120 }],
-    [{ ppsEnabled: false, thinkMs: 900 }, { visits: 500, ms: 900 }], [{ thinkTimeEnabled: false, visits: 2000 }, { visits: 2000, ms: null }]];
+  const wanted = [[{}, { visits: 2000, ms: 500 }], [{ pps: 2, thinkMs: 1000 }, { visits: 2000, ms: 350 }], [{ pps: 1, thinkMs: 900, visits: 500 }, { visits: 500, ms: 700 }], [{ pps: 1, thinkMs: 120, visits: 80 }, { visits: 80, ms: 120 }],
+    [{ ppsEnabled: false, thinkMs: 900 }, { visits: 2000, ms: 900 }], [{ thinkTimeEnabled: false, visits: 1000 }, { visits: 1000, ms: null }]];
   for (const [rightParameters, limits] of wanted) {
     const { bot, asked } = scripted(), { call, start } = handlersOf(bot), { sessionId, pacing } = await start({ rightParameters });
     await call("step", { sessionId, frame: 1 });
