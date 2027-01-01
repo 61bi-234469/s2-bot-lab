@@ -10,7 +10,7 @@ import { projectS2AmountOnlyIncomingSnapshot } from "./s2-amount-only-incoming-s
 import { createPlacedTetromino } from "./triangle/placement-adapter.mjs";
 
 /** The bot on every host that offers it, and its name where it is for SINGLE ANALYSIS alone (its name in matches, with the same version, is in src-js/bot-parameters.mjs). */
-export const BOT_ID = "nn-screen-o", BOT_LABEL = "Nold Nlear 1.3（実験・局面分析のみ）";
+export const BOT_ID = "nn-screen-o", BOT_LABEL = "Nold Nlear 1.3.1（実験・局面分析のみ）";
 /** The letter of its network that sees the opponent's screen, in every message that names it. The id above is only a name: its letter is that of the first network. */
 export const SCREEN_NETWORK = "R";
 /** An analysed position: the engine plays 500 locks at most, and the search's multiplier table ends shortly after. */
@@ -132,12 +132,13 @@ export function matchClock({ frame, pieces, timeProgression }) {
  * analysed position and no other. `decision` is the player's own amount-only decision state (its incoming rows as the lock
  * will meet them), `lastWasClear` whether its last lock cleared lines, `opponentScreen` the referee's observation of the opponent
  * in the same frame, `sent` the rows that the player's last eight locks sent after cancelling, newest first. A screen that is missing or may not be read is replaced by
- * the assumed opponent of an analysis: `refusal` then says why.
+ * the assumed opponent of an analysis: `refusal` then says why. `nextPieces` is how many of the player's own NEXT go along, at least
+ * the five of an assumed opponent and at most the 14 the network has places for; that of the opponent is always its screen's five.
  */
-export function matchRequest({ decision, lastWasClear, opponentScreen = null, sent, timeProgression, arm }) {
+export function matchRequest({ decision, lastWasClear, opponentScreen = null, sent, timeProgression, arm, nextPieces = 14 }) {
   const { board, pieces: { current, hold, known, holdAvailable }, chain, lockTime, incoming } = decision;
   if (holdAvailable !== true) throw new Error("この bot は HOLD が使える局面だけを扱います");
-  const next = known.slice(0, 14);
+  const next = known.slice(0, nextPieces);
   if (!piece(current) || !(hold === null || piece(hold)) || !next.every(piece) || next.length < 5 || !cells(board.cells)
     || ![chain.b2b, chain.combo, incoming.pendingRows, incoming.dueThisLockRows].every(count) || typeof lastWasClear !== "boolean") throw new Error(MALFORMED);
   if (!Array.isArray(sent) || sent.length !== 8 || !sent.every(count)) throw new Error("a match request needs the rows of the last eight locks");

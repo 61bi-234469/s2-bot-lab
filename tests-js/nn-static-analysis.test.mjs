@@ -285,9 +285,9 @@ test("a build that carries the bot offers it for real-time matches, under anothe
   const { groupNotes: _, ...shown } = bot;
   assert.deepEqual(shown, { id: BOT_ID, label, description, summary: bot.summary, analysisOnly: true, inputMatch: true, experimental: true, available: true, reason: null, parameters: structuredClone(parameters) });
   // One version under both names.
-  assert.equal(label, "Nold Nlear 1.3（実験）");
+  assert.equal(label, "Nold Nlear 1.3.1（実験）");
   assert.equal(BOT_LABEL.split("（")[0], label.split("（")[0]);
-  assert.deepEqual(parameters.map(({ key, defaultValue }) => [key, defaultValue]), [["ppsEnabled", true], ["pps", 1], ["visits", 2000], ["thinkTimeEnabled", true], ["thinkMs", 500]]);
+  assert.deepEqual(parameters.map(({ key, defaultValue }) => [key, defaultValue]), [["ppsEnabled", true], ["pps", 1], ["visits", 2000], ["thinkTimeEnabled", true], ["thinkMs", 500], ["nextPieces", 14]]);
   assert.match(description, /強さは未確認/u);
   assert.equal(listed.filter(({ experimental, inputMatch }) => experimental || inputMatch).length, 1);
   assert.equal(createStaticNnMatchBot({ assets: null }), null);
@@ -421,7 +421,7 @@ test("both sides of a match have the bot in the same group where the host plays 
   page.elements["match-ttrm-compatible"].checked = false;
   page.run("leaveInputOnlyBots(); syncInputBotOptions()");
   assert.deepEqual([sides.map(({ value }) => value), note.hidden], [["cc2-raw", "cc2-s2-champion"], false]);
-  assert.match(note.textContent, /LEFT を .+ に戻しました（Nold Nlear 1\.3（実験） は実時間 \.ttrm の対戦だけで使えます）。RIGHT を /u);
+  assert.match(note.textContent, /LEFT を .+ に戻しました（Nold Nlear 1\.3\.1（実験） は実時間 \.ttrm の対戦だけで使えます）。RIGHT を /u);
   for (const select of sides) {
     assert.equal(option(select).disabled, true);
     assert.equal(option(select).title, "固定探索 .json では使えません（実時間 .ttrm の対戦だけで使えます）");

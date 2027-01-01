@@ -1656,6 +1656,8 @@ test(`crisis pace ${label}: the frames the champion locks at`, async t => {
   // A lock at the frame crisis pace aimed at is not late.
   assert.equal(stats.deadlineExceededLocks, 0);
   assert.equal(stats.pacedLocks, 3);
+  // Nor is it early, where that frame lies before the nominal deadline.
+  assert.equal(stats.earlyLocks, 0);
   await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
 });
 
@@ -1703,10 +1705,9 @@ test('NO GRAVITY reaches the round: a piece left alone stays, and the record exi
   assert.match(invalid.body.error, /NO GRAVITY/);
 });
 
-test('NO GRAVITY: a paced bot locks on its deadlines on a stack where gravity locks it earlier', async () => {
-  // Columns 3-6 are 19 high, so a piece comes out on the stack; the bot places at the open left side.
-  const cells = Array.from({ length: 19 * 4 }, (_, index) => [3 + index % 4, Math.floor(index / 4)]);
-  const play = body => playFrames(createGuiInputMatchHandlers({ now: () => 0, initialGarbageById: { right: cells }, runtime: {
+// Columns 3-6 are so high that a piece comes out on the stack; the bot of `leftSidePlayer` places at the open left side.
+const spawnStack = height => Array.from({ length: height * 4 }, (_, index) => [3 + index % 4, Math.floor(index / 4)]);
+const leftSidePlayer = cells => createGuiInputMatchHandlers({ now: () => 0, initialGarbageById: { right: cells }, runtime: {
     propose: async ({ state }) => {
       const symbol = state.queue[0];
       const piece = new Tetromino({ symbol: symbol.toLowerCase(), initialRotation: 0, boardHeight: 20, boardWidth: 10 });
@@ -1718,7 +1719,10 @@ test('NO GRAVITY: a paced bot locks on its deadlines on a stack where gravity lo
         y: piece.y - (symbol === 'I' ? 3 : symbol === 'O' ? 1 : 2), usedHold: false,
         rotationEvidence: { lastInputWasRotation: false, kickIndex: null, kickId: null, kickOffset: null } })] };
     },
-    resolveInput: async payload => resolveInputJob(payload), closeSessions: async () => {} } }),
+    resolveInput: async payload => resolveInputJob(payload), closeSessions: async () => {} } });
+
+test('NO GRAVITY: a paced bot locks on its deadlines on a stack where gravity locks it earlier', async () => {
+  const play = body => playFrames(leftSidePlayer(spawnStack(19)),
   // 0.2 PPS: 300 frames a piece, more than the 120 that one forecast reaches.
   { ...body, rightParameters: { pps: 0.2 } }, 700, { until: view => view.bots[1].stats.turns >= 2 });
   const still = await play(noGravity);
@@ -1727,6 +1731,26 @@ test('NO GRAVITY: a paced bot locks on its deadlines on a stack where gravity lo
   assert.deepEqual([stats.plannedLocks, stats.naturalLocks, stats.pacedLocks, stats.deadlineExceededLocks], [2, 0, 2, 0]);
   const falling = await play({});
   assert.ok(falling.locks[0] < 300, `gravity locks the same piece early, at frame ${falling.locks[0]}`);
+});
+
+test('a lock before the PPS deadline is counted, whether keys or gravity made it, and one at the deadline or without a pace is not', async () => {
+  const play = async (handlers, rightParameters, turns) => {
+    const { locks, view } = await playFrames(handlers, { rightParameters }, 400, { until: ({ bots }) => bots[1].stats.turns >= turns });
+    const { plannedLocks, naturalLocks, pacedLocks, deadlineExceededLocks, earlyLocks } = view.bots[1].inputExecution;
+    return { locks, counted: { plannedLocks, naturalLocks, pacedLocks, deadlineExceededLocks, earlyLocks } };
+  };
+  const high = await play(leftSidePlayer(spawnStack(20)), { pps: 1 }, 1);
+  assert.ok(high.locks[0] < 60, `frame ${high.locks[0]}`);
+  assert.deepEqual(high.counted, { plannedLocks: 1, naturalLocks: 0, pacedLocks: 1, deadlineExceededLocks: 0, earlyLocks: 1 });
+  const ordinary = await play(leftSidePlayer([]), { pps: 1 }, 3);
+  assert.deepEqual(ordinary.locks, [60, 120, 180]);
+  assert.deepEqual(ordinary.counted, { plannedLocks: 3, naturalLocks: 0, pacedLocks: 3, deadlineExceededLocks: 0, earlyLocks: 0 });
+  const unpaced = await play(leftSidePlayer(spawnStack(20)), { ppsEnabled: false }, 1);
+  assert.deepEqual(unpaced.counted, { plannedLocks: 1, naturalLocks: 0, pacedLocks: 0, deadlineExceededLocks: 0, earlyLocks: 0 });
+  // Without an answer gravity locks the piece.
+  const idle = await play(createGuiInputMatchHandlers({ now: () => 0, initialGarbageById: { right: spawnStack(20) }, runtime: {
+    propose: () => new Promise(() => {}), resolveInput: () => assert.fail('no proposal'), closeSessions: async () => {} } }), { pps: 1 }, 1);
+  assert.deepEqual(idle.counted, { plannedLocks: 0, naturalLocks: 1, pacedLocks: 1, deadlineExceededLocks: 0, earlyLocks: 1 });
 });
 
 // What leaves a bot without input: CC2's searched empty answer, a path search that ran out of its budget, and the F14

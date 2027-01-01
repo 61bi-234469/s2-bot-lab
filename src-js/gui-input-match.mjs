@@ -204,6 +204,26 @@ function lockTimeDecision(session, id, initial, dueFrame) {
   stats.lockTimeDueDecisions = (stats.lockTimeDueDecisions ?? 0) + 1;
   return { ...initial.decision, incoming };
 }
+/** Frames between a decision and the first input it can still start: what the last planning of this side took, and one more after a miss. */
+function inputLeadFrames(session, id) { return (session.leadFrames[id] ?? 2) + ((session.misses[id] ?? 0) > 0 ? 1 : 0); }
+// What the network bot's search leaves before the natural lock, on top of the lead frames above (the planning): one frame for an
+// answer that arrives between two steps, one for a search that ends a little after its time,
+// and two for a route that needs frames before its lock. The least time is that of `realtimeCc2ThinkMs`.
+const NATURAL_LOCK_MARGIN_FRAMES = 4, LEAST_SEARCH_MS = 10;
+/** The time of a search for the piece of `initial`: `ms`, or less when the piece, left alone, locks before its answer could still be
+ * played. The side's own board, piece and gravity decide it. The forecast reaches 120 frames: a later lock leaves `ms` as it is. */
+function searchMsBeforeNaturalLock(session, id, { decision, movement }, ms) {
+  const margin = inputLeadFrames(session, id) + NATURAL_LOCK_MARGIN_FRAMES;
+  const horizon = movement.frame + Math.min(120, Math.ceil(ms * 60 / 1000) + margin);
+  const safeFrame = lastSafeFrameBeforeNaturalLock(decision, movement, horizon,
+    { timeProgression: session.round.timeProgression, naturalGravity: session.round.naturalGravity });
+  return safeFrame === null ? ms : Math.max(LEAST_SEARCH_MS, Math.min(ms, Math.floor((safeFrame - movement.frame - margin) * 1000 / 60)));
+}
+/** Where the network bot was with a piece that gravity locked without an input (a key of `noKeyLocks` below). A question that is
+ * open may be that of the piece before: its worker is not free for this one. A plan that waits for its first input is none of them. */
+function noKeyLockStage(session, id) {
+  return session.asks[id] ? 'searching' : session.ready[id] ? 'other' : session.networkStages[id]?.at ?? 'other';
+}
 const RERANK_FALLBACK_REASONS = new Set(['rerank-mismatch', 'rerank-unavailable', 'f14-rerank-unsupported']);
 function isRerankFallback(value) {
   if (RERANK_FALLBACK_REASONS.has(value?.reason)) return true;
@@ -531,7 +551,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
               initialGarbageById: { ...initialGarbageById, ...(handicapTerrain === null ? {} : { [humanSide]: handicapGarbageCells(handicapTerrain) }) },
               handlingById: types.left === 'human' ? { left: humanEngineHandling(body.humanControls) } : {} }), closed: false, failure: null,
             rg, rgPools, fresh, lockDue: Object.fromEntries(IDS.map(id => [id, lockTimeDueSides === null || lockTimeDueSides.includes(id)])),
-            clearSpeculation, crisisPace, paceBank: {}, paceTarget: {}, h1Rows: {}, network, asks: {}, jobs: {}, ready: {}, plans: {}, proposals: {}, speculations: {}, f14Requests: 0, pathWaits: {}, naturalLockChecks: {}, lastLock: {}, lockCounts: {}, misses: {}, leadFrames: {}, paceDeadline: {}, saved: null, maxTurns: body.maxTurns ?? null,
+            clearSpeculation, crisisPace, paceBank: {}, paceTarget: {}, h1Rows: {}, network, asks: {}, networkStages: {}, jobs: {}, ready: {}, plans: {}, proposals: {}, speculations: {}, f14Requests: 0, pathWaits: {}, naturalLockChecks: {}, lastLock: {}, lockCounts: {}, misses: {}, leadFrames: {}, paceDeadline: {}, saved: null, maxTurns: body.maxTurns ?? null,
             selections: {}, cachedPlans: {}, incomingObserved: {}, incomingWait: {}, freshRedecisions: {}, stallPenalty: { ...stallPenalty, rows: 0,
               forcedLockPending: false, dueFrame: stallPenalty.enabled ? 60 / stallPenalty.pps : null },
             diagnostics: Object.fromEntries(IDS.map(id => [id,
@@ -559,13 +579,20 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 // SELECTION LIMIT (half, same, double); a rerank runs no search and is not counted.
                 ...(parameters[id]?.perMoveBudgetEnabled === true ? { perMoveBudget: { half: 0, same: 0, double: 0 } } : {}),
                 // The experimental network bot (present only on its side): how it computes, its answers and the visits in them,
-                // the searches that the time ended and those taken back, the requests with an assumed opponent, the pieces it
+                // the searches that the time ended, those given less time because a natural lock was near (`timeShortened`) and
+                // those taken back, the requests with an assumed opponent, the pieces it
                 // gave no input for (HOLD already used, a board its search has no place for, no candidate left, none
-                // that the planner reached), and the moves of its answers that the engine cannot lock.
-                ...(id in network ? { network: { backend: network[id].backend, moves: 0, visits: 0, lastVisits: null, timeCuts: 0, searchMs: 0,
-                  cancelled: 0, assumedScreens: 0, noInput: { hold: 0, unplayable: 0, candidates: 0, unreached: 0 }, skippedMoves: 0 } } : {}),
+                // that the planner reached), and the moves of its answers that the engine cannot lock. `noKeyLocks`: the pieces
+                // that gravity locked without an input, by where the bot was with them at that moment: waiting for the
+                // search's answer, planning the route of an answer, a plan that came too late for its first input (the
+                // planner's stale: natural-lock), an answer without a playable move, none that the planner reached, or none of these.
+                ...(id in network ? { network: { backend: network[id].backend, moves: 0, visits: 0, lastVisits: null, timeCuts: 0, timeShortened: 0, searchMs: 0,
+                  cancelled: 0, assumedScreens: 0, noInput: { hold: 0, unplayable: 0, candidates: 0, unreached: 0 }, skippedMoves: 0,
+                  noKeyLocks: { searching: 0, planning: 0, lapsed: 0, noMove: 0, unreached: 0, other: 0 } } } : {}),
                 resolutionOutcomes: { preferred: 0, fallback: 0, notFound: 0, stale: 0 },
-                fallbackReasons: {}, pacedLocks: 0, deadlineExceededLocks: 0, paceAlignAttempts: 0, paceAlignedStarts: 0,
+                // Of the locks under a PPS LIMIT (`pacedLocks`), those after their deadline frame and those before it (`earlyLocks`:
+                // gravity would have locked the piece, or did). An early lock is not paid back, so the side then runs ahead of its PPS LIMIT.
+                fallbackReasons: {}, pacedLocks: 0, deadlineExceededLocks: 0, earlyLocks: 0, paceAlignAttempts: 0, paceAlignedStarts: 0,
                 ...(rg[id] ? { rg: { decisions: 0, applicable: 0, changed: 0, cached: 0, unplaced: 0, ms: 0, cachedMs: 0, reasons: {},
                   ...(rg[id].balanced ? { mode: 'rg-cb', cbInvoked: 0, cbChanged: 0 } : {}),
                   ...(rg[id].wait === 'block' ? {} : { wait: rg[id].wait, ready: 0, notReady: 0, seen: {} }) } } : {}) }])),
@@ -721,7 +748,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                   const due = session.paceDeadline[id] ?? interval;
                   session.paceDeadline[id] = (lock.frame !== paceFrame(due) ? lock.frame : due) + interval;
                   const stats = session.diagnostics[id];
-                  // CRISIS PACE aims at its own frame, so a lock is late only after that frame.
+                  // CRISIS PACE aims at its own frame, so a lock is late only after that frame, and early only before it.
                   const target = session.paceTarget[id] ?? paceFrame(due);
                   delete session.paceTarget[id];
                   if (session.crisisPace[id]) {
@@ -735,6 +762,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                   if (parameters.ppsEnabled !== false && !session.turnMatch.enabled) {
                     stats.pacedLocks++;
                     if (lock.frame > target) stats.deadlineExceededLocks++;
+                    else if (lock.frame < target) stats.earlyLocks++;
                   }
                   if (plan) {
                     stats.plannedLocks++;
@@ -744,7 +772,11 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                       if (selection.fallback) stats.lastFallback = { ...structuredClone(selection.fallback),
                         pieceIndex: lock.pieceIndex, frame: lock.frame };
                     }
-                  } else stats.naturalLocks++;
+                  } else {
+                    stats.naturalLocks++;
+                    // Counted here and not when the answer comes: this lock may end the round. Without gravity it was a hard drop.
+                    if (session.network[id] && session.round.naturalGravity) stats.network.noKeyLocks[noKeyLockStage(session, id)]++;
+                  }
                 }
                 delete session.plans[id];
                 delete session.selections[id];
@@ -753,6 +785,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 delete session.cachedPlans[id];
                 delete session.incomingWait[id];
                 delete session.naturalLockChecks[id];
+                delete session.networkStages[id];
                 // The piece the network bot was still thinking about is gone.
                 session.asks[id]?.cancel();
               }
@@ -910,7 +943,10 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           stats.pathBudgetWaits++;
           stats.lastPathBudgetWait = { frame, attempts: structuredClone(attempts) };
         }
-        if (session.network[id]) stats.network.noInput.unreached++;
+        if (session.network[id]) {
+          stats.network.noInput.unreached++;
+          session.networkStages[id].at = 'unreached';
+        }
         session.misses[id] = 0;
         return;
       }
@@ -996,16 +1032,20 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
   }
   // The experimental network bot's decision for the piece of `decision`: `{ status: 'no-input' }`, `{ moves, preferredWitness }`,
   // or null when the question was taken back. What it is asked is read here, before the first await: the opponent's screen is
-  // that of the frame `decision` was made in, and `lastWasClear` says whether the side's last lock before it cleared lines.
-  async function networkDecision(session, id, decision, lastWasClear, interval) {
-    const stats = session.diagnostics[id].network, parameters = session.parameters[id];
+  // that of the frame `decision` was made in. `initial` is the side's public state of that frame: whether its last lock cleared
+  // lines, and how long the piece has before gravity locks it.
+  async function networkDecision(session, id, decision, initial, interval) {
+    const stats = session.diagnostics[id].network, parameters = session.parameters[id], { lastWasClear } = initial.movement;
     const none = (reason, evidence) => { stats.noInput[reason]++; return { status: 'no-input', evidence: { reason, ...evidence } }; };
     if (decision.pieces.holdAvailable !== true) return none('hold');
     const { request, assumed } = matchRequest({ decision, lastWasClear, opponentScreen: session.round.opponentScreenObservation(id),
-      sent: session.round.recentSentRows(id), timeProgression: session.round.timeProgression, arm: armOf(parameters.visits) });
+      sent: session.round.recentSentRows(id), timeProgression: session.round.timeProgression, arm: armOf(parameters.visits), nextPieces: parameters.nextPieces });
     if (assumed) stats.assumedScreens++;
-    const asked = session.network[id].ask(request, { visits: parameters.visits, ms: !parameters.thinkTimeEnabled ? null
-      : interval === 0 ? parameters.thinkMs : realtimeCc2ThinkMs({ thinkMs: parameters.thinkMs, stepFrames: interval }) });
+    const thinkMs = !parameters.thinkTimeEnabled ? null
+      : interval === 0 ? parameters.thinkMs : realtimeCc2ThinkMs({ thinkMs: parameters.thinkMs, stepFrames: interval });
+    const ms = thinkMs === null ? null : searchMsBeforeNaturalLock(session, id, initial, thinkMs);
+    if (ms !== thinkMs) stats.timeShortened++;
+    const asked = session.network[id].ask(request, { visits: parameters.visits, ms });
     // Whether this round took the question back: an answer that says so without that is none.
     let takenBack = false;
     const question = { cancel() { takenBack = true; asked.cancel(); }, abandon() { takenBack = true; asked.abandon(); } };
@@ -1074,6 +1114,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     const decision = lockTimeDecision(session, id, initial, dueFrame);
     const state = nativeInputState(decision, parameters, type);
     const identity = pieceIdentity(initial);
+    // This piece's own record: a job that outlives its piece writes to one that nothing reads any more.
+    const stage = session.network[id] ? session.networkStages[id] ??= { at: null } : null;
     // H1: the opponent's B2B at this request (read now, at the frame of `initial`, before any await).
     const threat = opponentThreat(session, id);
     // The speculation that may serve this request keeps this count from now on (see the step loop).
@@ -1106,7 +1148,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           proposed = answer.moves.length === 0 ? { identity, state: savedState, status: 'no-input', evidence: structuredClone(answer.evidence ?? null) }
             : { identity, state: savedState, moves: structuredClone(answer.moves) };
         } else if (session.network[id]) {
-          const decided = await networkDecision(session, id, decision, initial.movement.lastWasClear, interval);
+          const decided = await networkDecision(session, id, decision, initial, interval);
           if (decided === null) return;
           proposed = { identity, state: savedState, ...decided };
         } else if (F14_CORE_TYPES.has(type)) {
@@ -1223,6 +1265,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
         if (response) proposed = { identity, state: savedState, moves: structuredClone(response.suggestion?.moves ?? response.moves) };
         session.diagnostics[id].decisionMs += Math.max(0, now() - decisionStarted);
       }
+      // HOLD already used: nothing was asked, so that is no answer without a move.
+      if (stage) stage.at = proposed.status !== 'no-input' ? 'planning' : proposed.evidence.reason === 'hold' ? null : 'noMove';
       // A search of the network may take longer than its idle planning session is kept.
       if (session.network[id] && live(session)) await runtime.prepareSessions?.({ sessions: [{ sessionKey, type, plannerOnly: true }] });
       if (!live(session)) return;
@@ -1244,7 +1288,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
       // The one-frame headroom after a miss (late or mismatched result) applies
       // to this piece only. It is added here, not kept in leadFrames, so an
       // adopted plan does not pass it on to the next piece.
-      const leadFrames = (session.leadFrames[id] ?? 2) + ((session.misses[id] ?? 0) > 0 ? 1 : 0);
+      const leadFrames = inputLeadFrames(session, id);
       // Clamp after adding retry headroom, against the forecast's own boundary.
       const minStartFrame = Math.min(latest.movement.frame + 120, session.round.frame + leadFrames);
       const startFrame = Math.min(latest.movement.frame + 120, Math.max(minStartFrame, dueFrame));
@@ -1295,6 +1339,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
       if (resolved.status === 'stale' && resolved.reason === 'natural-lock') {
         // This is expected idle play, not a missed deadline. Bind the wait to
         // the position forecast, never to a new piece reached during the job.
+        if (stage) stage.at = 'lapsed';
         const forecastIdentity = pieceIdentity(latest);
         if (equal(forecastIdentity, pieceIdentity(session.round.publicState(id)))) {
           session.pathWaits[id] = structuredClone(forecastIdentity);
@@ -1328,7 +1373,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
       // than the deadline.
       const span = resolved.status === 'planned' ? resolved.plan.lockedAtFrame - resolved.plan.startedAtFrame : 0;
       const earlier = Math.max(dueFrame - span,
-        session.round.frame + (session.leadFrames[id] ?? 2) + ((session.misses[id] ?? 0) > 0 ? 1 : 0));
+        session.round.frame + inputLeadFrames(session, id));
       if (interval > 0 && !session.turnMatch.enabled && plannedStart === startFrame && span > 0 && earlier < startFrame) {
         diagnostics.paceAlignAttempts++;
         const alignStarted = now();

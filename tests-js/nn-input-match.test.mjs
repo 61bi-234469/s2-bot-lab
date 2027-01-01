@@ -46,18 +46,41 @@ function plainMove({ queue: [symbol], board }) {
 }
 const { init, tick } = Engine.prototype;
 
+/** A clock for a match whose work takes time: `sleep` ends when `advance` has come to it. One call of the network takes `networkMs`. */
+function steppedClock(networkMs) {
+  let time = 0;
+  const waiting = [];
+  return { networkMs, now: () => time, sleep: (ms) => new Promise((resolve) => { waiting.push({ at: time + ms, resolve }); }),
+    async advance(ms) {
+      const end = time + ms;
+      for (;;) {
+        await immediate();
+        const next = waiting.filter(({ at }) => at <= end).sort((a, b) => a.at - b.at)[0];
+        if (next === undefined) break;
+        waiting.splice(waiting.indexOf(next), 1);
+        time = next.at;
+        next.resolve();
+      }
+      time = end;
+    } };
+}
+
 /**
  * One match, stepped frame by frame; after each frame everything that is being worked out is waited for.
  * `hidden(engine, side)` changes a referee's engine after its tick and gives back how to undo that before the next one: what is read
  * between two ticks is read with the change, and the game itself goes on without it. `born(engine)` changes one when it is made, `events(engine, side)`
  * adds the referee's events to a tick. `searched(request, answer, side)` may answer in place of the search, `wrap` changes the bot,
- * `resolve` the planner. `keys(frame)` are the inputs of You (1P).
+ * `resolve` the planner. `keys(frame)` are the inputs of You (1P). With a `clock` (`steppedClock`) each frame takes its 1/60 s, and what
+ * is not done by then goes on in the next one.
  */
 async function match(t, { left = "human", right = BOT, seed = 42, parameters = PLAIN, leftParameters = parameters, frames = 60, until = () => false, keys = () => [], hidden = null, born = null,
-  events = null, searched = null, wrap = (bot) => bot, resolve = resolveInputJob, propose = null, start = {} } = {}) {
+  events = null, searched = null, wrap = (bot) => bot, resolve = resolveInputJob, propose = null, start = {}, clock = null } = {}) {
   let busy = 0, making = false;
   const engines = {}, undo = new Map(), asks = [], plans = [], bytes = readFileSync(WASM), workers = [];
-  t.mock.method(performance, "now", () => 0);
+  const now = () => clock?.now() ?? 0;
+  // The end of a test puts mocks of one method back oldest first, which would leave that of its first match in place for the tests after it.
+  t.mock.restoreAll();
+  t.mock.method(performance, "now", now);
   t.mock.method(Engine.prototype, "init", function (...args) { const made = init.apply(this, args); if (making) born?.(this); return made; });
   t.mock.method(Engine.prototype, "tick", function (list) {
     const target = list.find(({ type, data }) => type === "ige" && data.type === "target");
@@ -78,7 +101,7 @@ async function match(t, { left = "human", right = BOT, seed = 42, parameters = P
         load: async (loading) => {
           loading("WebGPU");
           const { search, standIn } = await openSearch(bytes);
-          return { backend: "WebGPU", rows: 32, network: async (rows, count) => standIn(rows, count),
+          return { backend: "WebGPU", rows: 32, network: async (rows, count) => { if (clock !== null && !making) await clock.sleep(clock.networkMs); return standIn(rows, count); },
             search: async (request, network, live, rows) => { const answer = await search(request, network, live, rows); return searched?.(request, answer, this.index) ?? answer; } };
         } });
       assert.equal(options.name, "s2-nn-match");
@@ -105,7 +128,7 @@ async function match(t, { left = "human", right = BOT, seed = 42, parameters = P
         return result;
       } finally { busy -= 1; }
     } };
-  const handlers = createGuiInputMatchHandlers({ runtime, networkBot, now: () => 0 });
+  const handlers = createGuiInputMatchHandlers({ runtime, networkBot, now });
   const call = (path, body) => handlers.handle({ method: "POST", path: `/api/input-match/${path}`, body });
   let view = null;
   making = true;
@@ -117,7 +140,7 @@ async function match(t, { left = "human", right = BOT, seed = 42, parameters = P
   const step = async () => {
     const frame = view.clock.logicalFrame, result = await call("step", { sessionId: view.sessionId, frame: frame + 1, ...(left === "human" ? { inputs: keys(frame) } : {}) });
     if (result.status === 200) view = result.body;
-    await settle();
+    await (clock === null ? settle() : clock.advance(1000 / 60));
     return result;
   };
   for (let frame = 0; frame < frames && view.status === "active" && !until(view); frame += 1) {
@@ -560,6 +583,104 @@ test(`a piece whose HOLD is used already is not asked about${title}`, { skip }, 
   await close(played);
 });
 
+// --- a natural lock that comes before the search is done ------------------------------------------------------------------------------
+/** A stack that reaches the piece where it appears: gravity locks that piece 31 frames after it is there, and the side is out. */
+const HIGH = [...columns(21, [3, 4, 5, 6]), ...columns(12, [0, 1, 2, 7, 8])];
+const ONE_CLASS = { searching: 0, planning: 0, lapsed: 0, noMove: 0, unreached: 0, other: 0 };
+
+test("on a high stack a slow search is cut in time for the natural lock, and its move is played", { skip }, async (t) => {
+  // 2,000 visits are 63 calls of 32 rows or more, so they take 500 ms; one call is short.
+  for (const today of [true, false]) {
+    const clock = steppedClock(500 / 63), raise = blocks(HIGH), limits = [];
+    // `today`: the time of the question as it was before it followed the natural lock.
+    const wrap = (bot) => ({ ...bot, open: async (side) => { const player = await bot.open(side); return { ...player, ask(request, asked) {
+      limits.push(asked);
+      return player.ask(request, today ? { ...asked, ms: 500 } : asked);
+    } }; } });
+    const played = await match(t, { clock, wrap, parameters: {}, until: (view) => view.bots[1].stats.turns > 0,
+      resolve: async (payload) => { await clock.sleep(5); return resolveInputJob(payload); },
+      hidden: (engine, side) => { if (side === "right" && engine.frame === 1) raise(engine); return undefined; } });
+    const { plannedLocks, naturalLocks, network } = played.bot.inputExecution;
+    assert.deepEqual(limits[0], { visits: 2000, ms: 400 });
+    assert.equal(network.timeCuts, 1);
+    assert.ok(network.lastVisits >= 32 && network.lastVisits < 2000, `${network.lastVisits} visits`);
+    if (today) {
+      assert.deepEqual([played.view.status, played.view.outcome.winnerBotId, played.view.clock.logicalFrame], ["complete", "left", 32]);
+      assert.deepEqual([plannedLocks, naturalLocks, network.noKeyLocks], [0, 1, { ...ONE_CLASS, lapsed: 1 }]);
+    } else {
+      assert.deepEqual([played.view.status, plannedLocks, naturalLocks, network.noKeyLocks], ["active", 1, 0, ONE_CLASS]);
+      assert.ok(network.timeShortened >= 1);
+      assert.ok(played.plans[0].result.plan.events.some(({ type }) => type === "keydown"), "keys");
+    }
+    await close(played);
+  }
+});
+
+test("the time of a question is the one before, or what the natural lock leaves, and none with THINK TIME off", async () => {
+  const wanted = [[HIGH, {}, 383, 1], [HIGH, { thinkMs: 300 }, 300, 0], [HIGH, { pps: 0.2, thinkMs: 5000 }, 383, 1], [HIGH, { ppsEnabled: false, thinkMs: 10_000 }, 383, 1],
+    [HIGH, { thinkTimeEnabled: false }, null, 0], [HIGH, { thinkTimeEnabled: false, ppsEnabled: false }, null, 0],
+    // The lock is further away than the search takes.
+    [columns(19, [3, 4, 5, 6]), {}, 500, 0], [[], {}, 500, 0], [[], { ppsEnabled: false, thinkMs: 10_000 }, 10_000, 0]];
+  for (const [right, rightParameters, ms, shortened] of wanted) {
+    const { bot, asked } = scripted(), { call, start } = handlersOf(bot, undefined, { initialGarbageById: { right } }), { sessionId } = await start({ rightParameters });
+    const { body } = await call("step", { sessionId, frame: 1 });
+    assert.deepEqual(asked.map(({ limits }) => limits), [{ visits: 2000, ms }], JSON.stringify(rightParameters));
+    assert.equal(body.bots[1].inputExecution.network.timeShortened, shortened, JSON.stringify(rightParameters));
+    await call("close", { sessionId });
+  }
+});
+
+test("a piece that nothing can save any more is asked about with the least time", async () => {
+  // The first piece locks unanswered, and its answer keeps the worker until the second one has lain there for 25 frames.
+  const { bot, asked } = scripted(), { call, start } = handlersOf(bot, undefined, { initialGarbageById: { right: columns(19, [3, 4, 5, 6]) } }), { sessionId } = await start();
+  let frame = 0, view = null;
+  const step = async () => { const { status, body } = await call("step", { sessionId, frame: frame += 1 }); assert.equal(status, 200, JSON.stringify(body)); view = body; };
+  while (view?.bots[1].stats.turns !== 1) await step();
+  const locked = frame;
+  while (frame < locked + 25) await step();
+  asked[0].resolve({ cancelled: true });
+  await step();
+  await step();
+  assert.deepEqual(asked.map(({ limits }) => limits.ms), [500, 10]);
+  while (view.status === "active") await step();
+  assert.ok(frame < locked + 40, "the second piece locked where it appeared");
+  const { network } = view.bots[1].inputExecution;
+  assert.deepEqual([network.timeShortened, network.noKeyLocks], [1, { ...ONE_CLASS, searching: 2 }]);
+});
+
+test("a natural lock without an input is counted at once by where the bot was, also when it ends the round", async () => {
+  const everyMove = { move: 0, ranking: Array.from({ length: 5760 }, (_, i) => i), visits: 500, cut: false, ms: 1 };
+  const real = async (payload) => resolveInputJob(payload);
+  const cases = { searching: [real, null], planning: [() => new Promise(() => {}), everyMove], lapsed: [real, everyMove, 29], noMove: [real, { cannotHandle: "no legal move" }],
+    unreached: [async (payload) => ({ status: "not-found", boundary: resolveInputJob(payload).boundary, attempts: [] }), everyMove] };
+  for (const [name, [resolve, answer, at = 1]] of Object.entries(cases)) {
+    const { bot, asked } = scripted(), { call, start } = handlersOf(bot, resolve, { initialGarbageById: { right: HIGH } }), { sessionId } = await start();
+    let view = null;
+    for (let frame = 1; view?.status !== "complete"; frame += 1) {
+      assert.ok(frame <= 31, name);
+      const { status, body } = await call("step", { sessionId, frame });
+      assert.equal(status, 200, `${name}: ${JSON.stringify(body)}`);
+      view = body;
+      if (frame < 31) assert.deepEqual(view.bots[1].inputExecution.network.noKeyLocks, ONE_CLASS, name);
+      if (frame === at && answer !== null) asked[0].resolve(answer);
+    }
+    const { naturalLocks, network } = view.bots[1].inputExecution;
+    assert.deepEqual([view.clock.logicalFrame, view.outcome.winnerBotId, naturalLocks, asked.length], [31, "left", 1, 1], name);
+    assert.deepEqual(network.noKeyLocks, { ...ONE_CLASS, [name]: 1 });
+  }
+});
+
+test("a piece whose HOLD is used already is none of those, and a hard drop in place of gravity is not counted", { skip }, async (t) => {
+  const raise = blocks(HIGH);
+  for (const [start, other] of [[{}, 1], [{ naturalGravity: false }, 0]]) {
+    const played = await match(t, { start, until: (view) => view.status === "complete", hidden: (engine, side) => {
+      if (side === "right" && engine.frame === 1) { raise(engine); engine.holdLocked = true; }
+      return undefined;
+    } });
+    assert.deepEqual([played.view.status, played.bot.inputExecution.naturalLocks, played.stats.noKeyLocks], ["complete", 1, { ...ONE_CLASS, other }]);
+  }
+});
+
 // --- the rows a lock sent ------------------------------------------------------------------------------------------------------------
 test("the round tells the rows each of the last eight locks sent after cancelling, of every kind of lock", async (t) => {
   // The left side has a well on the right and clears four rows with each I; rows of the opponent wait for some of its locks.
@@ -618,8 +739,8 @@ function scripted() {
     return { answer: question.answer, cancel() { question.cancelled += 1; }, abandon() { question.abandoned += 1; question.resolve({ cancelled: true }); } };
   } }; } } };
 }
-function handlersOf(bot, resolve = async () => ({ status: "stale" })) {
-  const handlers = createGuiInputMatchHandlers({ now: () => 0, networkBot: bot, runtime: { closeSessions: async () => {}, resolveInput: resolve } });
+function handlersOf(bot, resolve = async () => ({ status: "stale" }), more = {}) {
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, ...more, networkBot: bot, runtime: { closeSessions: async () => {}, resolveInput: resolve } });
   const call = async (path, body) => { const result = await handlers.handle({ method: "POST", path: `/api/input-match/${path}`, body }); for (let i = 0; i < 6; i += 1) await immediate(); return result; };
   return { call, start: async (body = {}) => (await call("start", { left: "human", right: BOT, seed: 42, ...body })).body };
 }
@@ -641,6 +762,31 @@ test("PPS LIMIT, VISITS and THINK TIME reach the question", async () => {
   for (let frame = 1; frame <= 12 && asked.length === 0; frame += 1) await call("step", { sessionId, frame, inputs: frame === 3 ? tap(2, "hardDrop") : [] });
   assert.equal(asked[0].limits.ms, 1000);
   await call("close", { sessionId });
+});
+
+test("the setting NEXT reaches the question of a match, and the opponent's NEXT stays at five", async () => {
+  const asks = [];
+  for (const rightParameters of [{}, { nextPieces: 14 }, { nextPieces: 5 }]) {
+    const { bot, asked } = scripted(), { call, start } = handlersOf(bot), { sessionId } = await start({ rightParameters });
+    await call("step", { sessionId, frame: 1 });
+    asks.push(JSON.stringify(asked[0].request));
+    const { before, opponent } = asked[0].request;
+    // The current piece and its NEXT: a round shows 13 at its first piece.
+    assert.deepEqual([before.queue.length, opponent.next.length], [1 + (rightParameters.nextPieces === 5 ? 5 : 13), 5]);
+    await call("close", { sessionId });
+  }
+  assert.equal(asks[1], asks[0]);
+});
+
+test("with NEXT 5 the search answers every question with moves the engine locks, and they are played", { skip }, async (t) => {
+  const played = await match(t, { keys: drops, parameters: { ...PLAIN, nextPieces: 5 } });
+  assert.ok(played.asks.length >= 6 && played.bot.stats.turns >= 5, `${played.asks.length} questions, ${played.bot.stats.turns} pieces`);
+  for (const { message: { request } } of played.asks) assert.deepEqual([request.before.queue.length, request.opponent.next.length], [6, 5]);
+  const { moves, visits, skippedMoves, noInput } = played.stats;
+  assert.ok(moves >= 6 && visits === moves * VISITS, `${visits} visits in ${moves} moves`);
+  assert.deepEqual([skippedMoves, noInput], [0, { hold: 0, unplayable: 0, candidates: 0, unreached: 0 }]);
+  assert.ok(played.plans.every(({ payload, result }) => payload.preferredWitness !== null && result.status === "planned"));
+  await close(played);
 });
 
 test("the piece is gone while it is thought about: the search is taken back, and the next piece is asked about after its answer", async () => {

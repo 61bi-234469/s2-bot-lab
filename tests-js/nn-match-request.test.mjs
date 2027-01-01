@@ -6,6 +6,8 @@ import test from "node:test";
 import { Engine } from "@haelp/teto/engine";
 import { cases, formFaults } from "../scripts/nn-analysis-cases.mjs";
 import * as shared from "../src-js/nn-analysis-request.mjs";
+import { EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS, defaultBotParameters, fairComparisonBotParameters, normalizeBotParameters } from "../src-js/bot-parameters.mjs";
+import { BOT_DEFAULTS_REVISION, EXPERIMENTAL_DEFAULTS_REVISION, sanitizePreferences } from "../cc2-gui/preferences.mjs";
 import { ARM, armOf } from "../src-js/nn-search-bridge.mjs";
 import { buildEngineConfig, inputExecutionOptions } from "../src-js/replay/engine-config.mjs";
 import { createS2AmountOnlyDecisionState } from "../src-js/s2-amount-only-decision-state.mjs";
@@ -53,6 +55,43 @@ test("each thing the network reads changes the request, and nothing else is read
   const unread = changed(decision, (d) => { d.garbage = { holes: [3] }; d.incoming.packets = [{ hole: 3, frame: 9 }]; d.pieces.queueModel = { seed: 7 }; d.pieces.known.splice(14, Infinity, "I", "I"); d.movement = { frame: 1 }; });
   assert.equal(JSON.stringify(ask({ decision: unread }).request), known);
   assert.equal(JSON.stringify(ask({ opponentScreen: changed(SCREEN, (s) => { s.current.cells = [[0, 0]]; }) }).request), known);
+});
+
+test("NEXT is the number of the player's own pieces in the request, 14 without it, and never one of the opponent's", () => {
+  const other = (piece) => (piece === "I" ? "O" : "I"), { current, known } = decision.pieces, text = (change) => JSON.stringify(ask(change).request);
+  // An assumed opponent is made from these pieces, so it may not read past them either.
+  for (const opponentScreen of [SCREEN, null]) {
+    for (const nextPieces of [5, 9, 14]) {
+      const asked = { opponentScreen, nextPieces }, { request } = ask(asked), at = (i) => ({ ...asked, decision: changed(decision, (d) => { d.pieces.known[i] = other(d.pieces.known[i] ?? "T"); }) });
+      assert.equal(request.before.queue, [current, ...known.slice(0, nextPieces)].join(""));
+      assert.deepEqual(request.opponent.next, opponentScreen?.next ?? known.slice(0, 5));
+      assert.notEqual(text(at(nextPieces - 1)), text(asked), `NEXT ${nextPieces}: its last piece`);
+      assert.equal(text(at(nextPieces)), text(asked), `NEXT ${nextPieces}: the piece after it`);
+      // Nothing but the queue follows the setting.
+      assert.equal(JSON.stringify(request).replace(request.before.queue, ""), text({ opponentScreen }).replace([current, ...known.slice(0, 14)].join(""), ""));
+    }
+    assert.equal(text({ opponentScreen }), text({ opponentScreen, nextPieces: 14 }));
+    assert.equal(text({ opponentScreen, nextPieces: undefined }), text({ opponentScreen }));
+  }
+});
+
+test("the setting NEXT is from 5 to 14, is left out at 14, and is read back from saved settings", () => {
+  const bot = shared.BOT_ID, read = (parameters) => normalizeBotParameters(bot, parameters);
+  const { label, minimum, maximum, defaultValue, omitDefault, description } = EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS[bot].parameters.find(({ key }) => key === "nextPieces");
+  assert.deepEqual([label, minimum, maximum, defaultValue, omitDefault], ["NEXT", 5, 14, 14, true]);
+  assert.match(description, /操作中のミノと HOLD は数えません.+14 より短くしたときの強さは未確認/u);
+  const before = { ppsEnabled: true, pps: 1, visits: 2000, thinkTimeEnabled: true, thinkMs: 500 };
+  for (const same of [defaultBotParameters(bot), read({}), read({ nextPieces: 14 })]) assert.equal(JSON.stringify(same), JSON.stringify(before));
+  assert.deepEqual(read({ nextPieces: 5 }), { ...before, nextPieces: 5 });
+  for (const nextPieces of [4, 15, 5.5, "7"]) assert.throws(() => read({ nextPieces }), /nextPieces must be an integer from 5 to 14/u);
+  // The other bots have QUEUE DEPTH, which counts the current piece.
+  assert.throws(() => read({ queueDepth: 14 }), /unsupported/u);
+  assert.throws(() => normalizeBotParameters("cc2-s2-champion", { nextPieces: 5 }), /unsupported/u);
+  // FAIR COMPARISON puts it back to its default and keeps the rest.
+  assert.deepEqual(fairComparisonBotParameters(bot, { nextPieces: 5, visits: 800 }), { ...before, visits: 800 });
+  const botParameters = { left: { [bot]: read({ nextPieces: 5, pps: 2 }) }, right: { [bot]: read({}) } };
+  const saved = JSON.parse(JSON.stringify({ botDefaultsRevision: BOT_DEFAULTS_REVISION, experimentalDefaultsRevision: EXPERIMENTAL_DEFAULTS_REVISION, botParameters }));
+  assert.deepEqual(sanitizePreferences(saved, normalizeBotParameters).botParameters, { left: { [bot]: { ...before, pps: 2, nextPieces: 5 } }, right: { [bot]: before } });
 });
 
 test("a screen that is later, missing or malformed is replaced by the assumed opponent of an analysis, and never fails", () => {

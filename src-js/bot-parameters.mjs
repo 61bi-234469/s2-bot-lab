@@ -387,7 +387,7 @@ export const BOT_PARAMETER_DEFINITIONS = Object.freeze({
  */
 export const EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS = Object.freeze({
   "nn-screen-o": Object.freeze({
-    label: "Nold Nlear 1.3（実験）",
+    label: "Nold Nlear 1.3.1（実験）",
     description: [
       "由来：このプロジェクトで、自己対戦だけから学習したニューラルネットワークの bot です。",
       "調整・意図：相手の画面も見て、訪問数（VISITS）ぶんの先読みで手を選びます。",
@@ -403,6 +403,9 @@ export const EXPERIMENTAL_BOT_PARAMETER_DEFINITIONS = Object.freeze({
         description: "先読みで調べる局面の数の上限です。THINK TIME が ON のときは、時間が先に尽きれば、そこまでに調べた分で手を選びます。" }),
       ...CC2_PARAMETERS.filter(({ key }) => key === "thinkTimeEnabled" || key === "thinkMs").map((parameter) => Object.freeze({ ...parameter,
         defaultValue: parameter.key === "thinkMs" ? 500 : true })),
+      // Not `queueDepth`, which counts the current piece too. 14 is what its requests always had, and is left out of the parameters.
+      Object.freeze({ key: "nextPieces", label: "NEXT", group: "input", type: "integer", minimum: 5, maximum: 14, step: 1, defaultValue: 14, omitDefault: true, suffix: "pieces",
+        description: "対戦の先読みに使う、自分の NEXT の数です。操作中のミノと HOLD は数えません。既定は 14 です。14 より短くしたときの強さは未確認です。" }),
     ]),
   }),
 });
@@ -483,7 +486,9 @@ export function normalizeBotParameters(botType, input = {}) {
  * limiter is represented as OFF here. */
 export function fairComparisonBotParameters(botType, input = {}) {
   const normalizedType = botType === "cc2" ? "cc2-raw" : botType;
-  if (!normalizedType.startsWith("cc2-")) return normalizeBotParameters(botType, input);
+  // Any other bot keeps its settings but for those that are left out at their default: they go back to it, as the opt-ins below.
+  if (!normalizedType.startsWith("cc2-")) return normalizeBotParameters(botType, { ...input,
+    ...Object.fromEntries(definitionFor(normalizedType).parameters.filter(({ omitDefault }) => omitDefault === true).map(({ key, defaultValue }) => [key, defaultValue])) });
   // FAIR keeps the single-thread search: MULTITHREAD changes how the search draws (batches of 8).
   const multithread = definitionFor(normalizedType).parameters.some((parameter) => parameter.key === MULTITHREAD_PARAMETER.key)
     ? { [MULTITHREAD_PARAMETER.key]: false } : {};
