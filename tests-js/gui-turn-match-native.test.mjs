@@ -201,12 +201,12 @@ test("RG-CB outside TTRM INPUT: the local server and the static handlers play th
     },
     async closeSessions({ sessionKeys }) { for (const key of sessionKeys) { void sessions.get(key)?.close(); sessions.delete(key); } },
   } });
-  const bot = (rgCbEnabled) => ({ selectionLimit: 512, ...(rgCbEnabled ? { rgCbEnabled } : {}) });
+  const bot = (rgCbEnabled) => ({ selectionLimit: 512, ...(rgCbEnabled ? { rgCbEnabled } : { ppsBandAutoEnabled: false }) });
   const body = { left: "cc2-s2-champion", right: "cc2-s2-champion", leftParameters: bot(true), rightParameters: bot(false), seed: SEED, maxTurns: null, firstTo: 1 };
   /** The first moves of the match, and what RG-CB did in them. */
-  const play = async (call) => {
+  const play = async (call, sent = body) => {
     const ok = async (path, sent) => { const { status, body: answer } = await call(path, sent); assert.equal(status, 200, JSON.stringify(answer)); return answer; };
-    let view = await ok("/api/match/start", body);
+    let view = await ok("/api/match/start", sent);
     const moves = [];
     for (let step = 0; step < 24; step += 1) { view = await ok("/api/match/step", {}); moves.push(view.bots.map(({ move, board }) => ({ move, board }))); }
     const { ms, ...counts } = view.bots[0].rg;
@@ -219,8 +219,12 @@ test("RG-CB outside TTRM INPUT: the local server and the static handlers play th
     const local = await play((path, sent) => staticHost.handle({ method: "POST", path, body: sent }));
     assert.equal(local.counts.decisions, 24);
     assert.ok(local.counts.changed > 0);
+    // By default PPS BAND AUTO chooses the very same play (Sold Slear 1.7.1).
+    const byDefault = { ...body, leftParameters: { selectionLimit: 512 } }, automatic = { ...local, counts: { ...local.counts, auto: "rg-cb-untimed" } };
+    assert.deepEqual(await play((path, sent) => staticHost.handle({ method: "POST", path, body: sent }), byDefault), automatic);
     await withNativeServer(async (call) => {
       assert.deepEqual(await play(call), local);
+      assert.deepEqual(await play(call, byDefault), automatic);
       const turn = { left: "human", right: "cc2-s2-champion", rightParameters: bot(true), seed: SEED, maxTurns: null, firstTo: 1 };
       await call("/api/match/start", { ...turn, turnMatch: { enabled: true, order: "bot-first" } });
       const played = await call("/api/match/step", {});
@@ -242,7 +246,10 @@ test("RG-CB outside TTRM INPUT: the local server and the static handlers play th
       assert.equal(refused.status, 400);
       assert.match(refused.body.error, /RG-CB \(EXPERIMENTAL\) could not start: RG spike search WASM artifact not found/);
       assert.equal((await call("/api/match/step", {})).status, 409);
-      assert.equal((await call("/api/match/start", { ...body, leftParameters: bot(false) })).status, 200);
+      const without = await call("/api/match/start", byDefault);
+      assert.equal(without.status, 200, JSON.stringify(without.body));
+      assert.equal(without.body.bots[0].rg.auto, "unavailable");
+      assert.equal((await call("/api/match/step", {})).status, 200);
     }, ["--spike-wasm=target/no-such-spike.wasm"]);
   } finally { await staticHost.dispose(); }
 });

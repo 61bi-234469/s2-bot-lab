@@ -31,7 +31,7 @@ export const CHAMPION_QUEUE_MAXIMUM = 28;
  * (2026-12-16..12-19), which runs the SPSA v11 profile and differs from 1.4
  * only in TTRM INPUT, and Sold Slear 1.6 (2026-12-19..12-30), which runs it
  * too and differs from 1.5 only by PPS BAND AUTO in TTRM INPUT. The current
- * champion (Sold Slear 1.7) has the same base profile; REAL SPAWN, on by
+ * champion (Sold Slear 1.7.1) has the same base profile; REAL SPAWN, on by
  * default, adds two keys to it (`createChampionProfile`). */
 const F14_CORE_BASE_PROFILES = Object.freeze({
   "cc2-s2-champion-profile-b": () => createPublicCompatProfile(),

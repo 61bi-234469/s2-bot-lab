@@ -1,4 +1,4 @@
-// RG-CB (EXPERIMENTAL) outside TTRM INPUT (src-js/match-rg-cb.mjs) through the static match handlers: where it works, what it plays, and how
+// RG-CB outside TTRM INPUT (src-js/match-rg-cb.mjs), by its own setting and by PPS BAND AUTO, through the static match handlers: where it works, what it plays, and how
 // its spike pools start, fail and end. The core and the spike search are fakes.
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -6,10 +6,11 @@ import test from "node:test";
 import { canonicalize } from "../scripts/cs1.mjs";
 import { createGuiRequestHandlers } from "../src-js/gui-request-handlers.mjs";
 import { cc2MoveToCanonicalPlacement } from "../src-js/cc2-s2-adapter.mjs";
+import { defaultBotParameters } from "../src-js/bot-parameters.mjs";
 import { matchRgCbSides } from "../src-js/match-rg-cb.mjs";
 import { fakeF14Decision } from "./helpers/fake-f14-decision.mjs";
 
-const CHAMPION = "cc2-s2-champion", ON = { rgCbEnabled: true };
+const CHAMPION = "cc2-s2-champion", ON = { rgCbEnabled: true }, AUTO_OFF = { ppsBandAutoEnabled: false };
 const pose = ({ piece, rotation, x, y, usedHold }) => canonicalize({ piece, rotation, x, y, usedHold });
 
 /** The core: it plays the first piece in the middle and knows one other root move, at the left wall. Its moves lie on the floor, so a
@@ -79,7 +80,7 @@ test("a side with RG-CB ON plays the rule's move, and the view counts it", async
 });
 
 test("OFF, under FAIR COMPARISON and in a real-time 1P match the core is asked as before and no pool starts", async () => {
-  for (const body of [match({ leftParameters: {} }), match({ fairComparison: true })]) {
+  for (const body of [match({ leftParameters: AUTO_OFF }), match({ left: "cc2-s2-champion-pps-band-auto", leftParameters: {} }), match({ fairComparison: true })]) {
     const core = fakeCore(), pools = fakePools(), api = host(core, pools);
     const started = await ok(api, "start", body), left = (await stepUntilAsked(api, core)).bots[0];
     assert.equal(pools.pools.length, 0);
@@ -106,9 +107,10 @@ test("a turn match uses it", async () => {
 
 test("only a gated side with the setting ON plays it", () => {
   const turnMatch = { enabled: false }, types = { left: CHAMPION, right: "cc2-raw" };
-  assert.deepEqual(matchRgCbSides({ types, parameters: { left: ON, right: {} }, humanSide: null, turnMatch }), ["left"]);
-  assert.deepEqual(matchRgCbSides({ types, parameters: { left: {}, right: ON }, humanSide: null, turnMatch }), []);
-  assert.deepEqual(matchRgCbSides({ types: { left: "human", right: CHAMPION }, parameters: { left: {}, right: ON }, humanSide: "left", turnMatch }), []);
+  assert.deepEqual(matchRgCbSides({ types, parameters: { left: ON, right: {} }, humanSide: null, turnMatch }), { left: "own" });
+  assert.deepEqual(matchRgCbSides({ types, parameters: { left: {}, right: ON }, humanSide: null, turnMatch }), {});
+  assert.deepEqual(matchRgCbSides({ types: { left: "human", right: CHAMPION }, parameters: { left: {}, right: ON }, humanSide: "left", turnMatch }), {});
+  assert.deepEqual(matchRgCbSides({ types: { left: CHAMPION, right: "cc2-s2-champion-pps-band-auto" }, parameters: { left: defaultBotParameters(CHAMPION), right: defaultBotParameters("cc2-s2-champion-pps-band-auto") }, humanSide: null, turnMatch }), { left: "auto" });
 });
 
 test("a host without the pool, or a pool that cannot start, refuses the match and keeps nothing open", async () => {
@@ -163,7 +165,7 @@ test("the pool goes back when the match ends, is closed or is replaced, and the 
 });
 
 test("a start that another start or a close overtakes while its pool is starting leaves no pool in use", async () => {
-  for (const overtake of [(api) => ok(api, "start", match({ leftParameters: {} })), (api) => ok(api, "close")]) {
+  for (const overtake of [(api) => ok(api, "start", match({ leftParameters: AUTO_OFF })), (api) => ok(api, "close")]) {
     let open;
     const gate = new Promise((resolve) => { open = resolve; }), pools = fakePools({ start: () => gate }), api = host(fakeCore(), pools);
     const first = call(api, "start", match());
@@ -173,5 +175,49 @@ test("a start that another start or a close overtakes while its pool is starting
     assert.equal((await first).status, 409);
     assert.equal(pools.pools.length, 1);
     assert.equal(pools.open(), 0);
+  }
+});
+
+test("by default PPS BAND AUTO chooses it for the current champion, in a match of two bots and in a turn match, not in a real-time 1P match", async () => {
+  const core = fakeCore(), pools = fakePools(), api = host(core, pools);
+  await ok(api, "start", match({ leftParameters: {} }));
+  const left = (await stepUntilAsked(api, core)).bots[0];
+  assert.equal(pose(left.move), pose(core.other.get("left")));
+  assert.deepEqual([left.rg.auto, left.rg.changed], ["rg-cb-untimed", 1]);
+  await ok(api, "start", { left: "human", right: CHAMPION, seed: 42, turnMatch: { enabled: true, order: "bot-first" } });
+  assert.equal((await ok(api, "step")).bots[1].rg.auto, "rg-cb-untimed");
+  assert.equal(Object.hasOwn((await ok(api, "start", { left: "human", right: CHAMPION, seed: 42 })).bots[1], "rg"), false);
+});
+
+test("where PPS BAND AUTO chose it a failure never stops the match: the side plays the core's moves and says so", async () => {
+  // No pool on the host, or none that starts: from the first move.
+  for (const pools of [null, fakePools({ start: async () => { throw new Error("no workers"); } })]) {
+    const core = fakeCore(), api = host(core, pools);
+    assert.equal((await ok(api, "start", match({ leftParameters: {} }))).bots[0].rg.auto, "unavailable");
+    const left = (await stepUntilAsked(api, core)).bots[0];
+    assert.equal(core.asked[0].diagnostics, null);
+    assert.equal(pose(left.move), pose(core.asked[0].selected));
+    assert.equal(left.rg.decisions, 0);
+  }
+  // A spike failure, or a core without root child values: this move and every later one.
+  for (const [cause, core] of [[/worker crashed/, fakeCore()], [/root child values/, fakeCore({ children: false })]]) {
+    const pools = fakePools(), api = host(core, pools);
+    await ok(api, "start", match({ leftParameters: {} }));
+    pools.pools[0].fail = "worker crashed";
+    const left = (await stepUntilAsked(api, core)).bots[0];
+    assert.equal(core.asked.length, 1);
+    assert.equal(pose(left.move), pose(core.asked[0].selected));
+    assert.deepEqual([left.rg.auto, left.rg.fallback.atTurn, left.rg.decisions], ["fallback", 0, 0]);
+    assert.match(left.rg.fallback.reason, cause);
+    assert.equal(pools.open(), 0);
+  }
+});
+
+test("a failure of the core is no failure of RG-CB, whichever way it was chosen", async () => {
+  for (const leftParameters of [ON, {}]) {
+    const core = { ...fakeCore(), decideF14: async () => { throw new Error("core stopped"); } }, api = host(core, fakePools());
+    await ok(api, "start", match({ leftParameters }));
+    const answers = [await call(api, "step"), await call(api, "step")];
+    assert.match(answers.find(({ status }) => status === 422).body.error, /core stopped/);
   }
 });

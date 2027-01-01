@@ -108,7 +108,8 @@ export const LOW_PPS_BOOST_PARAMETER = Object.freeze({
 // champion Sold Slear 1.6): in TTRM INPUT, a side with none of FRESH INCOMING, LOW PPS BOOST, RG, RG-CB,
 // MULTITHREAD or PER-MOVE BUDGET on plays RG-CB and FRESH INCOMING at PPS LIMIT 1 or below and RG-CB above 1 up to 10
 // (src-js/gui-input-match.mjs `ppsBandAutoParameters`). Always present in the parameters: a
-// document saved before it became the default has no key or `true`, and both read as ON.
+// document saved before it became the default has no key or `true`, and both read as ON. The current champion's also covers the matches
+// where the time of a move does not count (CURRENT_PPS_BAND_AUTO_PARAMETER below).
 export const PPS_BAND_AUTO_PARAMETER = Object.freeze({
   key: "ppsBandAutoEnabled",
   label: "PPS BAND AUTO",
@@ -157,7 +158,7 @@ export const REAL_SPAWN_PARAMETER = Object.freeze({
   group: "search",
   type: "boolean",
   defaultValue: true,
-  description: "既定は ON で、解析・対局・TTRM INPUT のどれでも動きます。探索がミノを実際の出現位置から動かします（OFF のときは、それより低い 20 段目から動かします）。負けるかどうかも、20 段を越えたかではなく、次のミノが出現できるかで見積もります。このため、盤面が 20 段を越えても、置ける手を探せます。ラインを消した直後に、ふさがった出現位置より上へずれて出現できる場合（clutch）は、まだ探索できません。OFF にすると Sold Slear 1.6 と同じ動きになり、盤面が 20 段を越えると置ける手がほとんど見つかりません。FAIR COMPARISON では、ここの設定にかかわらず ON で動きます。SINGLE ANALYSIS は既定の設定で計算するので、OFF にしても変わりません（そこでの通常の場面は 20 段を越えると終わるため、場面を終わらせる手が選ばれることがあります）。時間を仮想的に進める TTRM INPUT の自己対戦では、1 PPS で OFF より強い結果でした。3 PPS でも、参考の計測で同じ向きの結果でした。最高速、10 PPS、TTRM INPUT 以外の対局での強さの比較はしていません。",
+  description: "既定は ON で、解析・対局・TTRM INPUT のどれでも動きます。探索がミノを実際の出現位置から動かします（OFF のときは、それより低い 20 段目から動かします）。負けるかどうかも、20 段を越えたかではなく、次のミノが出現できるかで見積もります。このため、盤面が 20 段を越えても、置ける手を探せます。ラインを消した直後に、ふさがった出現位置より上へずれて出現できる場合（clutch）は、まだ探索できません。OFF にすると探索が Sold Slear 1.6 と同じになり、盤面が 20 段を越えると置ける手がほとんど見つかりません。FAIR COMPARISON では、ここの設定にかかわらず ON で動きます。SINGLE ANALYSIS は既定の設定で計算するので、OFF にしても変わりません（そこでの通常の場面は 20 段を越えると終わるため、場面を終わらせる手が選ばれることがあります）。時間を仮想的に進める TTRM INPUT の自己対戦では、1 PPS で OFF より強い結果でした。3 PPS でも、参考の計測で同じ向きの結果でした。最高速、10 PPS、TTRM INPUT 以外の対局での強さの比較はしていません。",
 });
 // REAL SPAWN of Raw CC2 and the chouhy fork (user decision 2026-12-30): the opt-in start field `real_spawn_entry` of both forks
 // (bot/cold-clear-2-upstream/src/movegen.rs `find_moves`). It moves the entry of a piece alone, not how the bot judges a loss, and is
@@ -180,7 +181,11 @@ export function upstreamSpawnStart(botType, parameters) {
   return (botType === "cc2-raw" || botType === "cc2-chouhy") && parameters?.realSpawnEnabled === true ? { real_spawn_entry: true } : {};
 }
 const PPS_BAND_AUTO_CHAMPION_PARAMETERS = Object.freeze([...CHAMPION_PARAMETERS, FRESH_INCOMING_PARAMETER, LOW_PPS_BOOST_PARAMETER, PPS_BAND_AUTO_PARAMETER, RG_PARAMETER, RG_CB_PARAMETER, CRISIS_PACE_PARAMETER, PER_MOVE_BUDGET_PARAMETER]);
-const CURRENT_CHAMPION_PARAMETERS = Object.freeze([...PPS_BAND_AUTO_CHAMPION_PARAMETERS, REAL_SPAWN_PARAMETER]);
+// The current champion's PPS BAND AUTO also chooses RG-CB where the time of a move does not count (Sold Slear 1.7.1); Sold Slear 1.6 keeps its own.
+const CURRENT_PPS_BAND_AUTO_PARAMETER = Object.freeze({ ...PPS_BAND_AUTO_PARAMETER,
+  description: "既定は ON です。対局の種類と PPS LIMIT で、使う形を選びます。(1) 1 手の時間を数えない対局（固定探索 .json の bot 同士の対局と、ターン制の対局）では、RG-CB (EXPERIMENTAL) を ON にしたときと同じ動きになります。(2) 実時間 .ttrm（TTRM INPUT）の対局では、PPS が ON で、開始のときの PPS LIMIT が 1 以下なら RG-CB と FRESH INCOMING の両方を ON にしたとき、1 より大きく 10 以下なら RG-CB を ON にしたときと同じ動きになります。どちらも 1 手ごとに計算の時間が増えます。固定探索 .json の、ターン制でない 1P の対局、公平比較、解析、実時間の対局で PPS LIMIT が 10 より大きいときや PPS が OFF のとき、FRESH INCOMING・LOW PPS BOOST・RG・RG-CB・MULTITHREAD・PER-MOVE BUDGET のどれかが ON のときは何もせず、OFF のときと同じ動きになります。RG-CB の探索を起動できなかった対局や、途中で失敗した対局も、OFF のときと同じ動きで続けます。開発用の自己対戦で RG-CB が勝ち越したのは、実時間では 1・3・10 PPS、時間を数えない対局では探索数を固定した bot 同士の対局です。ターン制の対局での強さは比べていません。最高速では速さが落ちるため使いません。" });
+const CURRENT_CHAMPION_PARAMETERS = Object.freeze([...PPS_BAND_AUTO_CHAMPION_PARAMETERS.map((parameter) =>
+  (parameter === PPS_BAND_AUTO_PARAMETER ? CURRENT_PPS_BAND_AUTO_PARAMETER : parameter)), REAL_SPAWN_PARAMETER]);
 
 /* Each GUI bot's display name and settings introduction, shared by both hosts.
    The project bots run oldest to newest; names describe the design, and only
@@ -332,11 +337,11 @@ export const BOT_PARAMETER_DEFINITIONS = Object.freeze({
     parameters: PPS_BAND_AUTO_CHAMPION_PARAMETERS,
   }),
   "cc2-s2-champion": Object.freeze({
-    label: "Sold Slear 1.7 — real spawn entry and spawn block-out root (current champion)",
+    label: "Sold Slear 1.7.1 — real spawn entry, RG-CB in untimed matches (current champion)",
     description: [
-      "由来：2026年12月30日からの現チャンピオンです。Sold Slear 1.6 を土台にしています。",
-      "調整・意図：1.6 までの探索は、ミノを 20 段目から動かし、20 段を越えたら負けと見積もっていました。実際の対局では、ミノはそれより上に出現し、次のミノが出現できなくなったときに負けます。1.7 は、ミノを実際の出現位置から動かし、負けるかどうかも次のミノが出現できるかで見積もります（REAL SPAWN、既定で ON）。盤面が 20 段を越えても、置ける手を探せます。",
-      "特徴：評価の重み・救済・探索の設定（2,048 selections、tree reuse）と PPS BAND AUTO は 1.6 と同じです。REAL SPAWN を OFF にすると 1.6 と同じ動きです。FAIR COMPARISON では REAL SPAWN が ON のままで、ほかは FAIR COMPARISON の 1.6 と同じです。時間を仮想的に進める TTRM INPUT の自己対戦では、1 PPS で 1.6 より強い結果でした（3 PPS は参考の計測で同じ向きの結果）。最高速、10 PPS、TTRM INPUT 以外の対局での強さは比べていません。開発版で、正式な評価（release-qualified）は受けていません。",
+      "由来：現チャンピオンです。Sold Slear 1.6 を土台にした 1.7（2026年12月30日）に、1.7.1 で RG-CB の使いどころを足しました。",
+      "調整・意図：1.6 までの探索は、ミノを 20 段目から動かし、20 段を越えたら負けと見積もっていました。実際の対局では、ミノはそれより上に出現し、次のミノが出現できなくなったときに負けます。1.7 は、ミノを実際の出現位置から動かし、負けるかどうかも次のミノが出現できるかで見積もります（REAL SPAWN、既定で ON）。盤面が 20 段を越えても、置ける手を探せます。1.7.1 は、1 手の時間を数えない対局（固定探索 .json の bot 同士の対局と、ターン制の対局）でも、受けの強さと反撃の火力で手を選び直します（RG-CB。PPS BAND AUTO が選びます）。",
+      "特徴：評価の重み・救済・探索の設定（2,048 selections、tree reuse）は 1.6 と同じです。実時間の対局と解析では 1.7 と同じ動きです。PPS BAND AUTO を OFF にすると、RG-CB (EXPERIMENTAL) を自分で ON にしない限り、RG-CB は使いません。FAIR COMPARISON では REAL SPAWN が ON のままで、ほかは FAIR COMPARISON の 1.6 と同じです。時間を仮想的に進める TTRM INPUT の自己対戦では、1 PPS で 1.6 より強い結果でした（3 PPS は参考の計測で同じ向きの結果）。探索数を固定した自己対戦では、RG-CB を使わない同じ探索に 374 勝 296 敗でした（1 手の時間は約 1.6 倍）。180 手以上の長い対局では、差があるとは言えません（135 勝 116 敗）。ターン制の対局、最高速、10 PPS での強さは比べていません。開発版で、正式な評価（release-qualified）は受けていません。",
     ].join("\n"),
     parameters: CURRENT_CHAMPION_PARAMETERS,
   }),

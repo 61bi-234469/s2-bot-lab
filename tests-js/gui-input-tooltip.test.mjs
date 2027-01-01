@@ -102,6 +102,21 @@ test("renderMatch uses the input execution formatter for the ATK readout tooltip
   assert.match(app, /node\.title = source === null \? "" : formatInputExecutionTooltip\(source\);/);
 });
 
+test("the match status names a side whose RG-CB failed during the round, with and without TTRM INPUT", () => {
+  const source = app.match(/function renderMatchStatus\(\) \{[\s\S]*?\n\}\n/)?.[0];
+  assert.ok(source, "renderMatchStatus not found");
+  const status = (bots) => {
+    const elements = { "match-status": { textContent: "" } };
+    new Function("lastMatchView", "matchRoundStatus", "matchStopped", "elements", "sideName", "renderMatchStrip", `${source}\nrenderMatchStatus();`)(
+      { bots }, "ラウンド1", false, elements, (side) => side.toUpperCase(), () => {});
+    return elements["match-status"].textContent;
+  };
+  const failed = "ラウンド1 · LEFT: RG-CB 失敗 → PPS BAND AUTO OFF の動きに切替";
+  assert.equal(status([{ id: "left", inputExecution: { ppsBandAuto: "fallback" } }, { id: "right" }]), failed);
+  assert.equal(status([{ id: "left", rg: { auto: "fallback" } }, { id: "right", rg: { auto: "rg-cb-untimed" } }]), failed);
+  assert.equal(status([{ id: "left", rg: { auto: "unavailable" } }, { id: "right" }]), "ラウンド1");
+});
+
 test("RESET clears the previous round's diagnostics tooltip and its cache key", () => {
   // clearMatchArena (run by RESET) drops each side's title through the cached renderer.
   const arena = app.match(/function clearMatchArena\(\) \{\n([\s\S]*?)\n\}\n/)?.[1];
@@ -129,6 +144,11 @@ test("RESET clears the previous round's diagnostics tooltip and its cache key", 
 test("outside TTRM INPUT the tooltip is the RG-CB counts alone, without a reuse count", () => {
   const counts = { mode: "rg-cb", decisions: 14, applicable: 14, changed: 3, cbInvoked: 5, cbChanged: 1, ms: 700 };
   assert.equal(formatInputExecutionTooltip({ matchRg: counts }), "RG-CB（実験的）: 判断 14回 / 手を変えた 3回 (21.4%)（うち CB 1回 / CB 発動 5回） / 待ち 平均 50.0ms");
+  const auto = (more) => formatInputExecutionTooltip({ matchRg: { ...counts, ...more } }).split("\n");
+  assert.deepEqual(auto({ auto: "rg-cb-untimed" }).map((line) => line.slice(0, 25)), ["PPS BAND AUTO: 1 手の時間を数えな", "RG-CB（実験的）: 判断 14回 / 手を変え"].map((line) => line.slice(0, 25)));
+  assert.match(auto({ auto: "fallback", fallback: { atTurn: 4, reason: "x" } })[0], /5 手目から OFF のときと同じ動きに切り替えました/);
+  assert.deepEqual(auto({ auto: "unavailable" }), ["PPS BAND AUTO: RG-CB の探索を起動できなかったため、この対局は OFF のときと同じ動きです"]);
+  assert.match(formatInputExecutionTooltip({ plannedLocks: 1, lastFallback: null, ppsBandAuto: "rg-cb-untimed" }), /1 手の時間を数えない対局/);
 });
 
 test("input execution tooltip shows PER-MOVE BUDGET's per-move tiers, only while it is ON", () => {

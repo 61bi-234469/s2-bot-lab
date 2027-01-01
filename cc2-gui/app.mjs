@@ -977,7 +977,7 @@ function botParameterStateText(parameter, values) {
 }
 
 const parameterSummaries = {
-  ppsBandAutoEnabled: "対局開始時の PPS LIMIT に合わせて探索方式を選びます。",
+  ppsBandAutoEnabled: "対局の種類と PPS LIMIT に合わせて探索方式を選びます。",
   multithreadEnabled: "4 スレッドで並列探索します。静的 Web 版では対応環境が必要です。",
   perMoveBudgetEnabled: "候補手の評価差に応じて、1手ごとの探索数を調整します。",
   realSpawnEnabled: "実際の出現位置からミノを動かして探索します。",
@@ -3917,7 +3917,7 @@ function toggleMatchRun() {
    and the strip beside it is what says the match is paused. */
 function renderMatchStatus() {
   // PPS BAND AUTO fell back during the round: the side now plays as with the band off (tooltip has the move).
-  const fallback = (lastMatchView?.bots ?? []).filter((bot) => bot.inputExecution?.ppsBandAuto === "fallback")
+  const fallback = (lastMatchView?.bots ?? []).filter((bot) => bot.inputExecution?.ppsBandAuto === "fallback" || bot.rg?.auto === "fallback")
     .map((bot) => `${sideName(bot.id)}: RG-CB 失敗 → PPS BAND AUTO OFF の動きに切替`);
   const parts = [matchRoundStatus, ...fallback].filter((part) => part !== "");
   // A stopped match says why; a frame painted after the stop must not replace that.

@@ -180,6 +180,8 @@ export const PPS_BAND_AUTO_CHAMPION_PROFILE_ARGS = CLEAR_SPECULATION_CHAMPION_PR
 // stays the SPSA v11 champion's, without those keys. With REAL SPAWN off it plays as
 // Sold Slear 1.6. FAIR COMPARISON keeps REAL SPAWN on and is otherwise the same for
 // the two.
+// Sold Slear 1.7.1 replaced it with the same profile: PPS BAND AUTO also chooses RG-CB where the time of a move does not count
+// (src-js/gui-input-match.mjs `ppsBandAutoParameters`).
 export const CHAMPION_PROFILE_ARGS = PPS_BAND_AUTO_CHAMPION_PROFILE_ARGS;
 
 /** The champion's gated profile at its default budget (the SPSA v11 champion's profile: 2,048 selections, tree reuse). */

@@ -76,14 +76,22 @@ export function lowPpsBoostedParameters(parameters, { turnMatch = false } = {}) 
 // RG-CB (EXPERIMENTAL) and FRESH INCOMING both ON, and above 1 up to 10 exactly as with RG-CB (EXPERIMENTAL) ON. Above
 // 10, with PPS OFF, in a turn match, or with FRESH INCOMING, LOW PPS BOOST, MULTITHREAD, RG, RG-CB or PER-MOVE BUDGET
 // on, it keeps its parameters and plays as Sold Slear 1.5.
+// The current champion since Sold Slear 1.7.1: where the time of a move does not count it plays RG-CB as well, whatever its PPS LIMIT.
+// That is a turn match, here and outside TTRM INPUT, and a match of two bots outside TTRM INPUT (src-js/match-rg-cb.mjs asks for both).
 export const PRODUCT_PPS_BAND_AUTO = Object.freeze({ freshIncomingMaxPps: 1, rgCbMaxPps: 10 });
-/** The parameters a side plays with under PPS BAND AUTO and the form it took ('rg-cb-fresh', 'rg-cb' or 'none'):
+const UNTIMED_RG_CB_TYPES = new Set(['cc2-s2-champion']);
+/** The parameters a side plays with under PPS BAND AUTO and the form it took ('rg-cb-fresh', 'rg-cb', 'rg-cb-untimed' or 'none'):
  * exactly the parameters of the same side with those product settings turned on as well (the band's own key stays,
- * and does nothing more once one of them is on). */
-export function ppsBandAutoParameters(type, parameters, { turnMatch = false } = {}) {
+ * and does nothing more once one of them is on). `untimed`: the time of a move does not count (a turn match, or two bots outside TTRM INPUT). */
+export function ppsBandAutoParameters(type, parameters, { untimed = false } = {}) {
   if (parameters?.ppsBandAutoEnabled !== true) return { parameters, band: null };
-  const free = !turnMatch && parameters.ppsEnabled === true && parameters.multithreadEnabled !== true && parameters.freshIncomingEnabled !== true &&
+  const alone = parameters.multithreadEnabled !== true && parameters.freshIncomingEnabled !== true &&
     parameters.lowPpsBoostEnabled !== true && parameters.rgEnabled !== true && parameters.rgCbEnabled !== true && parameters.perMoveBudgetEnabled !== true;
+  if (untimed) {
+    return alone && UNTIMED_RG_CB_TYPES.has(type)
+      ? { parameters: normalizeBotParameters(type, { ...parameters, rgCbEnabled: true }), band: 'rg-cb-untimed' } : { parameters, band: 'none' };
+  }
+  const free = alone && parameters.ppsEnabled === true;
   if (free && parameters.pps <= PRODUCT_PPS_BAND_AUTO.freshIncomingMaxPps) {
     return { parameters: normalizeBotParameters(type, { ...parameters, rgCbEnabled: true, freshIncomingEnabled: true }), band: 'rg-cb-fresh' };
   }
@@ -387,7 +395,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           const ppsBand = {}, unbanded = {};
           for (const id of IDS) {
             if (parameters[id].ppsBandAutoEnabled !== true) continue;
-            const played = ppsBandAutoParameters(types[id], parameters[id], { turnMatch: turnMatch.enabled });
+            const played = ppsBandAutoParameters(types[id], parameters[id], { untimed: turnMatch.enabled });
             ppsBand[id] = played.band;
             if (played.parameters.rgCbEnabled === true && parameters[id].rgCbEnabled !== true) unbanded[id] = parameters[id];
             parameters[id] = played.parameters;
@@ -521,7 +529,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
                 ...(clearSpeculation[id] ? { championClearSpeculations: 0, championClearSpeculationHits: 0 } : {}),
                 // LOW PPS BOOST (present only while ON): the selections it raised this side to, 0 when it does not apply.
                 ...(id in lowPpsBoost ? { lowPpsBoostSelections: lowPpsBoost[id] } : {}),
-                // PPS BAND AUTO (present only while ON): the form it took, 'rg-cb-fresh', 'rg-cb' or 'none', or
+                // PPS BAND AUTO (present only while ON): the form it took, 'rg-cb-fresh', 'rg-cb', 'rg-cb-untimed' or 'none', or
                 // 'unavailable' when its RG-CB could not start and the side plays without the band, 'fallback' when its
                 // RG-CB failed during the round and the side played on without the band from that move (ppsBandFallback).
                 ...(id in ppsBand ? { ppsBandAuto: ppsBand[id] } : {}),

@@ -648,7 +648,10 @@ const server = createServer(async (request, response) => {
           },
         }),
       });
-      const rgCb = createMatchRgCb({ sides: matchRgCbSides({ types: { left: leftType, right: rightType }, parameters: botParameters, humanSide, turnMatch }), round: matchRgPools.round });
+      const types = { left: leftType, right: rightType }, rgCbSides = matchRgCbSides({ types, parameters: botParameters, humanSide, turnMatch });
+      // PPS BAND AUTO does not ask it of a pinned `--f14-champion` binary, which need not report the root child values RG-CB reads.
+      for (const id of Object.keys(rgCbSides)) if (rgCbSides[id] === "auto" && engineForParameters(cc2Engines[types[id]], botParameters[id]).f14Compat) delete rgCbSides[id];
+      const rgCb = createMatchRgCb({ sides: rgCbSides, round: matchRgPools.round });
       if (rgCb !== null) {
         let refused = null;
         try { await rgCb.start(); } catch (error) { refused = error; }

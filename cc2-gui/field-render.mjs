@@ -436,6 +436,7 @@ function shownInputOffset(value) {
 }
 
 /** RG / RG-CB (EXPERIMENTAL): how often the spike re-rank changed the core's move, and the time it added; "" on a side without it.
+ * `auto` (outside TTRM INPUT) is what PPS BAND AUTO made of it: "rg-cb-untimed", "unavailable" or "fallback" (src-js/match-rg-cb.mjs).
  * `cached` is absent outside TTRM INPUT, where nothing is computed ahead. */
 function formatRgTooltip(rg) {
   if (rg === null || typeof rg !== "object" || !Number.isFinite(rg.decisions)) return "";
@@ -443,8 +444,16 @@ function formatRgTooltip(rg) {
   const wait = rg.decisions > 0 ? `${(rg.ms / rg.decisions).toFixed(1)}ms` : "—";
   const reused = rg.cached === undefined ? "" : ` / 計算結果の再利用 ${rg.cached}回`;
   const counterattack = rg.mode === "rg-cb" ? `（うち CB ${rg.cbChanged ?? 0}回 / CB 発動 ${rg.cbInvoked ?? 0}回）` : "";
-  return `${rg.mode === "rg-cb" ? "RG-CB" : "RG"}（実験的）: 判断 ${rg.decisions}回 / 手を変えた ${rg.changed}回${share}${counterattack} / 待ち 平均 ${wait}${reused}`;
+  const lines = rg.auto === undefined ? [] : [rg.auto === "rg-cb-untimed" ? UNTIMED_BAND_TEXT
+    : rg.auto === "fallback" ? bandFallbackText(rg.fallback) : BAND_UNAVAILABLE_TEXT];
+  if (rg.auto !== "unavailable") lines.push(`${rg.mode === "rg-cb" ? "RG-CB" : "RG"}（実験的）: 判断 ${rg.decisions}回 / 手を変えた ${rg.changed}回${share}${counterattack} / 待ち 平均 ${wait}${reused}`);
+  return lines.join("\n");
 }
+// PPS BAND AUTO in the tooltip: `atTurn` counts the pieces placed before the first move without RG-CB.
+const UNTIMED_BAND_TEXT = "PPS BAND AUTO: 1 手の時間を数えない対局 → RG-CB（実験的）の動き";
+const BAND_UNAVAILABLE_TEXT = "PPS BAND AUTO: RG-CB の探索を起動できなかったため、この対局は OFF のときと同じ動きです";
+const bandFallbackText = (fallback) =>
+  `PPS BAND AUTO: RG-CB の探索が対局の途中で失敗したため、${Number.isSafeInteger(fallback?.atTurn) ? `${fallback.atTurn + 1} 手目から` : "途中から"} OFF のときと同じ動きに切り替えました`;
 
 /**
  * Keep the input execution details available from the compact ATK readout.
@@ -489,8 +498,9 @@ export function formatInputExecutionTooltip(inputExecution) {
   if (typeof inputExecution.ppsBandAuto === "string") {
     lines.push(inputExecution.ppsBandAuto === "rg-cb-fresh" ? "PPS BAND AUTO: PPS LIMIT 1 以下 → RG-CB（実験的）+ FRESH INCOMING の動き"
       : inputExecution.ppsBandAuto === "rg-cb" ? "PPS BAND AUTO: PPS LIMIT 1 より大きく 10 以下 → RG-CB（実験的）の動き"
-      : inputExecution.ppsBandAuto === "unavailable" ? "PPS BAND AUTO: RG-CB の探索を起動できなかったため、この対局は OFF のときと同じ動きです"
-      : inputExecution.ppsBandAuto === "fallback" ? `PPS BAND AUTO: RG-CB の探索が対局の途中で失敗したため、${Number.isSafeInteger(inputExecution.ppsBandFallback?.atTurn) ? `${inputExecution.ppsBandFallback.atTurn + 1} 手目から` : "途中から"} OFF のときと同じ動きに切り替えました`
+      : inputExecution.ppsBandAuto === "rg-cb-untimed" ? UNTIMED_BAND_TEXT
+      : inputExecution.ppsBandAuto === "unavailable" ? BAND_UNAVAILABLE_TEXT
+      : inputExecution.ppsBandAuto === "fallback" ? bandFallbackText(inputExecution.ppsBandFallback)
       : "PPS BAND AUTO: この設定では働きません");
   }
   // CRISIS PACE (present only where it applies): early locks and banked frames.
