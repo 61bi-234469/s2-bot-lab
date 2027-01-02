@@ -44,7 +44,10 @@ The complete license text is retained at `third_party/triangle/LICENSE.md`.
 - Use: Bot-vs-Bot field-side placement of PPS/APM/APP and VS/Area readouts;
   `.ttrm` replay pipeline in `src-js/replay/`, ported from `src/lib/ttrm/`
   (`parser.ts`, `options.ts`, `engine_config.ts`, `board_converter.ts`,
-  `simulator.ts`, `timeline.ts`, `garbage.ts`) and its replay transport layout
+  `simulator.ts`, `timeline.ts`, `garbage.ts`) and its replay transport layout;
+  reading of fumens in `src-js/fumen-decode.mjs`, ported from `src/lib/fumen/` and
+  `src/lib/pages.ts` at commit `0a14d71ab3dc3e00866bc2fdc14fa62bdcc1e88a`, whose own
+  code also wrote `fixtures/gui/fumen-pages-v1.json`
 
 The port replaces the fork's own `@haelp/teto` checkout with this repository's
 pinned 4.2.7 dependency and keeps the `PlayerRoundIR` shape, which is what

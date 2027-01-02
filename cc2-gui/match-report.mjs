@@ -17,9 +17,10 @@ const CONFIG_LABELS = Object.freeze({
   seed: "SEED",
   maxTurns: "手数上限",
   firstTo: "先取（FT）",
+  singleRound: "1戦のみ",
   timeProgression: "時間で加速",
   noGravity: "重力なし",
-  networkDelay: "通信の遅れ（frame）",
+  networkDelay: "攻撃送信の遅延（frame）",
   fairComparison: "公平比較",
   preLockPreview: "置く前の表示",
   "stallLock.enabled": "ストール判定",
@@ -85,6 +86,7 @@ export function createRoundRecord(view, { config, seed, definitions }) {
  */
 export function buildMatchReport({ date, build, config, names, labels, score, records }) {
   const winner = SIDES.find((side) => score[side] >= config.firstTo) ?? null;
+  const drawn = winner === null && config.singleRound === true && records.length > 0;
   const side = (id) => `${id.toUpperCase()} ${names[id]}`;
   return [
     "# 対戦の記録",
@@ -102,7 +104,7 @@ export function buildMatchReport({ date, build, config, names, labels, score, re
     "",
     "## マッチ結果",
     `スコア: ${names.left} ${score.left} - ${score.right} ${names.right}${score.draws > 0 ? `（引き分け ${score.draws}）` : ""}`,
-    `勝者: ${winner === null ? "未決着" : side(winner)}`,
+    `勝者: ${drawn ? "引き分け" : winner === null ? "未決着" : side(winner)}`,
     `終わったラウンド: ${records.length}`,
     ...SIDES.flatMap((id) => {
       const counted = records.map((record) => record.sides[id].stats).filter((stats) => stats !== null);

@@ -55,8 +55,12 @@ test("the report holds every match setting, every round and the match's own figu
   // A setting this module has no name for is there by its key.
   assert.match(report([record(first)], config({ naturalGravity: false, added: { later: 3 } })), /\n重力なし: ON\n/);
   assert.match(report([record(first)], config({ added: { later: 3 } })), /\nadded\.later: 3\n/);
-  assert.match(report([record(first)], config({ networkDelay: 29 })), /\n通信の遅れ（frame）: 29\n/);
-  assert.doesNotMatch(text, /通信の遅れ/);
+  assert.match(report([record(first)], config({ networkDelay: 29 })), /\n攻撃送信の遅延（frame）: 29\n/);
+  assert.doesNotMatch(text, /攻撃送信の遅延/);
+  // A match of one round is decided by it, also where nobody won.
+  const drawn = report([record(view({ winner: null }))], config({ firstTo: 1, singleRound: true }), { score: { left: 0, right: 0, draws: 1 } });
+  assert.match(drawn, /\n1戦のみ: ON\n/);
+  assert.match(drawn, /## マッチ結果\nスコア: Nold 0 - 0 Sold（引き分け 1）\n勝者: 引き分け\n/);
 
   // The match's figures come from the sums, which here are no mean of the rounds.
   const counts = { pieces: 78, attack: 34, garbageCleared: 13, elapsedFrames: 4800 };

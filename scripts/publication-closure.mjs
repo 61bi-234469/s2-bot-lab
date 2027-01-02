@@ -62,6 +62,7 @@ const sharedBrowserModules = [
   "src-js/input-bot-contract.mjs",
   "src-js/bot-parameters.mjs",
   "src-js/bot-match-options.mjs",
+  "src-js/fumen-decode.mjs",
   "src-js/replay/pieces.mjs",
   "src-js/replay/replay-garbage.mjs",
   "src-js/replay/replay-timeline.mjs",
@@ -72,6 +73,8 @@ const sharedBrowserModules = [
   // The text report of a match and the network bot's notices, modules of the page itself that app.mjs imports.
   "cc2-gui/match-report.mjs",
   "cc2-gui/evaluation-graph.mjs",
+  // The dialog of SINGLE ANALYSIS that opens a fumen, and below the fumens it is tested with.
+  "cc2-gui/fumen-dialog.mjs",
   "cc2-gui/nn-notice.mjs",
 ];
 const fixedAssets = [
@@ -86,6 +89,7 @@ const fixedAssets = [
   "README.md",
   "THIRD_PARTY_LICENSES.md",
   "fixtures/benchmark/search-v1.json",
+  "fixtures/gui/fumen-pages-v1.json",
   "fixtures/tuning/cc2-s2-initial-weight-grid.json",
   // The network bot's search: what bot/s2-nn-search-wasm includes of the self-play crate, by name and nothing more of it.
   "bot/s2-nn-selfplay/src/convert.rs",

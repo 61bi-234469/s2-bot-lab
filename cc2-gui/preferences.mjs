@@ -38,6 +38,7 @@ export const CONTROL_PREFERENCE_IDS = Object.freeze([
   "match-seed",
   "match-max-turns",
   "match-count",
+  "match-first-to-count",
   "match-network-delay-frames",
   "match-stall-lock-pps",
   "match-stall-lock-penalty",

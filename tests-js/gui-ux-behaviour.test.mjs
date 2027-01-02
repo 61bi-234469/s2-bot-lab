@@ -219,6 +219,10 @@ test("the strip keeps the winner after a match, for a person and for two bots", 
     title: "Raw CC2 の勝ち 2 – 1", detail: "最後はラウンド3 · 2.2秒 · 自分のトップアウト" });
   series.lastResult.humanSide = null;
   assert.match(app.matchResultView(series).detail, /LEFTのトップアウト$/);
+  // A match of one round can end in a draw.
+  const drawn = (reason) => plain(app.matchResultView({ completed: 1, leftWins: 0, rightWins: 0, lastResult: { winnerBotId: null, reason, humanSide: null, elapsedMs: 4000 } }));
+  assert.deepEqual(drawn("max-turns"), { state: "finished", label: "対戦終了", title: "引き分け", detail: "4.0秒 · 手数上限" });
+  assert.equal(drawn("top-out").detail, "4.0秒 · 両者のトップアウト");
 });
 
 test("a board shows the short bot name and still tells the CC2 lines apart", () => {

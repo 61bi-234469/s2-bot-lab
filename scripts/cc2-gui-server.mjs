@@ -347,6 +347,7 @@ const SHARED_MODULES = new Map([
   ["/shared/input-bot-contract.mjs", "../src-js/input-bot-contract.mjs"],
   ["/shared/bot-parameters.mjs", "../src-js/bot-parameters.mjs"],
   ["/shared/bot-match-options.mjs", "../src-js/bot-match-options.mjs"],
+  ["/shared/fumen-decode.mjs", "../src-js/fumen-decode.mjs"],
   ["/shared/pieces.mjs", "../src-js/replay/pieces.mjs"],
   ["/shared/replay-garbage.mjs", "../src-js/replay/replay-garbage.mjs"],
   ["/shared/replay-timeline.mjs", "../src-js/replay/replay-timeline.mjs"],

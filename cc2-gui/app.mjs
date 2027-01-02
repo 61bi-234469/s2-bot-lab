@@ -3,6 +3,7 @@ import {
   applyS2Transition,
   clearLabel,
   createGame,
+  createGameFromFumenPosition,
   createGameFromReplayPosition,
   placementCells,
   toCc2State,
@@ -90,6 +91,7 @@ import {
   setRecentMatch,
   setReplayActive,
 } from "./replay-view.mjs";
+import { initFumenDialog } from "./fumen-dialog.mjs";
 import { MATCH_REPLAY_SCHEMA } from "/shared/replay-ir-validation.mjs";
 import {
   FRAME_DURATION_MS,
@@ -239,9 +241,10 @@ let candidateReference = null;
 let candidateElapsedMs = 0;
 /* The latest comparison request: an older reply never overwrites a newer one. */
 let comparisonToken = 0;
-/* The replay position SINGLE ANALYSIS was opened on, or null for the normal
-   scenario. RESET returns to it; its real move is only compared with the
-   candidates while the board is still that position. */
+/* The position SINGLE ANALYSIS was opened on, or null for the normal scenario:
+   `kind` is "replay" or "fumen" (a page of a fumen). RESET returns to it. A
+   replay position has a real move, which is only compared with the candidates
+   while the board is still that position; a fumen has none. */
 let analysisOrigin = null;
 /* A replay position opens on the current champion, or on whatever bot was last
    chosen for one in this session. The normal scenario's own choice is kept
@@ -373,7 +376,12 @@ elements["analysis-bot"].addEventListener("change", () => {
   const chosen = elements["analysis-bot"].value;
   if (!analysisOnlyBot(chosen)) {
     ordinaryAnalysisBot = chosen;
-    if (analysisOrigin !== null) replayAnalysisBot = chosen;
+    if (analysisOrigin?.kind === "replay") replayAnalysisBot = chosen;
+    else if (normalAnalysisBot !== null) {
+      // On a fumen that was opened after a replay position: from here on this is the choice for everything but replays.
+      normalAnalysisBot = null;
+      savePreferences();
+    }
   }
   stopAutoplay();
   renderAnalysisEngineIdentity();
@@ -402,6 +410,7 @@ elements["undo-button"].addEventListener("click", undo);
 elements["auto-button"].addEventListener("click", toggleAutoplay);
 elements["reset-button"].addEventListener("click", reset);
 elements["analysis-origin-clear"].addEventListener("click", closeAnalysisOrigin);
+elements["fumen-open"].addEventListener("click", initFumenDialog({ onTake: takeFumenPage }));
 elements["analysis-origin-prev"].addEventListener("click", () => analyzeNeighbour("previous"));
 elements["analysis-origin-next"].addEventListener("click", () => analyzeNeighbour("next"));
 elements["analysis-replay-back"].addEventListener("click", () => {
@@ -451,6 +460,27 @@ new ResizeObserver(([{ contentRect }]) => {
 }).observe(elements["match-evaluation-graph"]);
 elements["match-unlimited-turns"].addEventListener("change", syncMaxTurnsControl);
 elements["match-random-seed"].addEventListener("change", () => syncRandomSeedControl());
+/* Every box of the sheet turns its own setting on. What is stored stays as it was before the boxes, in hidden inputs, because another
+   page of this origin reads the same document: SEED and 手数上限 the other way round ("random", "none"), and 先取（FT） as its number,
+   which is 1 while the box is off. */
+for (const [shown, stored] of [["match-seed-fixed", "match-random-seed"], ["match-turns-limited", "match-unlimited-turns"]]) {
+  elements[shown].addEventListener("change", () => {
+    elements[stored].checked = !elements[shown].checked;
+    elements[stored].dispatchEvent(new Event("change", { bubbles: true }));
+    renderExecutionScopeNotes();
+  });
+}
+for (const id of ["match-first-to", "match-first-to-count"]) {
+  elements[id].addEventListener("change", () => {
+    const shown = elements["match-first-to-count"], stored = elements["match-count"], count = Number(shown.value);
+    // A number that is none of 2 to 100 gives way to the last one that was: 1 would be stored as "off".
+    if (!Number.isInteger(count) || count < 2 || count > 100) shown.value = Number(stored.value) > 1 ? stored.value : "3";
+    stored.value = elements["match-first-to"].checked ? shown.value : "1";
+    elements["match-count"].dispatchEvent(new Event("change", { bubbles: true }));
+    syncFirstToControl();
+    renderExecutionScopeNotes();
+  });
+}
 elements["match-stall-lock"].addEventListener("change", () => {
   syncStallLockControl();
   renderExecutionScopeNotes();
@@ -490,7 +520,8 @@ elements["match-path"].addEventListener("change", () => {
 });
 /* MATCH SETTINGS opens over the boards, so a press anywhere else, moving the
    focus out of it, or Escape closes it. Escape stops here: it is also the
-   default 1P restart key. */
+   default 1P restart key. The sheet itself can take the focus (tabindex): a
+   press on a text in it would otherwise give it to the mode panel around it. */
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, closeMatchSettingsOutside);
 window.addEventListener("keydown", closeMatchSettingsOnEscape, { capture: true });
 elements["match-ttrm-compatible"].addEventListener("change", () => {
@@ -570,6 +601,11 @@ document.addEventListener("visibilitychange", () => {
 });
 syncMaxTurnsControl();
 syncRandomSeedControl();
+if (Number(elements["match-count"].value) > 1) {
+  elements["match-first-to"].checked = true;
+  elements["match-first-to-count"].value = elements["match-count"].value;
+}
+syncFirstToControl();
 syncTurnMatchControl();
 syncStallLockControl();
 syncHumanMatchControls();
@@ -1742,7 +1778,10 @@ function stopAutoplay() {
 function reset() {
   stopAutoplay();
   analysisHistory = [];
-  if (analysisOrigin !== null) {
+  if (analysisOrigin?.kind === "fumen") {
+    gameMetricElapsedMs = 0;
+    game = createGameFromFumenPosition(analysisOrigin.position);
+  } else if (analysisOrigin !== null) {
     game = createGameFromReplayPosition(analysisOrigin.position);
     gameMetricElapsedMs = analysisOrigin.position.frame * 1000 / 60;
   } else {
@@ -1756,8 +1795,9 @@ function reset() {
    turn on screen. The board changes exactly as a RESET would change it, and the
    first one also puts the replay bot in place of the normal scenario's. */
 function openReplayPositionInAnalysis({ position, source, opponent = null, document: replay = null }) {
-  if (analysisOrigin === null) {
-    normalAnalysisBot = analysisOnlyBot(elements["analysis-bot"].value) ? ordinaryAnalysisBot : elements["analysis-bot"].value;
+  if (analysisOrigin?.kind !== "replay") {
+    // Already set where a fumen was opened after another replay position.
+    normalAnalysisBot ??= analysisOnlyBot(elements["analysis-bot"].value) ? ordinaryAnalysisBot : elements["analysis-bot"].value;
     selectAnalysisBot(replayAnalysisBot ?? REPLAY_ANALYSIS_BOT);
     leaveAnalysisOnlyBot();
   } else if (analysisOrigin.document !== replay && analysisOnlyBot(elements["analysis-bot"].value)) {
@@ -1767,9 +1807,17 @@ function openReplayPositionInAnalysis({ position, source, opponent = null, docum
   }
   // `opponent`: the other player's screen when this turn was decided, for a bot that reads it.
   // `document`: the replay the position is of, by identity.
-  analysisOrigin = { position, source, opponent, document: replay };
+  analysisOrigin = { kind: "replay", position, source, opponent, document: replay };
   reset();
   selectMode("analysis");
+}
+
+/* A page of a fumen takes the board as a RESET would. The bot stays the one that is selected. */
+function takeFumenPage({ page, pages, position }) {
+  // The cards of a replay position can be marked as the move really played; they do not stay until the new list is there.
+  if (analysisOrigin?.kind === "replay") emptyCandidateList();
+  analysisOrigin = { kind: "fumen", page, pages, position };
+  reset();
 }
 
 function closeAnalysisOrigin() {
@@ -1897,16 +1945,25 @@ function analyzeNeighbour(direction) {
 }
 
 function analysisOriginIsOnBoard() {
-  return analysisOrigin !== null && game.pieces === analysisOrigin.position.piecesPlaced;
+  return analysisOrigin?.kind === "replay" && game.pieces === analysisOrigin.position.piecesPlaced;
 }
 
 /* The strip above the board: which position is being analysed, and for one from
    a replay the way to its neighbours and back. */
 function renderAnalysisOrigin() {
-  const open = analysisOrigin !== null;
+  const open = analysisOrigin?.kind === "replay";
   elements["analysis-strip"].dataset.origin = open ? "replay" : "scenario";
   elements["analysis-origin"].hidden = !open;
   elements["analysis-replay-back"].hidden = !open;
+  if (analysisOrigin?.kind === "fumen") {
+    const { page, pages, position } = analysisOrigin;
+    elements["analysis-origin-title"].textContent = `テト譜 · ${page} / ${pages}ページ${game.pieces > 0 ? `から ${game.pieces}手` : ""}`;
+    const detail = position.known > 1 ? `NEXT ${position.known - 1}個のあとは 7-bag` : "NEXT は 7-bag";
+    elements["analysis-origin-detail"].textContent = detail;
+    elements["analysis-origin-detail"].title = detail;
+    elements["reset-detail"].textContent = `${page}ページ`;
+    return;
+  }
   if (!open) {
     elements["analysis-origin-title"].textContent = `通常の局面 · ${game.pieces + 1}手目の直前`;
     elements["analysis-origin-detail"].textContent = "";
@@ -2886,7 +2943,9 @@ function createMatchSeries({ excludedRandomSeed = null } = {}) {
       maxTurns: elements["match-unlimited-turns"].checked
         ? null
         : readBoundedInteger("match-max-turns", 1, 10_000),
-      firstTo: readBoundedInteger("match-count", 1, 100),
+      firstTo: elements["match-first-to"].checked ? readBoundedInteger("match-first-to-count", 2, 100) : 1,
+      // Without 先取（FT） the match is over after its one round, also after a draw.
+      singleRound: !elements["match-first-to"].checked,
       preLockPreview: !ttrmCompatible && elements["match-pre-lock-preview"].checked,
       timeProgression: timeProgressionSetting(),
       ...(noGravitySetting() ? { naturalGravity: false } : {}),
@@ -3285,7 +3344,7 @@ function renderRoundResult(summary, remainingMs = 0) {
     const leftTag = summary.humanSide === "left" ? "1P" : "LEFT";
     const rightTag = summary.humanSide === "left" ? "BOT" : "RIGHT";
     const drawSuffix = summary.draws > 0 ? ` · 引き分け ${summary.draws}` : "";
-    elements["match-round-result-score"].textContent = `${leftTag} ${summary.leftWins} - ${summary.rightWins} ${rightTag} · FT${summary.firstTo}${drawSuffix}`;
+    elements["match-round-result-score"].textContent = `${leftTag} ${summary.leftWins} - ${summary.rightWins} ${rightTag} · ${summary.singleRound ? "1戦のみ" : `FT${summary.firstTo}`}${drawSuffix}`;
   }
   renderFtProgress(elements["match-round-result-progress"], summary);
   const note = elements["match-round-result-note"];
@@ -3665,6 +3724,7 @@ async function finishSeriesGame(view) {
           leftWins: matchSeries.leftWins,
           rightWins: matchSeries.rightWins,
           firstTo: matchSeries.config?.firstTo ?? 1,
+          singleRound: matchSeries.config?.singleRound === true,
           draws: matchSeries.draws,
           humanSide: view.humanSide ?? null,
           winnerSide: view.outcome.winnerBotId ?? null,
@@ -4041,8 +4101,8 @@ function pauseMatchAutoplay() {
   renderMatchRunButton();
 }
 
-/* A series is over once either side reaches the configured FT score: the run
-   button then goes back to offering a fresh START MATCH rather than a resume. */
+/* A series is over once either side reaches the configured FT score, or after
+   its one round without 先取（FT）: the run button then goes back to offering a fresh START MATCH rather than a resume. */
 function matchSeriesActive() {
   return matchSeries !== null && !matchSeries.failed && matchSeriesWinner() === null;
 }
@@ -4136,7 +4196,7 @@ function renderMatchStrip() {
 function matchStripView() {
   const series = matchSeries;
   if (series !== null && matchSeriesWinner() !== null) return matchResultView(series);
-  const round = series === null ? "" : `ラウンド${series.completed + 1} · FT${series.config.firstTo}`;
+  const round = series === null ? "" : series.config.singleRound === true ? "1戦のみ" : `ラウンド${series.completed + 1} · FT${series.config.firstTo}`;
   if (matchStopped) {
     return { state: "stopped", label: "停止",
       title: (series?.completed ?? 0) > 0 ? `${series.completed}ラウンドまで終了` : "" };
@@ -4152,14 +4212,18 @@ function matchStripView() {
 
 function matchResultView(series) {
   const { winnerBotId, reason, humanSide, elapsedMs } = series.lastResult;
-  const names = matchPlayerNames();
+  const names = matchPlayerNames(), seconds = Number.isFinite(elapsedMs) ? `${(elapsedMs / 1000).toFixed(1)}秒` : null;
+  if (winnerBotId === null) {
+    return { state: "finished", label: "対戦終了", title: "引き分け",
+      detail: [seconds, /top-?out/.test(reason ?? "") ? "両者のトップアウト" : reason === "max-turns" ? "手数上限" : null].filter((part) => part !== null).join(" · ") };
+  }
   const [won, lost] = winnerBotId === "left" ? [series.leftWins, series.rightWins] : [series.rightWins, series.leftWins];
   const loser = winnerBotId === "left" ? "right" : "left";
   const how = /top-?out/.test(reason ?? "") ? "トップアウト" : reason === "no-suggested-move" ? "手なし" : null;
   const cause = how === null ? null
     : `${humanSide === null ? sideName(loser) : loser === humanSide ? "自分" : "相手"}の${how}`;
   return { state: "finished", label: "対戦終了", title: `${names[winnerBotId]} の勝ち ${won} – ${lost}`,
-    detail: [`最後はラウンド${series.completed}`, Number.isFinite(elapsedMs) ? `${(elapsedMs / 1000).toFixed(1)}秒` : null, cause]
+    detail: [`最後はラウンド${series.completed}`, seconds, cause]
       .filter((part) => part !== null).join(" · ") };
 }
 
@@ -4238,7 +4302,7 @@ function renderMatchSummary() {
   if (started) {
     const firstTo = matchSeries.config.firstTo;
     elements["match-score-wins"].textContent = `${matchSeries.leftWins} - ${matchSeries.rightWins}`;
-    elements["match-score-first-to"].textContent = `FT${firstTo}`;
+    elements["match-score-first-to"].textContent = matchSeries.config.singleRound === true ? "1戦のみ" : `FT${firstTo}`;
     elements["match-score-draws"].textContent = `引き分け ${matchSeries.draws}`;
     if (progress) {
       renderFtProgress(progress, {
@@ -4621,23 +4685,26 @@ function aggregateInputTtrm(records, names = null) {
   };
 }
 
+/* The side that has the wins it needs, "draw" after a draw in a match of one round, or null while more rounds can come. */
 function matchSeriesWinner() {
   if (matchSeries === null) return null;
-  const { firstTo } = matchSeries.config;
+  const { firstTo, singleRound } = matchSeries.config;
   if (matchSeries.leftWins >= firstTo) return "left";
   if (matchSeries.rightWins >= firstTo) return "right";
-  return null;
+  return singleRound === true && matchSeries.completed > 0 ? "draw" : null;
 }
 
 function setMatchSettingsDisabled(disabled) {
   for (const id of [
     "left-bot", "right-bot", "left-bot-settings", "right-bot-settings",
-    "match-fair-comparison", "match-pre-lock-preview", "match-ttrm-compatible", "match-time-progression", "match-no-gravity", "match-network-delay", "match-seed", "match-max-turns", "match-unlimited-turns", "match-count",
+    "match-fair-comparison", "match-pre-lock-preview", "match-ttrm-compatible", "match-time-progression", "match-no-gravity", "match-network-delay", "match-seed", "match-max-turns", "match-unlimited-turns",
+    "match-first-to", "match-first-to-count", "match-seed-fixed", "match-turns-limited",
     "match-stall-lock", "match-handicap-garbage", "match-turn-match", "match-turn-order",
     "match-path",
   ]) elements[id].disabled = disabled;
   elements["match-max-turns"].disabled = disabled || elements["match-unlimited-turns"].checked;
   syncRandomSeedControl(disabled);
+  syncFirstToControl(disabled);
   syncStallLockControl(disabled);
   syncTurnMatchControl(disabled);
   syncHumanMatchControls(disabled);
@@ -4707,35 +4774,30 @@ function syncInputBotOptions() {
 function renderExecutionScopeNotes() {
   const inputMode = inputModeSelected() || (matchRunning && inputModeActive());
   const playing = selectedHumanSide() !== null;
-  const handicapActive = elements["match-handicap-garbage"].checked && playing;
-  elements["match-execution-note"].textContent = inputMode
-    ? elements["match-turn-match"].checked && playing
-      ? "実時間 .ttrm：ターン勝負は落下を止めて実行するため、この対戦は .ttrm 保存対象外です。"
-      : elements["match-stall-lock"].checked && playing
-      ? "実時間 .ttrm：ストール判定を使うため、この対戦は .ttrm 保存対象外です。"
-      : handicapActive
-        ? "実時間 .ttrm：1Pハンデの初期地形は入力の記録から再現できないため、この対戦は .ttrm 保存対象外です。"
-        : "実時間 .ttrm：実時間で進み、実際の入力を60Hzで受け取って .ttrm に保存します（TTRM INPUT）。"
-    : "固定探索 .json：1手ずつ固定の探索量で、最後に置く位置だけで進み、同じ SEED で再現できる .json に保存します。";
+  const turnMatch = elements["match-turn-match"].checked && playing;
+  const on = (id) => elements[id].checked;
+  // One line for each setting: what it does as it stands. The whole of it is the title of its row.
+  const blocking = turnMatch ? "ターン勝負" : on("match-stall-lock") && playing ? "ストール判定" : on("match-handicap-garbage") && playing ? "1P の初期ガベージ" : null;
+  elements["match-execution-note"].textContent = !inputMode ? "1手ずつ固定の探索量で進み、.json に保存します"
+    : blocking !== null ? `${blocking}を使うため、.ttrm に保存できません`
+    : "実時間で進み、実際の入力を .ttrm に保存します";
   elements["match-realtime-settings"].hidden = !inputMode;
   elements["match-legacy-settings"].hidden = inputMode;
-  /* The switch states the rule it removes and, because the export is what this
-     group is about, that removing it still leaves an exportable round: the
-     value travels in the file's own options. */
-  elements["match-time-progression-note"].textContent = elements["match-time-progression"].checked
-    ? "ON：観測S2ルール通り、120秒経過後は落下速度が、180秒経過後は火力（ガベージ倍率）が上がり続けます。"
-    : "OFF：落下速度も火力も開始時の値のまま対局します。この設定は .ttrm のオプションに記録され、保存は通常どおり行えます。観測S2ルールの対局ではないため、強度の根拠には使えません。";
-  elements["match-no-gravity-note"].textContent = elements["match-turn-match"].checked && playing
-    ? "ターン勝負はもともと落下を止めて進むため、「重力なし」は使いません。"
-    : elements["match-no-gravity"].checked
-      ? "ON：ミノは自分では落ちず、置くまで固定されません（両側）。「時間で加速」は火力だけに効きます。この設定は .ttrm のオプションに記録され、保存は通常どおり行えます。観測S2ルールの対局ではないため、強度の根拠には使えません。"
-      : "OFF：ミノは自然に落ち、接地したままだと固定されます。";
-  elements["match-network-delay-note"].textContent = elements["match-turn-match"].checked && playing
-    ? "ターン勝負は時間で進まないため、「通信の遅れ」は使いません。"
-    : elements["match-network-delay"].checked
-      ? "ON：送った攻撃は、この frame 数（60 で 1 秒）のあとに確定し、その 20 frame 後からせり上がります（両側）。TETR.IO のオンライン対戦は 29 前後です。届いた時刻は .ttrm に記録され、保存は通常どおり行えます。"
-      : "OFF：送った攻撃は、すぐ（次の frame に）届きます。TETR.IO のオンライン対戦では、通信の分だけ約 0.5 秒遅れて届きます。";
-  elements["match-legacy-note"].hidden = !playing;
+  elements["match-time-progression-note"].textContent = on("match-time-progression")
+    ? "120秒から落下が、180秒から火力が上がり続けます"
+    : "落下も火力も、開始時のまま変わりません";
+  elements["match-no-gravity-note"].textContent = turnMatch ? "ターン勝負では使いません（もともと落ちません）"
+    : on("match-no-gravity") ? "置くまで落ちず、固定されません（両側）"
+    : "ミノは自然に落ち、接地すると固定されます";
+  elements["match-network-delay-note"].textContent = turnMatch ? "ターン勝負では使いません（時間で進みません）"
+    : on("match-network-delay") ? "この frame 数だけ遅れて届きます（両側）"
+    : "攻撃はすぐ届きます（TETR.IO は 29 frame 前後）";
+  elements["match-legacy-note"].textContent = playing ? "You (1P) の対戦では使いません" : "交互に計算し、両側を 1 PPS に固定します";
+  elements["match-first-to-note"].textContent = on("match-first-to") ? "先にこの数勝つと終わります" : "1戦だけで終わります";
+  elements["match-seed-note"].textContent = on("match-random-seed") ? "毎回ランダムに決めます" : "同じ SEED なら同じミノ順で始まります";
+  elements["match-max-turns-note"].textContent = on("match-unlimited-turns") ? "決着がつくまで続けます"
+    : inputMode ? "達すると決着なしで止まり、.ttrm に残りません"
+    : "達したラウンドは引き分けになります";
   // The .ttrm loss the 1P rules cause is one line under the rules, so the notes
   // beside each rule only describe that rule.
   const blocksTtrm = elements["match-turn-match"].checked || elements["match-stall-lock"].checked ||
@@ -4745,10 +4807,6 @@ function renderExecutionScopeNotes() {
     ? "⚠ この組み合わせの対戦は .ttrm に保存できず、REPLAY でも開けません"
     : "いまのルールの対戦は .ttrm に保存できます";
   elements["match-ttrm-warning"].dataset.state = blocksTtrm ? "blocked" : "ok";
-  elements["match-max-turns-note"].hidden = elements["match-unlimited-turns"].checked;
-  elements["match-max-turns-note"].textContent = inputMode
-    ? "手数上限：上限に達したラウンドは決着なしで終わり、対戦もそこで止まります。そのラウンドは .ttrm に残りません。"
-    : "手数上限：上限に達したラウンドは引き分けになり、次のラウンドへ進みます。";
   elements["match-handicap-note"].textContent =
     "1P側だけ28マスのランダムガベージ（空洞なし・完成ラインなし）から開始します。bot側は空の盤面です。地形はラウンドごとの SEED から決まります。";
   const penaltyLineNote = "指定した速さを下回ると、最下段へ消去不能ラインを1段追加します。通常接地5回ごとに1段除去し、攻撃・B2B・COMBOに影響しません。";
@@ -4787,7 +4845,7 @@ function renderTurnMatchNote(inputMode) {
 function matchSettingsStateText(inputMode) {
   const parts = [
     inputMode ? "実時間" : "固定探索",
-    `FT${elements["match-count"].value}`,
+    elements["match-first-to"].checked ? `FT${elements["match-first-to-count"].value}` : "1戦のみ",
     `SEED ${elements["match-random-seed"].checked ? "ランダム" : elements["match-seed"].value}`,
   ];
   if (!elements["match-unlimited-turns"].checked) parts.push(`手数上限 ${elements["match-max-turns"].value}`);
@@ -4795,7 +4853,7 @@ function matchSettingsStateText(inputMode) {
     if (ttrmSaveBlockedReason() !== "") parts.unshift(".ttrm 保存不可");
     if (elements["match-time-progression"].checked) parts.push("時間で加速 ON");
     if (noGravitySetting()) parts.push("重力なし ON");
-    if (networkDelayApplies()) parts.push(`通信の遅れ ${elements["match-network-delay-frames"].value}F`);
+    if (networkDelayApplies()) parts.push(`攻撃送信の遅延 ${elements["match-network-delay-frames"].value}F`);
   } else {
     if (elements["match-fair-comparison"].checked) parts.push("公平比較 ON");
     if (elements["match-pre-lock-preview"].checked) parts.push("置く前の表示 ON");
@@ -4804,7 +4862,13 @@ function matchSettingsStateText(inputMode) {
 }
 
 function syncMaxTurnsControl() {
-  elements["match-max-turns"].disabled = elements["match-unlimited-turns"].checked;
+  const unlimited = elements["match-unlimited-turns"].checked;
+  elements["match-turns-limited"].checked = !unlimited;
+  elements["match-max-turns"].disabled = unlimited;
+}
+
+function syncFirstToControl(matchSettingsDisabled = false) {
+  elements["match-first-to-count"].disabled = matchSettingsDisabled || !elements["match-first-to"].checked;
 }
 
 /* The pace field is meaningless while the switch above it is off, so it follows
@@ -4954,6 +5018,7 @@ function renderToppedOutFields(view) {
 
 function syncRandomSeedControl(matchSettingsDisabled = false) {
   const random = elements["match-random-seed"].checked;
+  elements["match-seed-fixed"].checked = !random;
   elements["match-seed"].disabled = matchSettingsDisabled || random;
 }
 

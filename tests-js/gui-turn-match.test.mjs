@@ -219,7 +219,8 @@ function deck({ checked = true, order = "simultaneous", human = true, inputMode 
     "match-seed": { value: "1506" },
     "match-unlimited-turns": checkbox(true),
     "match-max-turns": { value: "500" },
-    "match-count": { value: "1" },
+    "match-first-to-count": { value: "3" },
+    "match-first-to": checkbox(false),
   };
   const context = vm.createContext({
     elements,
@@ -302,7 +303,7 @@ test("the settings bar leaves 1P rules to the human picker summary", () => {
   const playing = deck({ order: "bot-first" });
   playing.renderTurnMatchNote(false);
   assert.doesNotMatch(playing.matchSettingsStateText(false), /ターン勝負|初期ガベージ|ストール/);
-  assert.equal(playing.matchSettingsStateText(false), "固定探索 · FT1 · SEED ランダム");
+  assert.equal(playing.matchSettingsStateText(false), "固定探索 · 1戦のみ · SEED ランダム");
   playing.elements["match-pre-lock-preview"].checked = true;
   assert.match(playing.matchSettingsStateText(false), /置く前の表示 ON/);
   assert.match(playing.elements["match-turn-note"].textContent, /重力落下もありません/);

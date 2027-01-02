@@ -439,12 +439,14 @@ test("bot-vs-bot exposes You (1P) only in the left-player selector", async () =>
   assert.match(html, /<strong>LEFT<\/strong> で <strong>You \(1P\)<\/strong> を選ぶと自分でプレイ/);
 });
 
-test("bot-vs-bot defaults to a random seed and unlimited turns", async () => {
+test("bot-vs-bot defaults to one round, a random seed and unlimited turns", async () => {
   const html = await readFile(new URL("../cc2-gui/index.html", import.meta.url), "utf8");
   assert.match(html, /<input id="match-seed"[^>]* disabled>/);
-  assert.match(html, /<input id="match-random-seed" type="checkbox" checked>/);
+  assert.match(html, /<input id="match-count" type="number" min="1" max="100" step="1" value="1" hidden>/);
+  assert.match(html, /<input id="match-random-seed" type="checkbox" checked hidden>/);
+  for (const id of ["match-first-to", "match-seed-fixed", "match-turns-limited"]) assert.match(html, new RegExp(`<input id="${id}" type="checkbox">`));
   assert.match(html, /<input id="match-max-turns"[^>]* disabled>/);
-  assert.match(html, /<input id="match-unlimited-turns" type="checkbox" checked>/);
+  assert.match(html, /<input id="match-unlimited-turns" type="checkbox" checked hidden>/);
 });
 
 test("CC2 pace is bot-specific and the former match-wide pace toggle is absent", async () => {

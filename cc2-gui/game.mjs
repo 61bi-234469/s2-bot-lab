@@ -125,6 +125,68 @@ export function createGameFromReplayPosition(position, { clockFramesPerLock = 60
   return game;
 }
 
+/**
+ * The analysis position of one page of a fumen (`src-js/fumen-decode.mjs`): `{ status: "ready", position }`, or
+ * `{ status: "unsupported", reason }` with "invalid-piece" or "spawn-blocked".
+ *
+ * `typed` holds what the viewer wrote over the page's own pieces, as text: `{ current, hold, next }`. Rows that are already full
+ * are cleared, as the fumen does when it goes on: the S2 Simulator clears only the rows a piece touches. What the page does not
+ * say of the pieces comes from a fixed seed, so the same page is always the same position.
+ */
+export function fumenPosition(page, typed = null) {
+  const own = { current: page.quiz === null ? page.piece ?? "" : page.quiz.current, hold: page.quiz?.hold ?? "", next: page.quiz?.next.join("") ?? "" };
+  const [current, hold, next] = ["current", "hold", "next"].map((name) => pieceLetters((typed ?? own)[name]));
+  if (current === null || hold === null || next === null || current.length > 1 || hold.length > 1) return { status: "unsupported", reason: "invalid-piece" };
+  const board = page.board.filter((row) => row.some((cell) => cell === null)).map((row) => [...row]);
+  while (board.length < 40) board.push(Array(10).fill(null));
+  const known = [...current, ...next], filled = fillSevenBag(known);
+  if (!spawnFits(board, filled.queue[0])) return { status: "unsupported", reason: "spawn-blocked" };
+  return { status: "ready", position: { board, hold: hold[0] ?? null, queue: filled.queue, bagSeed: filled.bagSeed, known: known.length,
+    b2b: page.b2b, combo: page.combo } };
+}
+
+/** An analysis game that starts from a page of a fumen. It ends as one from a replay does. */
+export function createGameFromFumenPosition(position) {
+  const game = createGame();
+  game.board = position.board.map((row) => [...row]);
+  game.queue = [...position.queue];
+  game.bagSeed = position.bagSeed;
+  game.hold = position.hold;
+  game.combo = position.combo;
+  game.s2.b2b = position.b2b;
+  game.s2.movement = { ...game.s2.movement, lastWasClear: position.combo > 0 };
+  game.backToBack = position.b2b > 0;
+  game.topOutRule = "spawn-blockout";
+  return game;
+}
+
+/** The pieces a text names, or null when it holds anything else. Blanks and commas between them do not count. */
+function pieceLetters(text) {
+  const letters = [...(text ?? "").normalize("NFKC").toUpperCase().replace(/[\s,、]+/gu, "")];
+  return letters.every((letter) => PIECES.includes(letter)) ? letters : null;
+}
+
+/**
+ * Goes on with `known` by the 7-bag rule, to at least `minimumLength` pieces and up to the end of a bag. Where the bags of
+ * `known` begin is not written anywhere: the first piece is taken to begin one, or else the first place from which no bag
+ * repeats a piece. With no such place the known pieces are followed by whole bags.
+ */
+export function fillSevenBag(known, { seed = 0x5e2, minimumLength = 28 } = {}) {
+  assertUint32(seed, "queue seed");
+  const offset = [0, 1, 2, 3, 4, 5, 6].find((start) => {
+    for (let from = start - 7; from < known.length; from += 7) {
+      const part = known.slice(Math.max(0, from), Math.max(0, from + 7));
+      if (new Set(part).size !== part.length) return false;
+    }
+    return true;
+  });
+  // The bag that `known` stops in the middle of.
+  const open = offset === undefined ? [] : known.slice(known.length - (known.length - offset) % 7);
+  if (open.length === 0) return extendSeededQueue(known, seed, minimumLength);
+  const first = extendSeededQueue([], seed, 7);
+  return extendSeededQueue([...known, ...first.queue.filter((piece) => !open.includes(piece))], first.bagSeed, minimumLength);
+}
+
 function replayBagQueue(position, recorded) {
   if (position.bag?.type !== "7-bag") return null;
   let generated;
@@ -278,11 +340,14 @@ export function applyS2Transition(game, move, result) {
 function toppedOutAfterLock(game, cleared) {
   if (game.topOutRule !== "spawn-blockout") return game.board.slice(20).some((row) => row.some((cell) => cell !== null));
   for (let y = 21; y + 1 < game.board.length; y += 1) {
-    const spawn = placementCells({ location: { type: game.queue[0], orientation: "north", x: 4, y } });
-    if (spawn.every(([cellX, cellY]) => game.board[cellY][cellX] === null)) return false;
+    if (spawnFits(game.board, game.queue[0], y)) return false;
     if (!cleared) return true;
   }
   return true;
+}
+
+function spawnFits(board, piece, y = 21) {
+  return placementCells({ location: { type: piece, orientation: "north", x: 4, y } }).every(([cellX, cellY]) => board[cellY][cellX] === null);
 }
 
 /**
