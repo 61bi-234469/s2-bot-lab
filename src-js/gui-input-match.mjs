@@ -1,4 +1,4 @@
-import { createInputExecutionRound, assertInputPlanLock } from './input-execution-round.mjs';
+import { createInputExecutionRound, assertInputPlanLock, NETWORK_DELAY } from './input-execution-round.mjs';
 import { lastSafeFrameBeforeNaturalLock } from './triangle/input-target-planner.mjs';
 import { decisionStateToSyntheticGui } from './s2-amount-only-decision-state.mjs';
 import { INPUT_QUEUE_DEPTH_MAXIMUM, INPUT_QUEUE_DEPTH_MINIMUM, isExperimentalInputBotType, isInputBotType } from './input-bot-contract.mjs';
@@ -453,6 +453,10 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           const requestedGravity = body.naturalGravity === undefined ? true : body.naturalGravity;
           if (typeof requestedGravity !== 'boolean') throw new Error('invalid NO GRAVITY setting');
           const naturalGravity = requestedGravity && !turnMatch.enabled;
+          // NETWORK DELAY sends its frames: rows reach the other side that much later, both ways. Not in a turn match, where no time passes.
+          const requestedDelay = body.networkDelay ?? null;
+          if (requestedDelay !== null && !(Number.isSafeInteger(requestedDelay) && requestedDelay >= NETWORK_DELAY.minimum && requestedDelay <= NETWORK_DELAY.maximum)) throw new Error('invalid NETWORK DELAY setting');
+          const networkDelay = turnMatch.enabled ? null : requestedDelay;
           if (IDS.some(id => types[id] !== 'human' && (parameters[id].queueDepth < INPUT_QUEUE_DEPTH_MINIMUM || parameters[id].queueDepth > INPUT_QUEUE_DEPTH_MAXIMUM))) throw new Error(`TTRM INPUT supports QUEUE DEPTH ${INPUT_QUEUE_DEPTH_MINIMUM}-${INPUT_QUEUE_DEPTH_MAXIMUM} (current + 1 to ${INPUT_EXECUTION_PROFILE.publicNextMaximum} NEXT)`);
           if (body.maxTurns != null && (!Number.isSafeInteger(body.maxTurns) || body.maxTurns < 1 || body.maxTurns > 10000)) throw new Error('invalid MAX TURNS');
           if (current) current.closed = true;
@@ -549,7 +553,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             // the player leaves it and only a hard drop locks it, which is the
             // movement contract a turn needs on this 60 Hz route too. NO
             // GRAVITY asks for the same descent rule and keeps the pace.
-            round: createInputExecutionRound({ seed: body.seed, ...(rightSeedXor === null ? {} : { seedById: { left: body.seed, right: (body.seed ^ rightSeedXor) >>> 0 } }), timeProgression, naturalGravity,
+            round: createInputExecutionRound({ seed: body.seed, ...(rightSeedXor === null ? {} : { seedById: { left: body.seed, right: (body.seed ^ rightSeedXor) >>> 0 } }), timeProgression, naturalGravity, networkDelay,
               stallPenaltyForgivenessId: stallPenalty.enabled && stallPenalty.penalty === 'penalty-line' ? 'left' : null,
               initialGarbageById: { ...initialGarbageById, ...(handicapTerrain === null ? {} : { [humanSide]: handicapGarbageCells(handicapTerrain) }) },
               handlingById: types.left === 'human' ? { left: humanEngineHandling(body.humanControls) } : {} }), closed: false, failure: null,
@@ -605,6 +609,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             config: { seed: body.seed, firstTo: body.firstTo ?? 1, fairComparison: false, timeProgression,
               // Present only while NO GRAVITY applies.
               ...(requestedGravity || turnMatch.enabled ? {} : { naturalGravity: false }),
+              // Present only while NETWORK DELAY applies.
+              ...(networkDelay === null ? {} : { networkDelay }),
               maxTurns: body.maxTurns ?? null, stallLock: stallPenalty,
               turnMatch: { ...turnMatch },
               handicap: { id: HANDICAP_GARBAGE_ID, enabled: handicap.enabled } } };

@@ -55,6 +55,8 @@ test("the report holds every match setting, every round and the match's own figu
   // A setting this module has no name for is there by its key.
   assert.match(report([record(first)], config({ naturalGravity: false, added: { later: 3 } })), /\n重力なし: ON\n/);
   assert.match(report([record(first)], config({ added: { later: 3 } })), /\nadded\.later: 3\n/);
+  assert.match(report([record(first)], config({ networkDelay: 29 })), /\n通信の遅れ（frame）: 29\n/);
+  assert.doesNotMatch(text, /通信の遅れ/);
 
   // The match's figures come from the sums, which here are no mean of the rounds.
   const counts = { pieces: 78, attack: 34, garbageCleared: 13, elapsedFrames: 4800 };

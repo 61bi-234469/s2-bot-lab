@@ -19,6 +19,7 @@ const CONFIG_LABELS = Object.freeze({
   firstTo: "先取（FT）",
   timeProgression: "時間で加速",
   noGravity: "重力なし",
+  networkDelay: "通信の遅れ（frame）",
   fairComparison: "公平比較",
   preLockPreview: "置く前の表示",
   "stallLock.enabled": "ストール判定",

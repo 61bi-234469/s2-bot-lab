@@ -211,6 +211,7 @@ function deck({ checked = true, order = "simultaneous", human = true, inputMode 
     "match-handicap-garbage": checkbox(false),
     "match-time-progression": checkbox(true),
     "match-no-gravity": checkbox(false),
+    "match-network-delay": checkbox(false),
     "match-settings-state": { textContent: "" },
     "match-fair-comparison": checkbox(false),
     "match-pre-lock-preview": checkbox(false),
@@ -256,7 +257,7 @@ function deck({ checked = true, order = "simultaneous", human = true, inputMode 
   };
   for (const name of ["turnMatchSelected", "turnMatchSettings", "turnMatchActive", "humanTurnDue",
     "matchCountingDown", "humanCanAct", "stallLockSettings", "renderTurnMatchNote",
-    "matchSettingsStateText", "noGravitySetting", "renderBotSettingsSummary", "humanTurnMatchSummary",
+    "matchSettingsStateText", "noGravitySetting", "networkDelayApplies", "renderBotSettingsSummary", "humanTurnMatchSummary",
     "humanHandicapSummary", "humanStallSummary", "cancelHumanMatchBotStep", "scheduleHumanMatchBotStep"]) {
     vm.runInContext(declaration(name), context);
   }

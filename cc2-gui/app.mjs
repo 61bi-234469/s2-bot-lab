@@ -134,6 +134,7 @@ const INPUT_SUPPORTED_TYPES = new Set(["human", ...Object.keys(INPUT_BOT_PROFILE
    step loop instead. Neither paused clock produces budget frames. */
 const STALL_LOCK_POLL_MS = 100;
 const STALL_LOCK_PPS_BOUNDS = Object.freeze({ minimum: 0.1, maximum: 20 });
+const NETWORK_DELAY_BOUNDS = Object.freeze({ minimum: 2, maximum: 60 });
 const STALL_LOCK_PENALTIES = new Set(["forced-lock", "penalty-line"]);
 // The 1P start countdown. Three labels hold the round back before GO, which is
 // the first instant of play rather than a fourth wait, so a round a person is
@@ -474,6 +475,7 @@ elements["match-turn-match"].addEventListener("change", () => {
 /* The disclosure owns the path and pacing summary. The 1P rule controls live in
    the human dialog, whose picker summary needs the same immediate refresh. */
 elements["match-settings"].addEventListener("input", () => renderExecutionScopeNotes());
+elements["match-network-delay"].addEventListener("change", () => syncHumanMatchControls());
 elements["human-match-rules"].addEventListener("input", syncHumanMatchRuleSummary);
 elements["human-match-rules"].addEventListener("change", syncHumanMatchRuleSummary);
 elements["match-fair-comparison"].addEventListener("change", syncFairComparisonControls);
@@ -614,8 +616,8 @@ function savePreferences() {
       controls: Object.fromEntries(CONTROL_PREFERENCE_IDS.map((id) =>
         [id, id !== "analysis-bot" ? (analysisOnlyBot(elements[id].value) ? ordinaryMatchBots[id] : elements[id].value)
           : normalAnalysisBot ?? (analysisOnlyBot(elements[id].value) ? ordinaryAnalysisBot : elements[id].value)])),
-      // NO GRAVITY is stored only while ON, so a document without it reads as before.
-      toggles: Object.fromEntries(TOGGLE_PREFERENCE_IDS.filter((id) => id !== "match-no-gravity" || elements[id].checked).map((id) => [id, elements[id].open ?? elements[id].checked])),
+      // NO GRAVITY and NETWORK DELAY are stored only while ON, so a document without them reads as before.
+      toggles: Object.fromEntries(TOGGLE_PREFERENCE_IDS.filter((id) => (id !== "match-no-gravity" && id !== "match-network-delay") || elements[id].checked).map((id) => [id, elements[id].open ?? elements[id].checked])),
       botParameters,
       humanControls,
       botDefaultsRevision: BOT_DEFAULTS_REVISION,
@@ -2888,6 +2890,7 @@ function createMatchSeries({ excludedRandomSeed = null } = {}) {
       preLockPreview: !ttrmCompatible && elements["match-pre-lock-preview"].checked,
       timeProgression: timeProgressionSetting(),
       ...(noGravitySetting() ? { naturalGravity: false } : {}),
+      ...(networkDelayApplies() ? { networkDelay: readBoundedInteger("match-network-delay-frames", NETWORK_DELAY_BOUNDS.minimum, NETWORK_DELAY_BOUNDS.maximum) } : {}),
       stallLock: stallLockSettings(),
       handicap: handicapSettings(),
       turnMatch: turnMatchSettings(),
@@ -2976,6 +2979,7 @@ async function openSeriesGame() {
       ...(inputMode ? { ttrmCompatible: true, humanControls: structuredClone(humanControls),
         timeProgression: config.timeProgression !== false,
         ...(config.naturalGravity === false ? { naturalGravity: false } : {}),
+        ...(config.networkDelay === undefined ? {} : { networkDelay: config.networkDelay }),
         stallLock: structuredClone(config.stallLock ?? { enabled: false, pps: null, penalty: null }) } : {}),
       turnMatch: structuredClone(config.turnMatch ?? { enabled: false }),
       handicap: structuredClone(config.handicap ?? { enabled: false }),
@@ -4628,7 +4632,7 @@ function matchSeriesWinner() {
 function setMatchSettingsDisabled(disabled) {
   for (const id of [
     "left-bot", "right-bot", "left-bot-settings", "right-bot-settings",
-    "match-fair-comparison", "match-pre-lock-preview", "match-ttrm-compatible", "match-time-progression", "match-no-gravity", "match-seed", "match-max-turns", "match-unlimited-turns", "match-count",
+    "match-fair-comparison", "match-pre-lock-preview", "match-ttrm-compatible", "match-time-progression", "match-no-gravity", "match-network-delay", "match-seed", "match-max-turns", "match-unlimited-turns", "match-count",
     "match-stall-lock", "match-handicap-garbage", "match-turn-match", "match-turn-order",
     "match-path",
   ]) elements[id].disabled = disabled;
@@ -4659,6 +4663,8 @@ function syncHumanMatchControls(matchSettingsDisabled = false) {
   elements["match-no-gravity"].title = turnMatch
     ? "ターン勝負はもともと落下を止めて進むため、この設定は適用されません"
     : "ミノは自分では落ちず、置くまで固定されません。BOTは PPS 制限の時刻に置きます。";
+  elements["match-network-delay"].disabled = matchSettingsDisabled || !inputMode || turnMatch;
+  elements["match-network-delay-frames"].disabled = elements["match-network-delay"].disabled || !elements["match-network-delay"].checked;
   elements["match-step"].title = inputMode
     ? "TTRM INPUT は固定の実入力プロファイルで1フレームずつ進みます"
     : playing
@@ -4724,6 +4730,11 @@ function renderExecutionScopeNotes() {
     : elements["match-no-gravity"].checked
       ? "ON：ミノは自分では落ちず、置くまで固定されません（両側）。「時間で加速」は火力だけに効きます。この設定は .ttrm のオプションに記録され、保存は通常どおり行えます。観測S2ルールの対局ではないため、強度の根拠には使えません。"
       : "OFF：ミノは自然に落ち、接地したままだと固定されます。";
+  elements["match-network-delay-note"].textContent = elements["match-turn-match"].checked && playing
+    ? "ターン勝負は時間で進まないため、「通信の遅れ」は使いません。"
+    : elements["match-network-delay"].checked
+      ? "ON：送った攻撃は、この frame 数（60 で 1 秒）のあとに確定し、その 20 frame 後からせり上がります（両側）。TETR.IO のオンライン対戦は 29 前後です。届いた時刻は .ttrm に記録され、保存は通常どおり行えます。"
+      : "OFF：送った攻撃は、すぐ（次の frame に）届きます。TETR.IO のオンライン対戦では、通信の分だけ約 0.5 秒遅れて届きます。";
   elements["match-legacy-note"].hidden = !playing;
   // The .ttrm loss the 1P rules cause is one line under the rules, so the notes
   // beside each rule only describe that rule.
@@ -4784,6 +4795,7 @@ function matchSettingsStateText(inputMode) {
     if (ttrmSaveBlockedReason() !== "") parts.unshift(".ttrm 保存不可");
     if (elements["match-time-progression"].checked) parts.push("時間で加速 ON");
     if (noGravitySetting()) parts.push("重力なし ON");
+    if (networkDelayApplies()) parts.push(`通信の遅れ ${elements["match-network-delay-frames"].value}F`);
   } else {
     if (elements["match-fair-comparison"].checked) parts.push("公平比較 ON");
     if (elements["match-pre-lock-preview"].checked) parts.push("置く前の表示 ON");
@@ -4841,6 +4853,11 @@ function timeProgressionSetting() {
    itself, so neither asks for it. */
 function noGravitySetting() {
   return inputModeSelected() && elements["match-no-gravity"].checked && !turnMatchSettings().enabled;
+}
+
+/* Whether rows travel for a while (NETWORK DELAY). Only the input path has a clock for them, and a turn match lets none pass. */
+function networkDelayApplies() {
+  return inputModeSelected() && elements["match-network-delay"].checked && !turnMatchSettings().enabled;
 }
 
 /* Read once, when a series starts, like the other match settings. A person who

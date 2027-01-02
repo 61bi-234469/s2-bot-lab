@@ -305,6 +305,13 @@
                         <span><input id="match-no-gravity" type="checkbox"> 自然落下・自然接地を止める</span>
                       </label>
                       <small class="match-scope-note" id="match-no-gravity-note"></small>
+                      <label class="toggle-setting network-delay-setting" title="送った攻撃が、通信の分だけ遅れて相手に届きます（両側）。">通信の遅れ（NETWORK DELAY）
+                        <span><input id="match-network-delay" type="checkbox"> 攻撃が遅れて届く</span>
+                      </label>
+                      <label class="network-delay-frames">届くまで（2〜60 frame）
+                        <input id="match-network-delay-frames" type="number" min="2" max="60" step="1" value="29" disabled>
+                      </label>
+                      <small class="match-scope-note" id="match-network-delay-note"></small>
                     </div>
                     <div class="match-setting-dependent" id="match-legacy-settings" hidden>
                       <label class="toggle-setting fair-comparison-setting">公平比較（FAIR COMPARISON）

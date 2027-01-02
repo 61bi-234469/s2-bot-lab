@@ -148,6 +148,8 @@ const allowedTrees = [
 const excludedPublicTests = new Set([
   // This test consumes an arena fixture; arena evidence is private-only.
   "tests-js/proposal-outcome.test.mjs",
+  // This test plays the keys of a saved match, which is private-only.
+  "tests-js/input-network-delay.test.mjs",
 ]);
 const forbiddenPath = /^(?:AGENTS\.local\.md|CLAUDE\.md|docs\/|skills\/|\.claude\/|一時的\/|target\/|node_modules\/|research\/|third_party\/reference-clones\/|third_party\/mochbot-fusion\/|fixtures\/arena\/|fixtures\/compare\/|fixtures\/evidence\/)/i;
 const forbiddenText = /fusion|LOCALAPPDATA|C:\\Users\\|C:\/Users\/|\/Users\/[^/]+\/|\/home\/[^/]+\/|AppData|OneDrive|docs\/|skills\/|一時的/i;

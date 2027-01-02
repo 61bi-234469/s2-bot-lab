@@ -173,6 +173,9 @@ test("NO GRAVITY is remembered while ON, and a document without it leaves the co
   assert.deepEqual(read({ "match-no-gravity": true }), { "match-no-gravity": true });
   assert.deepEqual(read({ "match-time-progression": false }), { "match-time-progression": false });
   assert.deepEqual(read({ "match-no-gravity": "on" }), {});
+  // NETWORK DELAY the same way; its frames are a control like the other numbers.
+  assert.ok(TOGGLE_PREFERENCE_IDS.includes("match-network-delay") && CONTROL_PREFERENCE_IDS.includes("match-network-delay-frames"));
+  assert.deepEqual(read({ "match-network-delay": true }), { "match-network-delay": true });
 });
 
 test("the 1P match-rule controls keep their preference ids", () => {

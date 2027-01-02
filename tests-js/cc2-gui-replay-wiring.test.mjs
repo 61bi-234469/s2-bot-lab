@@ -519,7 +519,7 @@ test("each match setting group names the execution path it belongs to", () => {
   assert.deepEqual([...path[1].matchAll(/<option value="(\w+)"[^>]*?( selected)?>([^<]+)</g)].map(([, value, selected, label]) => [value, selected !== undefined, label]),
     [["ttrm", true, "実時間 .ttrm"], ["json", false, "固定探索 .json"]]);
   assert.match(settings, /<input id="match-ttrm-compatible" type="checkbox" checked hidden>/);
-  const blocks = ["match-path", "match-realtime-settings", "match-time-progression", "match-no-gravity", "match-legacy-settings",
+  const blocks = ["match-path", "match-realtime-settings", "match-time-progression", "match-no-gravity", "match-network-delay", "match-network-delay-frames", "match-legacy-settings",
     "match-fair-comparison", "match-pre-lock-preview", "match-count"].map((id) => settings.indexOf(`id="${id}"`));
   assert.ok(blocks.every((at, index) => at > (blocks[index - 1] ?? 0)), "each setting stands in the block of its path");
   assert.match(settings, /id="match-realtime-settings">/);
