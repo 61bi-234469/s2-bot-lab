@@ -138,9 +138,15 @@ function buildLines(build) {
   ];
 }
 
-function configLines({ leftParameters, rightParameters, ttrmCompatible, naturalGravity, ...config }) {
-  // `naturalGravity` is in the config only while NO GRAVITY is ON.
+/** Which turn of a replay each side of a match starts from. Whose replay it is stands nowhere. */
+export function startPositionText(positions) {
+  return SIDES.map((side) => `${side.toUpperCase()} ${positions[side] === null ? "空の盤面" : `${positions[side].turn}手目`}`).join(" · ");
+}
+
+function configLines({ leftParameters, rightParameters, ttrmCompatible, naturalGravity, startPositions, ...config }) {
+  // `naturalGravity` is in the config only while NO GRAVITY is ON, and `startPositions` only in a match from the scene of a replay.
   return [`実行方式: ${ttrmCompatible ? "実時間 .ttrm" : "固定探索 .json"}`,
+    ...(startPositions === undefined ? [] : [`開始局面: ${startPositionText(startPositions)}`]),
     ...leaves({ ...config, noGravity: naturalGravity === false }).map(([path, value]) => `${CONFIG_LABELS[path] ?? path}: ${valueText(value)}`)];
 }
 

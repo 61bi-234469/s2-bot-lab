@@ -16,7 +16,8 @@
  */
 
 import { FIELD_HEIGHT, FIELD_WIDTH, isMinoPiece, pieceName } from "./pieces.mjs";
-import { garbageAtFrame } from "./replay-timeline.mjs";
+import { garbageViewAt } from "./replay-garbage.mjs";
+import { garbageAtFrame, settledLocksAt } from "./replay-timeline.mjs";
 
 export const REPLAY_ANALYSIS_POSITION_ID = "replay-analysis-position/1";
 const FULL_HEIGHT = 40;
@@ -32,6 +33,32 @@ export function replayAnalysisPosition(player, turn) {
     if (!(error instanceof PositionRefusal)) throw error;
     return { status: "unsupported", reason: error.code, message: error.message };
   }
+}
+
+/**
+ * The position a match can start from, for the player as the replay shows them at `frame`: the board and pieces that
+ * `turn` began with, and the gauge of that frame, which a later attack of the same turn may still change. `turn` may be the
+ * one after the last lock. Answers as `replayAnalysisPosition` does.
+ *
+ * The result is plain data for the start request (src-js/match-start-position.mjs reads it on the host): the board as 400
+ * cells from the floor up ("_", "G" or a piece letter), the chain as canonical counters, `drawnBefore` as the pieces dealt
+ * before `current`, and `bag` only where the recorded pieces come from the 7-bag of a seed.
+ */
+export function replayStartPosition(player, { turn, frame }) {
+  try {
+    const { board, previous, next, ...start } = turnStart(player, turn);
+    // Whole bags, 14 pieces or more with the current one, as the Engine holds them: a fixed-search record keeps 80.
+    const shown = 7 * Math.ceil((start.drawnBefore + 14) / 7) - start.drawnBefore - 1;
+    return { status: "ready", position: { turn, board: board.map((row) => row.map((cell) => cell ?? "_").join("")).join(""), ...start, next: next.slice(0, shown), ...gaugeAt(player, frame) } };
+  } catch (error) {
+    if (!(error instanceof PositionRefusal)) throw error;
+    return { status: "unsupported", reason: error.code, message: error.message };
+  }
+}
+
+/** The turn a player is in at `frame`: the one after every lock that has settled by then. */
+export function replayTurnAt(player, frame) {
+  return settledLocksAt(player, frame) + 1;
 }
 
 /** The turn the analysis opens on for a replay cursor: the next lock to be played. */
@@ -57,17 +84,8 @@ function buildPosition(player, turn) {
   }
   const lockIndex = turn - 1;
   const lock = player.locks[lockIndex];
-  const previous = player.locks[lockIndex - 1];
-  if (previous !== undefined && previous.frame >= lock.frame) {
-    refuse("same-frame-lock", "two placements share one frame, so the position between them is not recorded");
-  }
-  const point = previous ?? player.initial;
-  const current = piece(point.current, "current piece");
-  if (current === null) refuse("no-current-piece", "no piece was in play at this turn");
-  const hold = piece(point.hold, "HOLD piece");
-  const next = (point.next ?? []).map((value) => piece(value, "NEXT piece"));
-  if (next.length < 1 || next.includes(null)) refuse("no-next-piece", "the NEXT queue is not recorded for this turn");
-
+  const { previous, ...start } = turnStart(player, turn);
+  const { current } = start;
   const notes = [];
   const garbageSnapshot = garbageAtFrame(player, Math.max(0, lock.frame - 1));
   let garbage;
@@ -84,20 +102,9 @@ function buildPosition(player, turn) {
     username: player.username ?? null,
     turn,
     frame: lock.frame,
-    board: boardBefore(lock, lockIndex === 0 ? player.initial : null),
-    current,
-    hold,
-    next,
-    combo: chainValue(previous?.clear?.ren),
-    b2b: chainValue(previous?.clear?.b2b),
-    lastWasClear: (previous?.clear?.lines ?? 0) > 0,
+    ...start,
     lastClear: previous?.clear ?? null,
     garbage,
-    piecesPlaced: lockIndex,
-    // How many pieces the 7-bag sequence had dealt before `current`: one per
-    // lock, plus the one a first HOLD takes out of the queue.
-    drawnBefore: lockIndex + (hold === null ? 0 : 1),
-    bag: bagOf(player.resolvedOptions),
     totals: counted.reduce((sum, entry) => ({
       lines: sum.lines + (entry.clear?.lines ?? 0),
       attack: sum.attack + (entry.attack ?? 0),
@@ -114,23 +121,68 @@ function buildPosition(player, turn) {
   };
 }
 
+/* What `turn` began with: the board, the pieces and the chain after the lock before it. The turn after the last lock is one too.
+   A round that was itself started from a position (`initial.start`, bot-match-recorder.mjs) goes on from its counters. */
+function turnStart(player, turn) {
+  if (!player || !Array.isArray(player.locks)) refuse("no-player", "no replay player is selected");
+  if (!Number.isSafeInteger(turn) || turn < 1 || turn > player.locks.length + 1) refuse("no-such-turn", "the replay has no such turn");
+  const lock = player.locks[turn - 1], previous = player.locks[turn - 2];
+  if (lock !== undefined && previous !== undefined && previous.frame >= lock.frame) {
+    refuse("same-frame-lock", "two placements share one frame, so the position between them is not recorded");
+  }
+  const point = previous ?? player.initial, start = player.initial?.start ?? null;
+  const current = piece(point.current, "current piece");
+  if (current === null) refuse("no-current-piece", "no piece was in play at this turn");
+  const hold = piece(point.hold, "HOLD piece");
+  const next = (point.next ?? []).map((value) => piece(value, "NEXT piece"));
+  if (next.length < 1 || next.includes(null)) refuse("no-next-piece", "the NEXT queue is not recorded for this turn");
+  // One piece per lock, and the one that the first HOLD takes out of the queue. A HOLD that was full at the start took its before.
+  const taken = (hold === null ? 0 : 1) - (start !== null && piece(player.initial.hold, "HOLD piece") !== null ? 1 : 0);
+  return {
+    previous,
+    board: boardAtStart(lock, previous, player.initial),
+    current,
+    hold,
+    next,
+    combo: previous === undefined ? start?.combo ?? 0 : chainValue(previous.clear?.ren),
+    b2b: previous === undefined ? start?.b2b ?? 0 : chainValue(previous.clear?.b2b),
+    lastWasClear: previous === undefined ? start?.lastWasClear === true : (previous.clear?.lines ?? 0) > 0,
+    piecesPlaced: (start?.piecesPlaced ?? 0) + turn - 1,
+    drawnBefore: (start?.drawnBefore ?? 0) + turn - 1 + taken,
+    bag: bagOf(player.resolvedOptions),
+  };
+}
+
+/* The gauge as a replay shows it at `frame`: amounts and boundaries, and what decides the next hole and the opener's double cancel.
+   A record without the queue (an old .json) has only its events, as the gauge on the screen has. */
+function gaugeAt(player, frame) {
+  const snapshot = garbageAtFrame(player, frame)?.snapshot;
+  if (snapshot === undefined) {
+    return { garbage: garbageViewAt(player, frame).pending.map(({ remaining }) => ({ amount: remaining, holeSize: 1 })), hole: { column: -1, changed: false }, sent: 0 };
+  }
+  const { packets, generatorState: generator } = canonicalGarbage(snapshot);
+  return { garbage: packets.map(({ amount, holeSize }) => ({ amount, holeSize })), hole: { column: generator.lastHoleColumn, changed: generator.holeChanged }, sent: generator.sentForOpener };
+}
+
 function piece(value, label) {
   if (value === null || value === undefined) return null;
   if (!isMinoPiece(value)) refuse("invalid-piece", `${label} is not a tetromino`);
   return pieceName(value);
 }
 
-/* The 40-row board before the lock, bottom row first, as the analysis game
-   keeps it. A lock carries its full pre-lock field; a hand-written or older IR
-   with only the 23-row window is accepted while nothing sits above it. */
-function boardBefore(lock, initial) {
-  const full = lock.fullFieldBefore;
+/* The 40-row board a turn began with, bottom row first, as the analysis game
+   keeps it. A lock carries the full field before and after it; a hand-written or
+   older IR with only the 23-row window is accepted while nothing sat above it
+   then, which the lock before (or the start) says. */
+function boardAtStart(lock, previous, initial) {
+  const full = lock?.fullFieldBefore ?? previous?.fullFieldAfter;
   if (Array.isArray(full) && full.length === FIELD_WIDTH * FULL_HEIGHT) return rows(full, FULL_HEIGHT);
-  const window = lock.fieldBefore ?? initial?.field;
+  const window = lock?.fieldBefore ?? previous?.fieldAfter ?? initial?.field;
   if (!Array.isArray(window) || window.length !== FIELD_WIDTH * FIELD_HEIGHT) {
     refuse("board-not-recorded", "the board before this placement is not recorded");
   }
-  if ((lock.clippedRowCount ?? 0) !== 0 || (lock.sourceHeight ?? 0) > FIELD_HEIGHT) {
+  const { clippedRowCount = 0, sourceHeight = 0 } = previous ?? initial ?? {};
+  if (clippedRowCount !== 0 || sourceHeight > FIELD_HEIGHT) {
     refuse("board-clipped", "the recorded board window does not hold the whole stack");
   }
   return rows([...window, ...Array(FIELD_WIDTH * (FULL_HEIGHT - FIELD_HEIGHT)).fill(0)], FULL_HEIGHT);

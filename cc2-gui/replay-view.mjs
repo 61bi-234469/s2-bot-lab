@@ -11,7 +11,7 @@
  * turn stepping that lands just before the placement settles, and x0.25-x4.
  */
 
-import { clearLabel } from "./game.mjs";
+import { boardFromCells, clearLabel, spawnFits } from "./game.mjs";
 import {
   MATCH_FIELD_ROWS,
   outerEdges,
@@ -27,9 +27,10 @@ import {
   shownB2b,
   shownCombo,
 } from "./field-render.mjs";
+import { initSceneDialog } from "./scene-dialog.mjs";
 import { moveEvaluationCursor, renderEvaluationGraph, renderIdleEvaluationGraph } from "./evaluation-graph.mjs";
 import { calculatePlayerMetrics } from "./player-metrics.mjs";
-import { replayAnalysisPosition, replayAnalysisTurn } from "/shared/replay-analysis-position.mjs";
+import { replayAnalysisPosition, replayAnalysisTurn, replayStartPosition, replayTurnAt } from "/shared/replay-analysis-position.mjs";
 import { replayOpponentScreen } from "/shared/replay-opponent-screen.mjs";
 import { FIELD_HEIGHT, FIELD_WIDTH, pieceName } from "/shared/pieces.mjs";
 import { GUI_MATCH_TERMINAL_RULE, savedTerminalRule } from "/shared/bot-match-options.mjs";
@@ -82,6 +83,9 @@ let active = false;
 let importId = 0;
 const lastRenderedIndex = { left: null, right: null };
 let analyzeHandler = null;
+let sceneDialog = null;
+/* A match that goes on keeps its start: another scene is for the next one. */
+let matchGoesOn = false;
 let shortBotName = (name) => name;
 /* The turn SINGLE ANALYSIS was last given, with the document, round and player
    it belongs to: its previous / next and its way back only make sense there. */
@@ -89,11 +93,13 @@ let analyzed = null;
 /* Whether a turn can be analysed, per player: the button shows it on every
    playback tick, and building the position each time would be waste. */
 const turnChecks = new WeakMap();
+/* The same for a match from the scene on screen. */
+const startChecks = new WeakMap();
 const EMPTY_FILE_NAME = "リプレイが開かれていません";
 const EMPTY_SUMMARY = "TETR.IO の .ttrm と、このサイトで保存した .ttrm / .json を再生できます";
 /* Why a turn cannot be handed to SINGLE ANALYSIS, by refusal reason. */
 const ANALYSIS_REFUSALS = Object.freeze({
-  "no-such-turn": "この先にLEFT の手がありません",
+  "no-such-turn": "この先に手がありません",
   "same-frame-lock": "前の手と同時で局面の記録なし",
   "no-current-piece": "ミノの記録がありません",
   "no-next-piece": "NEXT の記録がありません",
@@ -103,12 +109,16 @@ const ANALYSIS_REFUSALS = Object.freeze({
   "invalid-board": "盤面の記録を読めません",
   "invalid-garbage": "ガベージの記録を読めません",
 });
+const SPAWN_BLOCKED = "出現位置が埋まっています";
 
-/* `onAnalyze` receives the replay position the left player faced before the
-   turn on screen, for SINGLE ANALYSIS to open; `onOpenRecent` opens the match
-   that was just played, which the empty tab offers. */
-export function initReplayView({ onAnalyze = null, onOpenRecent = null, shortName = (name) => name } = {}) {
+/* `この局面を使う` takes the scene on screen to another tab. `onAnalyze` receives
+   the position a player faced before their turn, for SINGLE ANALYSIS to open;
+   `onStartMatch` receives `{ left, right }`, a position or null for each side,
+   for a match to start from. `onOpenRecent` opens the match that was just
+   played, which the empty tab offers. */
+export function initReplayView({ onAnalyze = null, onStartMatch = null, onOpenRecent = null, shortName = (name) => name } = {}) {
   analyzeHandler = onAnalyze;
+  sceneDialog = initSceneDialog({ onAnalyze: analyzeSide, onStartMatch });
   shortBotName = shortName;
   for (const node of document.querySelectorAll("[id^='replay-']")) elements[node.id] = node;
   elements["replay-file"].addEventListener("change", async (event) => {
@@ -175,7 +185,7 @@ export function initReplayView({ onAnalyze = null, onOpenRecent = null, shortNam
     const player = selfPlayer();
     if (player !== undefined) stepToPoint(lastPointIndex(player));
   });
-  elements["replay-analyze"].addEventListener("click", analyzeCurrentTurn);
+  elements["replay-use"].addEventListener("click", useScene);
   elements["replay-prev"].addEventListener("click", () => stepTurn(-1));
   elements["replay-next"].addEventListener("click", () => stepTurn(1));
   elements["replay-speed"].addEventListener("change", () => {
@@ -191,6 +201,13 @@ export function initReplayView({ onAnalyze = null, onOpenRecent = null, shortNam
 export function setRecentMatch(title) {
   elements["replay-recent"].hidden = title === null;
   elements["replay-recent-title"].textContent = title ?? "";
+}
+
+/** Whether the match on the match tab is still being played. */
+export function setMatchGoesOn(next) {
+  if (matchGoesOn === next) return;
+  matchGoesOn = next;
+  renderControls();
 }
 
 /** Called by the mode tabs: playback never runs while the panel is off screen. */
@@ -356,6 +373,8 @@ function clearReplay() {
    file must not stand there as if it were still open. */
 function renderFileState() {
   const open = ir !== null;
+  // A file can arrive while the dialog shows the scene of the one before it.
+  sceneDialog.close();
   // A position analysed from a file that is gone has no neighbours to go to.
   if (analyzed !== null && analyzed.document !== ir) analyzed = null;
   elements["replay-empty"].hidden = open;
@@ -498,11 +517,7 @@ function renderControls() {
   elements["replay-last"].disabled = elements["replay-next"].disabled;
   elements["replay-swap"].disabled = opponentPlayer() === undefined;
   elements["replay-clear"].disabled = ir === null;
-  // The reason a turn cannot be analysed stands on the button itself.
-  const check = ready && player !== undefined ? analysisCheck(player, analysisTurn()) : null;
-  elements["replay-analyze"].disabled = analyzeHandler === null || check?.status !== "ready";
-  setText(elements["replay-analyze-detail"], check === null ? "LEFT の手番"
-    : check.status === "ready" ? `LEFT の ${analysisTurn()}手目` : check.reason);
+  renderUseButton(ready);
   setText(elements["replay-play-label"], playing ? "■ 一時停止" : "▶ 再生");
   elements["replay-play"].setAttribute("aria-pressed", String(playing));
 }
@@ -512,8 +527,8 @@ function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
-/* The left player's placement SINGLE ANALYSIS would open, which is also the
-   turn the readout counts: the one the cursor stands before. */
+/* The turn the readout counts, which the left player is in: the one the cursor
+   stands before. */
 function analysisTurn() {
   return Math.max(1, replayAnalysisTurn({ selfIndex, turnStop }));
 }
@@ -532,6 +547,55 @@ function analysisCheck(player, turn) {
     checks.set(turn, check);
   }
   return check;
+}
+
+/* この局面を使う names what the scene can be used for, or why it cannot. */
+function renderUseButton(ready) {
+  const turns = ready ? [selfPlayer(), opponentPlayer()].filter((player) => player !== undefined).map((player) => [player, sceneTurn(player)]) : [];
+  const uses = [["解析", turns.some(([player, turn]) => analysisCheck(player, turn).status === "ready")],
+    ["対戦", !matchGoesOn && turns.some(([player, turn]) => startRefusal(player, turn) === "")]].filter(([, usable]) => usable).map(([name]) => name);
+  elements["replay-use"].disabled = uses.length === 0;
+  setText(elements["replay-use-detail"], uses.length > 0 ? uses.join("・") : ready ? analysisCheck(...turns[0]).reason : "解析・対戦");
+}
+
+/* The turn a player is in on screen. LEFT: the one of the readout, and after the last lock the one that was never played (the end of
+   a round is a point of its own, one further). RIGHT: its own at the same frame. */
+function sceneTurn(player) {
+  return player === selfPlayer() ? Math.min(analysisTurn(), player.locks.length + 1) : replayTurnAt(player, Math.floor(cursorFrame));
+}
+
+/* Why no match can start from a player's turn, or "". Kept by turn, as the board and the pieces are what can rule a start out:
+   playback asks on every tick. */
+function startRefusal(player, turn) {
+  let checks = startChecks.get(player);
+  if (checks === undefined) startChecks.set(player, checks = new Map());
+  if (!checks.has(turn)) checks.set(turn, startOf(player, turn).refusal);
+  return checks.get(turn);
+}
+
+/* What a player's turn gives a match, with the gauge of the frame on screen, or why it gives nothing. */
+function startOf(player, turn) {
+  let refusal = "この手の記録を読めません";
+  try {
+    const { status, reason, position } = replayStartPosition(player, { turn, frame: Math.floor(cursorFrame) });
+    if (status !== "ready") refusal = ANALYSIS_REFUSALS[reason] ?? refusal;
+    else if (!spawnFits(boardFromCells(position.board), position.current)) return { board: position.board, position: null, refusal: SPAWN_BLOCKED };
+    else return { board: position.board, position, refusal: "" };
+  } catch {
+    // As for an analysis: a record that cannot be read gives no position.
+  }
+  return { board: null, position: null, refusal };
+}
+
+function useScene() {
+  if (!playable()) return;
+  pausePlayback();
+  const side = (player) => {
+    if (player === undefined) return { turn: null, board: null, position: null, refusal: { analysis: "プレイヤーがいません", match: "プレイヤーがいません" } };
+    const turn = sceneTurn(player), check = analysisCheck(player, turn), { refusal, ...start } = startOf(player, turn);
+    return { turn, ...start, refusal: { analysis: check.status === "ready" ? "" : check.reason, match: refusal } };
+  };
+  sceneDialog.show({ left: side(selfPlayer()), right: side(opponentPlayer()), matchGoesOn });
 }
 
 function togglePlayback() {
@@ -592,13 +656,13 @@ function bandFrameAt(clientX) {
   return Math.min(1, Math.max(0, (clientX - left) / width)) * endFrame();
 }
 
-/* The left player's next placement: just before it when turn stepping put the
-   cursor there, otherwise the one after the settled board on screen. */
-function analyzeCurrentTurn() {
-  const player = selfPlayer();
-  if (!playable() || player === undefined || analyzeHandler === null) return;
-  pausePlayback();
-  const turn = analysisTurn();
+function analyzeSide(side) {
+  const player = side === "left" ? selfPlayer() : opponentPlayer();
+  analyzePlayer(player, sceneTurn(player));
+}
+
+/* Opens the position a player faced before a turn in SINGLE ANALYSIS. */
+function analyzePlayer(player, turn) {
   if (analysisCheck(player, turn).status !== "ready") return;
   const result = replayAnalysisPosition(player, turn);
   analyzed = { document: ir, round: roundIndex, playerId: player.id, turn };
@@ -616,7 +680,7 @@ function analyzeCurrentTurn() {
    and so is a room of more than two: no one of the others is the opponent. */
 function opponentScreenOf(player, turn) {
   const { players } = currentRound();
-  const opponent = players.length === 2 && players[0].id !== players[1].id ? opponentPlayer() : undefined;
+  const opponent = players.length === 2 && players[0].id !== players[1].id ? players.find(({ id }) => id !== player.id) : undefined;
   try {
     return replayOpponentScreen(player, opponent, turn);
   } catch {
@@ -639,21 +703,28 @@ export function analyzedNeighbours() {
 
 /** Moves the replay to another turn of the analysed player and analyses it. */
 export function analyzeTurn(turn) {
-  if (!showAnalyzedPlayer()) return;
-  stepToPoint(turn);
-  analyzeCurrentTurn();
+  const player = showAnalyzedTurn(turn);
+  if (player !== null) analyzePlayer(player, turn);
 }
 
 /** Puts the replay back on the analysed turn, wherever it was moved since. */
 export function returnToAnalyzedTurn() {
-  if (showAnalyzedPlayer() && analysisTurn() !== analyzed.turn) stepToPoint(analyzed.turn);
+  showAnalyzedTurn(analyzed?.turn);
 }
 
-function showAnalyzedPlayer() {
-  if (analyzed === null || ir !== analyzed.document) return false;
+/* Moves the replay to a turn of the analysed player, who stays on the side they are on, and gives the player; null once that
+   replay is closed. */
+function showAnalyzedTurn(turn) {
+  if (analyzed === null || ir !== analyzed.document) return null;
   if (roundIndex !== analyzed.round) selectRound(analyzed.round);
-  if (selfId !== analyzed.playerId) selectSelf(analyzed.playerId);
-  return true;
+  const player = currentRound().players.find(({ id }) => id === analyzed.playerId);
+  // In a larger room the player can be on neither side by now.
+  if (player !== selfPlayer() && player !== opponentPlayer()) selectSelf(player.id);
+  if (sceneTurn(player) === turn) return player;
+  if (player === selfPlayer()) stepToPoint(turn);
+  // The right player is shown by the frame alone: the last one before the placement settles.
+  else seekTo(player.locks[turn - 1].frame - 1);
+  return player;
 }
 
 /* Turn stepping is always based on the left player; the right one is followed
@@ -818,11 +889,9 @@ function renderSide(side, player, visualOverride, confirmedIndex, frame) {
     gaugePacketsAt(visual.garbage, garbage, player, Math.floor(frame)),
     `${side} player`,
   );
-  // The engine's counters are one behind canonical state, which is what the
-  // shared chain renderer expects, so both are raised by one here.
-  const clear = stats.lastClear;
-  renderChainCounter(elements[`replay-${side}-b2b`], "B2B", shownB2b((clear?.b2b ?? -1) + 1), (clear?.b2b ?? -1) >= 0);
-  renderChainCounter(elements[`replay-${side}-ren`], "COMBO", shownCombo((clear?.ren ?? -1) + 1), (clear?.ren ?? -1) > 0);
+  const clear = stats.lastClear, { b2b, combo } = stats.chain;
+  renderChainCounter(elements[`replay-${side}-b2b`], "B2B", shownB2b(b2b), b2b > 0);
+  renderChainCounter(elements[`replay-${side}-ren`], "COMBO", shownCombo(combo), combo > 1);
   elements[`replay-${side}-clear`].textContent = clear === null
     ? ""
     : clearLabel(clear.spin, clear.lines, clear.perfectClear);

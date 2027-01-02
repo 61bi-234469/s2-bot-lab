@@ -15,7 +15,7 @@ const SHOWN_BEFORE_CONFIRMED = 9;
 /** One referee owns both clocks, delivery and the observed terminal receipt. */
 export function createInputExecutionRound({ seed, ids = ['left', 'right'], handlingById = {},
   stallPenaltyForgivenessId = null, initialGarbageById = {}, timeProgression = true,
-  naturalGravity = true, seedById = null, networkDelay = null } = {}) {
+  naturalGravity = true, seedById = null, networkDelay = null, startPositionById = {} } = {}) {
   if (typeof timeProgression !== 'boolean') throw new Error('input round time progression must be boolean');
   if (typeof naturalGravity !== 'boolean') throw new Error('input round natural gravity must be boolean');
   // null: rows reach the other side on the next tick, as they always have here.
@@ -28,13 +28,15 @@ export function createInputExecutionRound({ seed, ids = ['left', 'right'], handl
   if (Object.keys(handlingById).some(id => !ids.includes(id))) throw new Error('unknown handling player');
   if (stallPenaltyForgivenessId !== null && !ids.includes(stallPenaltyForgivenessId)) throw new Error('unknown STALL forgiveness player');
   if (Object.keys(initialGarbageById).some(id => !ids.includes(id))) throw new Error('unknown initial garbage player');
+  if (Object.keys(startPositionById).some(id => !ids.includes(id) || initialGarbageById[id])) throw new Error('unknown start position player, or one with initial garbage too');
   // Diagnostic opt-in (runner only): a different seed per player (distinct pieces); null gives both players `seed`.
   if (seedById !== null && !(seedById && typeof seedById === 'object' && Object.keys(seedById).length === 2 &&
     ids.every(id => Number.isSafeInteger(seedById[id]) && seedById[id] >= 0))) throw new Error('invalid input round seedById');
-  const sessions = ids.map(id => createInputReplaySession({ id, replay: {
+  const sessions = ids.map((id, index) => createInputReplaySession({ id, replay: {
     frames: 0, events: [], options: inputExecutionOptions({ seed: seedById === null ? seed : seedById[id], handling: handlingById[id], timeProgression, naturalGravity }), results: { stats: { garbage: { sent: 0 } } },
   } }, { canonicalProfile: INPUT_EXECUTION_PROFILE.id, forgiveStallPenalty: id === stallPenaltyForgivenessId,
     initialGarbageCells: initialGarbageById[id] ?? null,
+    startPosition: startPositionById[id] ? { ...startPositionById[id], opponentGameId: 2 - index } : null,
     // Live play keeps no ReplayIR viewer series: views, receipts and the .ttrm
     // export read only locks, garbage events and the terminal state.
     recordVisual: false }));
@@ -212,6 +214,8 @@ export function completedInputRoundRecording(round) {
     toppedOut: session.toppedOut, profile: session.canonicalProfile,
     // A start position no consumed input log can reproduce. Export refuses it.
     initialGarbageCellCount: session.initialGarbageCellCount,
+    startedFromPosition: session.startedFromPosition,
+    comparedLocks: session.comparedLocks,
   })), terminal: structuredClone(owned.readTerminal()) };
 }
 

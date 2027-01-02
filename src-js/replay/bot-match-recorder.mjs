@@ -27,8 +27,12 @@ const CELL_CODES = Object.freeze({
  * belongs to the round rather than to the series meta: every game of an FT
  * series and every restart draws its own seed, so a terrain recorded once for
  * a whole series would describe the wrong board.
+ *
+ * `startPosition` says that the round was started from a position of a replay, and `startCounters` holds by side what of it
+ * the board and the pieces of the first point do not say (src-js/match-start-position.mjs). They stand in `initial.start`,
+ * where `replay-analysis-position.mjs` and `replay-timeline.mjs` go on from them.
  */
-export function createMatchRecording({ match, meta, handicap = null } = {}) {
+export function createMatchRecording({ match, meta, handicap = null, startPosition = null, startCounters = {} } = {}) {
   assertMatch(match);
   if (handicap !== null && (typeof handicap !== "object" || Array.isArray(handicap))) {
     throw new Error("match recording handicap must be an object or null");
@@ -39,11 +43,12 @@ export function createMatchRecording({ match, meta, handicap = null } = {}) {
     match: structuredClone(match),
     meta: structuredClone(meta ?? {}),
     handicap: handicap === null ? null : structuredClone(handicap),
+    startPosition: startPosition === null ? null : structuredClone(startPosition),
     players: match.bots.map((bot) => ({
       id: bot.id,
       username: users.get(bot.id)?.username ?? bot.id,
       resolvedOptions: resolvedOptions(match.rulesetId, rules),
-      initial: pointFromState(bot.state, 0),
+      initial: { ...pointFromState(bot.state, 0), ...(startCounters[bot.id] === undefined ? {} : { start: { ...startCounters[bot.id] } }) },
       locks: [],
       // Private provenance for a later real `.ttrm` export. It is deliberately
       // kept out of the public ReplayIR JSON.
@@ -291,6 +296,8 @@ function roundFromRecording(recording, match, outcome) {
     handicap: recording.handicap === null || recording.handicap === undefined
       ? null
       : structuredClone(recording.handicap),
+    // Only in a round that was started from a replay position, so every other record stays as it was.
+    ...(recording.startPosition == null ? {} : { startPosition: structuredClone(recording.startPosition) }),
     result: {
       reasons,
       winnerId: outcome.complete ? (outcome.winnerBotId ?? null) : null,

@@ -40,7 +40,7 @@ function series({ ttrmCompatible = false, completed = 1 } = {}) {
     ttrmSaveBlockedReason: () => "", replayOpenBlockedReason: () => "", inputReplayBlockingRule: () => "",
     selectedHumanSide: () => null, matchCountingDown: () => false, inputModeSelected: () => false,
     ...Object.fromEntries(["cancelHumanMatchBotStep", "cancelStartCountdown", "cancelInputPump", "clearInputEvents",
-      "stopHumanPlay", "setMatchSettingsDisabled", "renderTurnIndicator", "renderMatchStrip", "cancelRoundResultHold",
+      "stopHumanPlay", "setMatchSettingsDisabled", "renderTurnIndicator", "renderMatchStrip", "setMatchGoesOn", "cancelRoundResultHold",
       "setMatchExportMessage", "showReplayTab", "renderMatchStatus", "renderMatchDetailScope"].map((name) => [name, nothing])),
   });
   for (const name of SHIPPED) {

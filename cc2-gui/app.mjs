@@ -1,6 +1,7 @@
 import { INPUT_BOT_PROFILES, INPUT_QUEUE_DEPTH_MAXIMUM, INPUT_QUEUE_DEPTH_MINIMUM } from '/shared/input-bot-contract.mjs';
 import {
   applyS2Transition,
+  boardFromCells,
   clearLabel,
   createGame,
   createGameFromFumenPosition,
@@ -18,7 +19,7 @@ import {
 } from "./match-clock.mjs";
 import { mergePoints, renderEvaluationGraph, renderIdleEvaluationGraph } from "./evaluation-graph.mjs";
 import { calculatePlayerMetrics, formatGameClock, playerStats, sumPlayerStats } from "./player-metrics.mjs";
-import { buildMatchReport, createRoundRecord } from "./match-report.mjs";
+import { buildMatchReport, createRoundRecord, startPositionText } from "./match-report.mjs";
 import { INPUT_ACTION_SOUND_CUES, createSoundPlayer, matchSoundCues } from "./sound-effects.mjs";
 import {
   BOT_DEFAULTS_REVISION,
@@ -85,6 +86,7 @@ import {
   analyzeTurn,
   analyzedNeighbours,
   initReplayView,
+  setMatchGoesOn,
   openReplayDocument,
   openReplayFile,
   returnToAnalyzedTurn,
@@ -352,6 +354,10 @@ let matchPaintRequested = false;
    their original intended frame until the server accepts them. */
 let inputMatchState = null;
 let inputEventSequence = 0;
+/* The scene of a replay that the next matches start from: `{ left, right }`, each a position or null, or null for the ordinary
+   start. It stays until 通常の開始にする, and is not stored. `startOnBoards`: the boards show that start, and no match. */
+let matchStart = null;
+let startOnBoards = false;
 /* SOUND (masthead preset list, blank by default): the development-candidate
    presets of cc2-gui/sound-effects.mjs. */
 const sound = createSoundPlayer();
@@ -361,7 +367,7 @@ renderMatchDetailScope();
 renderMatchDetailForm();
 syncSoundControls();
 render();
-initReplayView({ onAnalyze: openReplayPositionInAnalysis, onOpenRecent: openMatchReplay, shortName: shortBotLabel });
+initReplayView({ onAnalyze: openReplayPositionInAnalysis, onStartMatch: takeReplayScene, onOpenRecent: openMatchReplay, shortName: shortBotLabel });
 for (const name of GUI_MODES) {
   elements[`mode-tab-${name}`].addEventListener("click", () => selectMode(name));
   elements[`mode-tab-${name}`].addEventListener("keydown", handleModeTabKeydown);
@@ -411,6 +417,7 @@ elements["auto-button"].addEventListener("click", toggleAutoplay);
 elements["reset-button"].addEventListener("click", reset);
 elements["analysis-origin-clear"].addEventListener("click", closeAnalysisOrigin);
 elements["fumen-open"].addEventListener("click", initFumenDialog({ onTake: takeFumenPage }));
+elements["match-origin-clear"].addEventListener("click", dropReplayScene);
 elements["analysis-origin-prev"].addEventListener("click", () => analyzeNeighbour("previous"));
 elements["analysis-origin-next"].addEventListener("click", () => analyzeNeighbour("next"));
 elements["analysis-replay-back"].addEventListener("click", () => {
@@ -420,7 +427,7 @@ elements["analysis-replay-back"].addEventListener("click", () => {
   }
   returnToAnalyzedTurn();
   selectMode("replay");
-  elements["replay-analyze"].focus({ preventScroll: true });
+  elements["replay-use"].focus({ preventScroll: true });
 });
 window.addEventListener("keydown", handleAnalysisKeyDown);
 elements["match-run"].addEventListener("click", toggleMatchRun);
@@ -499,7 +506,7 @@ elements["match-turn-match"].addEventListener("change", () => {
   syncHumanMatchControls();
   renderBotSettingsSummary("left");
   renderMatchSaveButton();
-  if (lastMatchView === null) renderEmptyMatchFields();
+  if (lastMatchView === null) renderIdleMatchFields();
   savePreferences();
 });
 /* The disclosure owns the path and pacing summary. The 1P rule controls live in
@@ -533,7 +540,7 @@ elements["match-ttrm-compatible"].addEventListener("change", () => {
   syncHumanMatchControls();
   syncFairComparisonControls();
   renderMatchSaveButton();
-  if (lastMatchView === null) renderEmptyMatchFields();
+  if (lastMatchView === null) renderIdleMatchFields();
   // The generic toggle listener has already saved the checkbox. Save once more
   // so queue caps applied here are persisted in the same user action.
   savePreferences();
@@ -616,7 +623,7 @@ renderMatchPath();
 renderMatchKeyLine();
 renderMatchSaveButton();
 renderMatchRunButton();
-renderEmptyMatchFields();
+renderIdleMatchFields();
 for (const side of BOT_SIDES) renderBotSettingsSummary(side);
 renderAnalysisEngineIdentity();
 // The first search waits for the bot list, which may switch the analysis bot
@@ -881,7 +888,7 @@ function restoreHumanRules() {
   syncHumanMatchControls();
   syncHumanMatchRuleSummary();
   renderMatchSaveButton();
-  if (lastMatchView === null) renderEmptyMatchFields();
+  if (lastMatchView === null) renderIdleMatchFields();
   savePreferences();
 }
 
@@ -1519,7 +1526,7 @@ function humanTurnMatchSummary() {
 }
 
 function humanHandicapSummary() {
-  return elements["match-handicap-garbage"].checked ? "ON" : "OFF";
+  return handicapSettings().enabled ? "ON" : "OFF";
 }
 
 function humanStallSummary() {
@@ -2953,6 +2960,7 @@ function createMatchSeries({ excludedRandomSeed = null } = {}) {
       stallLock: stallLockSettings(),
       handicap: handicapSettings(),
       turnMatch: turnMatchSettings(),
+      ...(matchStart === null ? {} : { startPositions: matchStart }),
     },
     completed: 0,
     leftWins: 0,
@@ -3042,6 +3050,7 @@ async function openSeriesGame() {
         stallLock: structuredClone(config.stallLock ?? { enabled: false, pps: null, penalty: null }) } : {}),
       turnMatch: structuredClone(config.turnMatch ?? { enabled: false }),
       handicap: structuredClone(config.handicap ?? { enabled: false }),
+      ...(config.startPositions === undefined ? {} : { startPositions: config.startPositions }),
       seed,
       maxTurns: config.maxTurns,
       firstTo: config.firstTo,
@@ -4070,6 +4079,38 @@ function matchPlayerNames() {
   return left === right ? { left: `${left} (left)`, right: `${right} (right)` } : { left, right };
 }
 
+/* The boards of the last match give way to the scene, and its record stays until the next one starts. */
+function takeReplayScene(positions) {
+  if (matchSeriesActive() || matchStartInFlight !== null) return;
+  matchStart = positions;
+  cancelRoundResultHold();
+  clearMatchArena();
+  renderMatchDetailScope();
+  renderMatchOrigin();
+  selectMode("match");
+  elements["match-run"].focus({ preventScroll: true });
+}
+
+function dropReplayScene() {
+  matchStart = null;
+  // What was on the boards before the scene: the last match, or nothing.
+  if (startOnBoards && lastMatchView !== null) paintMatchView(lastMatchView);
+  else if (startOnBoards) clearMatchArena();
+  renderMatchOrigin();
+  // The button that was just pressed is hidden now.
+  elements["match-run"].focus({ preventScroll: true });
+}
+
+/* The strip above the boards, and what the start changes in the settings beside it. */
+function renderMatchOrigin() {
+  elements["match-origin"].hidden = matchStart === null;
+  elements["match-origin-detail"].textContent = matchStart === null ? "" : startPositionText(matchStart);
+  renderExecutionScopeNotes();
+  renderBotSettingsSummary("left");
+  renderTurnIndicator();
+  renderMatchStrip();
+}
+
 function clearMatchArena() {
   for (const side of BOT_SIDES) {
     renderIdleMatchName(side);
@@ -4083,7 +4124,7 @@ function clearMatchArena() {
       elements[`match-${side}-${id}`].replaceChildren();
     }
   }
-  renderEmptyMatchFields();
+  renderIdleMatchFields();
 }
 
 function pauseMatchAutoplay() {
@@ -4167,6 +4208,7 @@ function renderMatchRunButton() {
     running: "一時停止", paused: "▶ 再開" }[state];
   button.setAttribute("aria-pressed", String(state === "running"));
   button.disabled = matchStarting || matchRoundFinalization !== null || seriesGamePreparing();
+  setMatchGoesOn(active);
   renderTurnIndicator();
   renderMatchStrip();
 }
@@ -4349,11 +4391,13 @@ function inputReplayBlockingRule() {
   const stall = started ? matchSeries.config.stallLock.enabled === true
     : elements["match-stall-lock"].checked && playing;
   const handicap = started ? matchSeries.config.handicap?.enabled === true : handicapSettings().enabled;
-  return turn ? "turn" : stall ? "stall" : handicap ? "handicap" : "";
+  const start = started ? matchSeries.config.startPositions !== undefined : matchStart !== null;
+  return start ? "start" : turn ? "turn" : stall ? "stall" : handicap ? "handicap" : "";
 }
 
 function ttrmSaveBlockedReason() {
   return {
+    start: "リプレイの局面から始めた実時間対戦は .ttrm に保存できません",
     turn: "ターン勝負の実時間対戦は落下を止めて実行するため .ttrm に保存できません",
     stall: "ストール判定を使った実時間対戦は .ttrm に保存できません",
     handicap: "1Pハンデ（初期ガベージ）を使った実時間対戦は .ttrm に保存できません",
@@ -4362,6 +4406,7 @@ function ttrmSaveBlockedReason() {
 
 function replayOpenBlockedReason() {
   return {
+    start: "リプレイの局面から始めた実時間対戦はリプレイで開けません",
     turn: "ターン勝負の実時間対戦はリプレイで開けません",
     stall: "ストール判定を使った実時間対戦はリプレイで開けません",
     handicap: "1Pハンデ（初期ガベージ）を使った実時間対戦はリプレイで開けません",
@@ -4591,12 +4636,20 @@ function showReplayTab() {
   elements["mode-tab-replay"].focus();
 }
 
-function renderEmptyMatchFields() {
+/* Before a start the boards are empty, or show what the match will start from. */
+function renderIdleMatchFields() {
+  startOnBoards = matchStart !== null;
   for (const side of BOT_SIDES) {
-    const field = elements[`match-${side}-field`];
-    const board = Array.from({ length: 40 }, () => Array(10).fill(null));
-    renderMatchField(field, board, [], null, { rows: MATCH_FIELD_ROWS });
+    const start = matchStart?.[side] ?? null;
+    const overlay = new Map();
+    if (start !== null) addOverlayPiece(overlay, placementCells({ location: { type: start.current, orientation: "north", x: 4, y: 21 } }), start.current, false);
+    renderMatchField(elements[`match-${side}-field`], boardFromCells(start?.board ?? "_".repeat(400)), [], overlay, { rows: MATCH_FIELD_ROWS });
     renderMatchMetrics(side, EMPTY_MATCH_METRICS, 0);
+    if (start === null) continue;
+    renderMini(elements[`match-${side}-hold`], start.hold);
+    renderNextList(elements[`match-${side}-next`], start.next.slice(0, 5));
+    renderGarbageGauge(elements[`match-${side}-gauge`], start.garbage, `${side} bot`);
+    renderClearInfo(`match-${side}`, start.b2b, start.combo, "");
   }
 }
 
@@ -4700,7 +4753,7 @@ function setMatchSettingsDisabled(disabled) {
     "match-fair-comparison", "match-pre-lock-preview", "match-ttrm-compatible", "match-time-progression", "match-no-gravity", "match-network-delay", "match-seed", "match-max-turns", "match-unlimited-turns",
     "match-first-to", "match-first-to-count", "match-seed-fixed", "match-turns-limited",
     "match-stall-lock", "match-handicap-garbage", "match-turn-match", "match-turn-order",
-    "match-path",
+    "match-path", "match-origin-clear",
   ]) elements[id].disabled = disabled;
   elements["match-max-turns"].disabled = disabled || elements["match-unlimited-turns"].checked;
   syncRandomSeedControl(disabled);
@@ -4777,7 +4830,7 @@ function renderExecutionScopeNotes() {
   const turnMatch = elements["match-turn-match"].checked && playing;
   const on = (id) => elements[id].checked;
   // One line for each setting: what it does as it stands. The whole of it is the title of its row.
-  const blocking = turnMatch ? "ターン勝負" : on("match-stall-lock") && playing ? "ストール判定" : on("match-handicap-garbage") && playing ? "1P の初期ガベージ" : null;
+  const blocking = matchStart !== null ? "リプレイの局面" : turnMatch ? "ターン勝負" : on("match-stall-lock") && playing ? "ストール判定" : on("match-handicap-garbage") && playing ? "1P の初期ガベージ" : null;
   elements["match-execution-note"].textContent = !inputMode ? "1手ずつ固定の探索量で進み、.json に保存します"
     : blocking !== null ? `${blocking}を使うため、.ttrm に保存できません`
     : "実時間で進み、実際の入力を .ttrm に保存します";
@@ -4800,14 +4853,14 @@ function renderExecutionScopeNotes() {
     : "達したラウンドは引き分けになります";
   // The .ttrm loss the 1P rules cause is one line under the rules, so the notes
   // beside each rule only describe that rule.
-  const blocksTtrm = elements["match-turn-match"].checked || elements["match-stall-lock"].checked ||
+  const blocksTtrm = matchStart !== null || elements["match-turn-match"].checked || elements["match-stall-lock"].checked ||
     elements["match-handicap-garbage"].checked;
   elements["match-ttrm-warning"].hidden = !inputMode;
   elements["match-ttrm-warning"].textContent = blocksTtrm
     ? "⚠ この組み合わせの対戦は .ttrm に保存できず、REPLAY でも開けません"
     : "いまのルールの対戦は .ttrm に保存できます";
   elements["match-ttrm-warning"].dataset.state = blocksTtrm ? "blocked" : "ok";
-  elements["match-handicap-note"].textContent =
+  elements["match-handicap-note"].textContent = (matchStart?.left ?? null) !== null ? "LEFT はリプレイの局面から始めるため、使いません。" :
     "1P側だけ28マスのランダムガベージ（空洞なし・完成ラインなし）から開始します。bot側は空の盤面です。地形はラウンドごとの SEED から決まります。";
   const penaltyLineNote = "指定した速さを下回ると、最下段へ消去不能ラインを1段追加します。通常接地5回ごとに1段除去し、攻撃・B2B・COMBOに影響しません。";
   const forcedLockNote = "指定した速さを下回る前に、スポーン位置へ強制接地します。HOLDしても手番の時間は延びません。";
@@ -4925,10 +4978,12 @@ function networkDelayApplies() {
 }
 
 /* Read once, when a series starts, like the other match settings. A person who
-   is not playing has nothing to be handicapped: the request is then not
+   is not playing has nothing to be handicapped, and one who starts from the
+   scene of a replay has its board instead: the request is then not
    applicable rather than refused, and the server normalizes it the same way. */
 function handicapSettings() {
-  return { enabled: elements["match-handicap-garbage"].checked && selectedHumanSide() !== null };
+  const side = selectedHumanSide();
+  return { enabled: elements["match-handicap-garbage"].checked && side !== null && (matchStart?.[side] ?? null) === null };
 }
 
 /* Whether the settings row currently asks for a turn match. It is a 1P rule on
@@ -4988,7 +5043,7 @@ function renderTurnIndicator() {
     if (label.textContent !== text) label.textContent = text;
     label.dataset.state = state;
   }
-  renderToppedOutFields(view);
+  renderToppedOutFields(startOnBoards ? null : view);
 }
 
 /* A board that topped out is dimmed for as long as its round stays on screen,
@@ -5143,6 +5198,7 @@ function renderMatch(view) {
 }
 
 function paintMatchView(view) {
+  startOnBoards = false;
   paintMatchClock(performance.now());
   renderMatchStatus();
   for (const bot of view.bots) {

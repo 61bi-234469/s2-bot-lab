@@ -174,6 +174,30 @@ function applyInitialGarbage(engine, cells) {
   return cells.length;
 }
 
+/* The Engine knows rows on the gauge by the number their sender gave the attack, which counts from 1 in every round. */
+const START_PACKET_ID = 1_000_000_000;
+
+/* A whole position at once, in the unstarted Engine: board, pieces with the bag they come from, chain, piece count and gauge. The
+   rows on the gauge count as confirmed at frame 0, so they can rise after the usual garbage delay. Which hole comes next goes on
+   from the last one; the generator behind it is the round's own. */
+function applyStartPosition(engine, start) {
+  if (engine.frame !== 0) throw new TtrmError("execute", "a start position requires an unstarted round");
+  const width = engine.board.width;
+  engine.board.state = engine.board.state.map((row, y) => row.map((_, x) => {
+    const cell = start.board[y * width + x];
+    return cell === "_" ? null : { mino: cell === "G" ? Mino.GARBAGE : cell.toLowerCase(), connections: 0 };
+  }));
+  engine.held = start.hold?.toLowerCase() ?? null;
+  Object.assign(engine.stats, { combo: start.combo - 1, b2b: start.b2b - 1, pieces: start.piecesPlaced });
+  engine.lastWasClear = start.lastWasClear;
+  engine.garbageQueue.fromSnapshot({ ...engine.garbageQueue.snapshot(), sent: start.sent,
+    lastColumn: start.hole.column < 0 ? null : start.hole.column, hasChangedColumn: start.hole.changed,
+    queue: start.garbage.map(({ amount, holeSize }, index) => ({ cid: START_PACKET_ID + index, gameid: start.opponentGameId, amount, size: holeSize, frame: 0, confirmed: true })) });
+  engine.queue.fromSnapshot({ value: start.queue.map((piece) => piece.toLowerCase()), bag: { ...engine.queue.snapshot().bag, rng: start.bagSeed } });
+  engine.nextPiece();
+  if (engine.toppedOut) throw new TtrmError("execute", "the piece of the start position cannot come out");
+}
+
 function readInitialPoint(engine) {
   const read = () => ({
     frame: 0,
@@ -243,6 +267,8 @@ export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, sign
   verifyCanonicalReplay = false,
   onRefereeObservation = null,
   forgiveStallPenalty = false, initialGarbageCells = null,
+  // A position the round starts from instead of an empty board (`engineStartPosition`, src-js/match-start-position.mjs).
+  startPosition = null,
   // The ReplayIR viewer's change-point series. A live round reads views and the
   // finished locks/events/terminal only, so it skips them (`visual: null`).
   recordVisual = true } = {}) {
@@ -305,6 +331,9 @@ export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, sign
     config.queue = { ...config.queue, minLength: INPUT_EXECUTION_PROFILE.queueMinimum };
   }
   const engine = new Engine(config);
+  // Before the comparison below is made: it takes the Engine as it stands for where every lock goes on from. So it checks how the
+  // round goes on and not whether the position is the right one.
+  if (startPosition !== null) applyStartPosition(engine, startPosition);
   // The referee comparison runs under the rules this round is actually played
   // under: a fixed-rules round is compared against the static-time ruleset, so
   // the Engine and the S2 Simulator agree about attack past the S2 margin.
@@ -646,6 +675,9 @@ export function createInputReplaySession(playerRound, { maxTimeMs = 10_000, sign
     get toppedOut() { return blockedOut || engine.toppedOut; },
     get stallPenaltyRows() { return stallPenaltyRows; },
     get initialGarbageCellCount() { return initialGarbageCellCount; },
+    get startedFromPosition() { return startPosition !== null; },
+    /** How many locks the Simulator check has passed: every one, unless something outside the rules changed the board. */
+    get comparedLocks() { return conformance?.comparedLocks ?? 0; },
     refereeLastLock() { return structuredClone(locks.at(-1) ?? null); },
     refereeView() {
       // The live view draws 23 rows (field + spawn buffer). Rows from 23 up

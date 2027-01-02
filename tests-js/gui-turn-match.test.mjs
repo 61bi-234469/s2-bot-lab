@@ -224,6 +224,7 @@ function deck({ checked = true, order = "simultaneous", human = true, inputMode 
   };
   const context = vm.createContext({
     elements,
+    matchStart: null,
     matchRunning: true,
     matchAutoplay: true,
     startCountdown: null,
@@ -259,7 +260,7 @@ function deck({ checked = true, order = "simultaneous", human = true, inputMode 
   for (const name of ["turnMatchSelected", "turnMatchSettings", "turnMatchActive", "humanTurnDue",
     "matchCountingDown", "humanCanAct", "stallLockSettings", "renderTurnMatchNote",
     "matchSettingsStateText", "noGravitySetting", "networkDelayApplies", "renderBotSettingsSummary", "humanTurnMatchSummary",
-    "humanHandicapSummary", "humanStallSummary", "cancelHumanMatchBotStep", "scheduleHumanMatchBotStep"]) {
+    "humanHandicapSummary", "handicapSettings", "humanStallSummary", "cancelHumanMatchBotStep", "scheduleHumanMatchBotStep"]) {
     vm.runInContext(declaration(name), context);
   }
   return context;

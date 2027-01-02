@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { mergePoints } from '../cc2-gui/evaluation-graph.mjs';
+import { boardFromCells } from '../cc2-gui/game.mjs';
 import { createInputExecutionRound, NETWORK_DELAY } from '../src-js/input-execution-round.mjs';
 import { buildExecutedInputTtrm } from '../src-js/replay/bot-match-ttrm-export.mjs';
 import { parseTtrm } from '../src-js/replay/ttrm-parser.mjs';
@@ -114,7 +115,7 @@ test('arena reset restores the pre-match field including spawn rows', () => {
     classList: { toggle() {} }, replaceChildren() { this.rows = 0; },
   } });
   const app = vm.createContext({ BOT_SIDES: ['left', 'right'], elements,
-    MATCH_FIELD_ROWS: 23, renderClearInfo() {}, renderGarbageGauge() {},
+    MATCH_FIELD_ROWS: 23, renderClearInfo() {}, renderGarbageGauge() {}, matchStart: null, startOnBoards: true, boardFromCells,
     botLabelFor: (type) => `label:${type} — long name (deterministic port)`,
     renderMatchField(field, board, placed, overlay, { rows }) { field.rows = rows; },
     EMPTY_MATCH_METRICS: { apm: 0 },
@@ -123,7 +124,7 @@ test('arena reset restores the pre-match field including spawn rows', () => {
     formatInputExecutionTooltip: () => 'stale',
     matchNameTitles: { left: { label: 'x', execution: 'last round diagnostics' }, right: { label: '', execution: '' } },
   });
-  for (const name of ['clearMatchArena', 'renderIdleMatchName', 'renderMatchName', 'renderMatchNameTitle', 'shortBotLabel', 'sideName', 'renderEmptyMatchFields', 'renderInputExecutionTooltip']) {
+  for (const name of ['clearMatchArena', 'renderIdleMatchName', 'renderMatchName', 'renderMatchNameTitle', 'shortBotLabel', 'sideName', 'renderIdleMatchFields', 'renderInputExecutionTooltip']) {
     vm.runInContext(source.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, 'm'))[0], app);
   }
   elements['left-bot'].value = 'cc2-raw';
@@ -634,7 +635,7 @@ function handicapDeck({ checked = true, human = true, inputMode = true, series =
   };
   const app = vm.createContext({
     elements, matchRunning: false, matchSaveInFlight: false, matchRoundFinalization: null,
-    matchSeries: series, lastMatchView: null,
+    matchSeries: series, lastMatchView: null, matchStart: null,
     selectedHumanSide: () => (human ? 'left' : null),
     inputModeSelected: () => inputMode,
     inputModeActive: () => (series === null ? inputMode : series.config.ttrmCompatible === true),
@@ -915,7 +916,7 @@ test('NO GRAVITY and NETWORK DELAY enter the series, the start request and the s
     elements['match-network-delay-frames'].value = '31';
     elements['match-metrics-graph'].checked = graph;
     const sent = [], stored = [];
-    const app = vm.createContext({ elements, structuredClone, matchGeneration: 0, matchSeries: null, lastStartedMatchSeed: null, INPUT_MATCH_ENDPOINT: '/api/input-match',
+    const app = vm.createContext({ elements, structuredClone, matchGeneration: 0, matchSeries: null, matchStart: null, lastStartedMatchSeed: null, INPUT_MATCH_ENDPOINT: '/api/input-match',
       botParameters: { left: { 1: {} }, right: { 1: {} } }, humanControls: {}, mode: 'match', normalAnalysisBot: null, localStorage: { setItem: (_, text) => stored.push(JSON.parse(text)) },
       CONTROL_PREFERENCE_IDS: [], TOGGLE_PREFERENCE_IDS: ['match-time-progression', 'match-no-gravity', 'match-network-delay'], PREFERENCES_STORAGE_KEY: 'k', BOT_DEFAULTS_REVISION: 1, EXPERIMENTAL_DEFAULTS_REVISION: 1,
       inputModeSelected: () => true, NETWORK_DELAY_BOUNDS: {}, readBoundedInteger: (id) => Number(elements[id]?.value ?? 1), stallLockSettings: () => ({ enabled: false }), handicapSettings: () => ({ enabled: false }), turnMatchSettings: () => ({ enabled: false }),
@@ -994,7 +995,7 @@ test('each execution path shows its own settings only, and what it hides does no
     // The value TIME PROGRESSION takes from the canonical rules is ON, so OFF is the one that could leak.
     elements['match-time-progression'].checked = false;
     const sent = [], nothing = () => {};
-    const app = vm.createContext({ elements, structuredClone, Event: class {}, matchGeneration: 0, matchSeries: null, matchRunning: false, lastMatchView: {}, lastStartedMatchSeed: null,
+    const app = vm.createContext({ elements, structuredClone, Event: class {}, matchGeneration: 0, matchSeries: null, matchStart: null, matchRunning: false, lastMatchView: {}, lastStartedMatchSeed: null,
       INPUT_MATCH_ENDPOINT: '/api/input-match', botParameters: { left: { 1: { ...stored1 } }, right: { 1: { pps: 2 } } }, humanControls: {}, selectedHumanSide: () => null,
       inputModeActive: () => false, NETWORK_DELAY_BOUNDS: {}, readBoundedInteger: () => 1, fairComparisonBotParameters: () => ({ pps: 1 }),
       leaveInputOnlyBots: nothing, clampInputQueueDepths: nothing, syncStallLockControl: nothing, syncFairComparisonControls: nothing, renderMatchSaveButton: nothing,

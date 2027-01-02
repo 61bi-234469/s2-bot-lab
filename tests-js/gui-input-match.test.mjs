@@ -307,6 +307,57 @@ test('champion INPUT answers a speculation hit from the rerank without a fresh s
   await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
 });
 
+// A start from a position of a replay (src-js/match-start-position.mjs): 30 pieces of another round came before it, and rows are on the gauge.
+const startPosition = { turn: 31, board: 'GGGG_GGGGG'.padEnd(400, '_'), current: 'T', hold: 'I', next: [...'SZOLJIOTSZLJ'], combo: 1, b2b: 2, lastWasClear: true, piecesPlaced: 30, drawnBefore: 31,
+  sent: 20, garbage: [{ amount: 2, holeSize: 1 }], hole: { column: 4, changed: false }, bag: null };
+
+test('a champion round from a start position plays its speculations, and shows its own turns from 1', async () => {
+  const fresh = [], audits = [], turns = new Set();
+  const answer = request => { const decision = fakeCoreDecision(request, 0); return request.diagnostics === undefined ? decision : { ...decision, diagnostics: { ...decision.diagnostics, rootChildValues: {
+    schema: 'cc2-s2-root-child-values/1', draws: 1, children: [{ identity: decision.selectedIdentity, value: 1, draws: 1 }] } } }; };
+  const handlers = createGuiInputMatchHandlers({ now: () => 0, championDecisionAudit: (id, { source, request }) => audits.push([source, request.selector.time.piecesPlaced]), runtime: {
+    propose: () => assert.fail('the champion never asks a CC2 proposal process'),
+    decideF14: async ({ request }) => { fresh.push(request); return answer(request); }, speculateF14: async ({ request }) => answer(request), rerankF14: async ({ request }) => fakeCoreDecision(request, 0),
+    resolveInput: async payload => resolveInputJob(payload), closeSessions: async () => {},
+  } });
+  const { status, body: started } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: { left: 'human', right: 'cc2-s2-champion', seed: 42, maxTurns: null, evaluationGraph: true, startPositions: { left: startPosition, right: startPosition } } });
+  assert.equal(status, 200, JSON.stringify(started));
+  let view = started;
+  for (let frame = 1; frame <= 2000 && view.bots[1].inputExecution.championSpeculationHits < 3; frame++) {
+    // The player uses the HOLD they came with once.
+    const result = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId: started.sessionId, frame, inputs: frame === 5 ? tap(4, 'hold') : [] } });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    view = result.body;
+    for (let i = 0; i < 3; i++) await flush();
+    for (const [turn] of view.bots[1].evaluation.points) turns.add(turn);
+  }
+  assert.ok(view.bots[1].inputExecution.championSpeculationHits >= 3, JSON.stringify(view.bots[1].inputExecution));
+  assert.deepEqual([view.bots[0].current, view.bots[0].hold], ['I', 'T']);
+  // The bot is asked with the count of the whole round, which its own state has to agree with; the page is shown this match's.
+  assert.equal(fresh[0].selector.time.piecesPlaced, 30);
+  assert.deepEqual([...new Set(audits.map(([, pieces]) => pieces))].slice(0, 3), [30, 31, 32]);
+  assert.ok(view.bots[1].stats.turns >= 3 && view.bots[1].stats.turns < 30 && Math.min(...turns) === 1 && Math.max(...turns) < 30, JSON.stringify([...turns]));
+  await handlers.handle({ method: 'POST', path: '/api/input-match/close', body: { sessionId: started.sessionId } });
+});
+
+test('STALL penalty lines go under a start position, and the round is played on to its end', async () => {
+  const handlers = createGuiInputMatchHandlers({ runtime: { propose: () => new Promise(() => {}), closeSessions: async () => {}, resolveInput: resolveInputJob } });
+  const { body: started } = await handlers.handle({ method: 'POST', path: '/api/input-match/start', body: { ...config, stallLock: { enabled: true, pps: 2, penalty: 'penalty-line' }, startPositions: { left: startPosition } } });
+  let view = started, most = 0;
+  for (let frame = 0; frame < 4000 && !view.outcome.complete; frame++) {
+    const result = await handlers.handle({ method: 'POST', path: '/api/input-match/step', body: { sessionId: started.sessionId, frame: frame + 1, inputs: frame % 40 === 39 ? tap(frame, 'hardDrop') : [] } });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    view = result.body;
+    if (view.stallPenalty.rows > most) {
+      if (most === 0) assert.deepEqual(view.bots[0].board.slice(0, 2).map(row => row.map(cell => cell ?? '_').join('')), ['PPPPPPPPPP', 'GGGG_GGGGG']);
+      most = view.stallPenalty.rows;
+    }
+  }
+  assert.deepEqual([view.outcome.complete, view.outcome.winnerBotId], [true, 'right']);
+  assert.ok(most >= 2 && view.bots[0].stats.turns >= 3);
+  assert.ok((await handlers.handle({ method: 'GET', path: '/api/input-match/round' })).body.replayDisabled, 'either rule keeps the round out of REPLAY');
+});
+
 // The evaluation graph. Every search values its position by the turn, and by whether it ran ahead; a rerank reports no values.
 test('a champion round started with the evaluation graph asks every search for its values and keeps those of the search that served each piece', async () => {
   const play = async (extra, { knows = true } = {}) => {

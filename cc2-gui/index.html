@@ -354,6 +354,11 @@
           </div>
           <small class="match-experiment-note" id="match-experiment-note" role="status" hidden></small>
         </section>
+        <section class="status-strip" id="match-origin" aria-label="開始する局面" hidden>
+          <strong>リプレイの局面から開始</strong>
+          <span class="strip-detail" id="match-origin-detail"></span>
+          <span class="strip-actions"><button class="quiet" id="match-origin-clear" type="button" title="リプレイの局面を外して、両側とも空の盤面から始めます">通常の開始にする</button></span>
+        </section>
         <div class="match-fields">
           <div class="match-countdown" id="match-countdown" role="status" aria-live="assertive" hidden></div>
           <div class="match-round-result" id="match-round-result" role="status" aria-live="assertive" hidden>
@@ -593,7 +598,7 @@
             <button id="replay-last" type="button" disabled title="最後" aria-label="最後"><span class="button-label" aria-hidden="true">▶|</span></button>
           </div>
           <div class="transport-zone transport-zone-end">
-            <button class="jump" id="replay-analyze" type="button" disabled title="左のプレイヤーが次に置く手の直前の局面を SINGLE ANALYSIS で開きます"><span class="button-label">局面を解析</span><small id="replay-analyze-detail">LEFT の手番</small></button>
+            <button class="jump" id="replay-use" type="button" disabled title="表示中の局面を、単体解析か対戦で開きます"><span class="button-label">この局面を使う</span><small id="replay-use-detail">解析・対戦</small></button>
           </div>
         </div>
         <p class="key-line">Space 再生／一時停止　← → 左のプレイヤーの手を送る</p>
@@ -728,6 +733,38 @@
       </form>
     </dialog>
 
+    <dialog id="scene-dialog" class="help-dialog" aria-labelledby="scene-title">
+      <form id="scene-form" method="dialog">
+        <header>
+          <h2 id="scene-title">この局面を使う</h2>
+          <button class="dialog-close" value="cancel" aria-label="この局面を使うを閉じる">×</button>
+        </header>
+        <div class="help-dialog-body">
+          <div class="scene-uses" role="radiogroup" aria-label="使い道">
+            <label class="scene-use"><input id="scene-analysis" type="radio" name="scene-use"><strong>単体解析</strong><small id="scene-analysis-about"></small></label>
+            <label class="scene-use"><input id="scene-match" type="radio" name="scene-use"><strong>対戦</strong><small id="scene-match-about"></small></label>
+          </div>
+          <p class="scene-lead"><strong id="scene-lead"></strong><small id="scene-rule"></small></p>
+          <div class="scene-sides" role="group" aria-labelledby="scene-lead">
+            <label class="scene-side">
+              <span><input id="scene-left" type="radio" name="scene-side"><strong>LEFT</strong><span id="scene-left-turn"></span></span>
+              <span class="position-preview"><span class="match-field" id="scene-left-preview" role="img" aria-label="LEFT の盤面"></span></span>
+              <small id="scene-left-reason"></small>
+            </label>
+            <label class="scene-side">
+              <span><input id="scene-right" type="radio" name="scene-side"><strong>RIGHT</strong><span id="scene-right-turn"></span></span>
+              <span class="position-preview"><span class="match-field" id="scene-right-preview" role="img" aria-label="RIGHT の盤面"></span></span>
+              <small id="scene-right-reason"></small>
+            </label>
+          </div>
+        </div>
+        <div class="dialog-actions">
+          <button value="cancel">やめる</button>
+          <button class="primary" id="scene-take" value="take" autofocus disabled></button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog id="nn-download-dialog" class="help-dialog" aria-labelledby="nn-download-title" aria-describedby="nn-download-text">
       <form method="dialog">
         <header>
@@ -772,7 +809,7 @@
             </ul>
             <h4>リプレイの局面</h4>
             <ul>
-              <li>REPLAY の <strong>局面を解析</strong> で開くと、<strong>◀ ▶</strong> で前後の手の局面へ移れます。<strong>REPLAY に戻る</strong> は同じ手の再生位置に戻ります</li>
+              <li>REPLAY の <strong>この局面を使う</strong> で開くと、<strong>◀ ▶</strong> で前後の手の局面へ移れます。<strong>REPLAY に戻る</strong> は同じ手の再生位置に戻ります</li>
               <li>実戦で置かれた手には <strong>実戦の手</strong> が付きます</li>
               <li>はじめて開いたときの bot は現行 champion です。通常の局面で選んだ bot は変わりません</li>
             </ul>
@@ -790,6 +827,12 @@
               <li><strong>LEFT</strong> で <strong>You (1P)</strong> を選ぶと自分でプレイ</li>
               <li>結果は次の対戦を始めるまで残ります。<strong>リプレイで見る</strong> でそのまま REPLAY に開けます</li>
               <li>中央のスコアを押すと、終わったラウンドの結果・設定・bot の動作情報を文章でコピーします（開発者へのフィードバック用）</li>
+            </ul>
+            <h4>リプレイの局面から開始</h4>
+            <ul>
+              <li>リプレイの <strong>この局面を使う</strong> で移した側は、その盤面・HOLD・NEXT・B2B・COMBO・受信中のガベージから始まります</li>
+              <li>どのラウンドも、やり直しても、同じ局面から始まります。<strong>通常の開始にする</strong> で外れます</li>
+              <li>実時間 <code>.ttrm</code> の対戦では、保存とリプレイはできません。固定探索 <code>.json</code> ならできます</li>
             </ul>
             <h4>1P の操作（初期設定）</h4>
             <ul>
@@ -817,9 +860,9 @@
               <li><code>.ttrm</code> か <code>.json</code> を選ぶか、画面にドロップすると開きます。ほかのタブを開いているときにドロップしても、このタブで開きます</li>
               <li><strong>再生</strong>（Space）：再生／一時停止。<strong>前の手</strong>・<strong>次の手</strong>（← →）：左のプレイヤーの手を送る</li>
               <li><strong>ROUND</strong> でラウンドを選択。番号の横に勝った側を表示します</li>
-              <li><strong>⇄</strong>：再生位置はそのままで左右の盤面を入れ替えます。手送りと解析は左のプレイヤーが対象です</li>
+              <li><strong>⇄</strong>：再生位置はそのままで左右の盤面を入れ替えます。手送りは左のプレイヤーが対象です</li>
               <li>再生バーの下のしるし：左右それぞれの、赤＝せり上がったガベージ、緑＝相殺したガベージ。クリックやドラッグでその位置へ移れます</li>
-              <li><strong>局面を解析</strong>：左のプレイヤーが次に置く手の直前の局面を SINGLE ANALYSIS で開きます（盤面・HOLD・NEXT・B2B・COMBO・受信中のガベージ）</li>
+              <li><strong>この局面を使う</strong>：表示中の局面を、<strong>単体解析</strong>（LEFT か RIGHT）か <strong>対戦</strong>（片方か両方）で開きます。盤面・HOLD・NEXT・B2B・COMBO・受信中のガベージを移します</li>
             </ul>
             <h4>補足</h4>
             <ul>

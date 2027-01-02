@@ -238,7 +238,7 @@ test("cancelling the 1P dialog puts the match rules back; saving keeps them", ()
       lastMatchView: {}, elements: { "bot-settings-dialog": { returnValue },
         "match-turn-match": { value: "on", checked: true }, "match-stall-lock-pps": { value: "3", checked: false } },
       ...Object.fromEntries(["syncTurnMatchControl", "syncStallLockControl", "syncHumanMatchControls", "syncHumanMatchRuleSummary",
-        "renderMatchSaveButton", "renderEmptyMatchFields", "savePreferences", "renderBotSettingsSummary"].map((name) => [name, () => {}])) },
+        "renderMatchSaveButton", "renderIdleMatchFields", "savePreferences", "renderBotSettingsSummary"].map((name) => [name, () => {}])) },
     "restoreHumanRules");
     app.restoreHumanRules();
     return [app.elements["match-turn-match"].checked, app.elements["match-stall-lock-pps"].value];

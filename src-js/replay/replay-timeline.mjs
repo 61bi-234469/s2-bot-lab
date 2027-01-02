@@ -94,6 +94,18 @@ export function indexAtFrame(player, frame) {
   return low + 1;
 }
 
+/** How many locks have settled at or before `frame`. */
+export function settledLocksAt(player, frame) {
+  const { locks } = player;
+  let low = 0, high = locks.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (locks[middle].frame <= frame) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 function visualFrame(player, frame) {
   const finite = Number.isFinite(frame) ? frame : 0;
   return Math.min(player.terminal.frame, Math.max(0, Math.floor(finite)));
@@ -294,6 +306,9 @@ export function statsAt(player, index, frame) {
   }), { attack: 0, garbageCleared: 0 });
   const seconds = framesToSeconds(point.frame);
   const last = counted[counted.length - 1];
+  // Canonical counters, one above the Engine's: of the last lock, or those a round from a start position began with.
+  const chain = last !== undefined ? { b2b: Math.max(0, last.clear.b2b + 1), combo: Math.max(0, last.clear.ren + 1) }
+    : { b2b: player.initial.start?.b2b ?? 0, combo: player.initial.start?.combo ?? 0 };
   const garbage = getGarbageTimeline(player);
   const garbageFrame = frame !== undefined ? frame : point.frame;
   const pps = seconds > 0 ? placed / seconds : 0;
@@ -327,5 +342,6 @@ export function statsAt(player, index, frame) {
     // viewer rounds that up to 0.
     ren: last !== undefined ? Math.max(0, last.clear.ren) : 0,
     lastClear: last !== undefined ? last.clear : null,
+    chain,
   };
 }

@@ -73,8 +73,9 @@ const sharedBrowserModules = [
   // The text report of a match and the network bot's notices, modules of the page itself that app.mjs imports.
   "cc2-gui/match-report.mjs",
   "cc2-gui/evaluation-graph.mjs",
-  // The dialog of SINGLE ANALYSIS that opens a fumen, and below the fumens it is tested with.
+  // The dialogs that open a fumen in SINGLE ANALYSIS (the fumens it is tested with are below) and start a match from a replay.
   "cc2-gui/fumen-dialog.mjs",
+  "cc2-gui/scene-dialog.mjs",
   "cc2-gui/nn-notice.mjs",
 ];
 const fixedAssets = [
@@ -154,6 +155,8 @@ const excludedPublicTests = new Set([
   "tests-js/proposal-outcome.test.mjs",
   // This test plays the keys of a saved match, which is private-only.
   "tests-js/input-network-delay.test.mjs",
+  // This test holds the starts from a replay to recorded matches, which are private-only.
+  "tests-js/match-start-position-recordings.test.mjs",
 ]);
 const forbiddenPath = /^(?:AGENTS\.local\.md|CLAUDE\.md|docs\/|skills\/|\.claude\/|一時的\/|target\/|node_modules\/|research\/|third_party\/reference-clones\/|third_party\/mochbot-fusion\/|fixtures\/arena\/|fixtures\/compare\/|fixtures\/evidence\/)/i;
 const forbiddenText = /fusion|LOCALAPPDATA|C:\\Users\\|C:\/Users\/|\/Users\/[^/]+\/|\/home\/[^/]+\/|AppData|OneDrive|docs\/|skills\/|一時的/i;

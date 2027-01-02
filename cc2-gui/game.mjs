@@ -169,22 +169,26 @@ function pieceLetters(text) {
 /**
  * Goes on with `known` by the 7-bag rule, to at least `minimumLength` pieces and up to the end of a bag. Where the bags of
  * `known` begin is not written anywhere: the first piece is taken to begin one, or else the first place from which no bag
- * repeats a piece. With no such place the known pieces are followed by whole bags.
+ * repeats a piece. With no such place the known pieces are followed by whole bags. Who knows better gives `offset`, the number of
+ * known pieces before the first bag that begins among them. `extend` deals the bags.
  */
-export function fillSevenBag(known, { seed = 0x5e2, minimumLength = 28 } = {}) {
+export function fillSevenBag(known, { seed = 0x5e2, minimumLength = 28, offset = bagOffset(known), extend = extendSeededQueue } = {}) {
   assertUint32(seed, "queue seed");
-  const offset = [0, 1, 2, 3, 4, 5, 6].find((start) => {
+  // The bag that `known` stops in the middle of.
+  const into = offset === undefined ? 0 : known.length < offset ? 7 - offset + known.length : (known.length - offset) % 7;
+  if (into === 0) return extend(known, seed, minimumLength);
+  const first = extend([], seed, 7), open = known.slice(-into);
+  return extend([...known, ...first.queue.filter((piece) => !open.includes(piece)).slice(0, 7 - into)], first.bagSeed, minimumLength);
+}
+
+function bagOffset(known) {
+  return [0, 1, 2, 3, 4, 5, 6].find((start) => {
     for (let from = start - 7; from < known.length; from += 7) {
       const part = known.slice(Math.max(0, from), Math.max(0, from + 7));
       if (new Set(part).size !== part.length) return false;
     }
     return true;
   });
-  // The bag that `known` stops in the middle of.
-  const open = offset === undefined ? [] : known.slice(known.length - (known.length - offset) % 7);
-  if (open.length === 0) return extendSeededQueue(known, seed, minimumLength);
-  const first = extendSeededQueue([], seed, 7);
-  return extendSeededQueue([...known, ...first.queue.filter((piece) => !open.includes(piece))], first.bagSeed, minimumLength);
 }
 
 function replayBagQueue(position, recorded) {
@@ -346,7 +350,13 @@ function toppedOutAfterLock(game, cleared) {
   return true;
 }
 
-function spawnFits(board, piece, y = 21) {
+/** The rows of a board kept as 400 characters from the floor up: "_" is empty, "G" garbage, and a letter its piece. */
+export function boardFromCells(cells) {
+  return cells.match(/.{10}/g).map((row) => [...row].map((cell) => (cell === "_" ? null : cell)));
+}
+
+/** Whether `piece` can come out on its spawn cells (the row it appears in, where no clear has just lifted it). */
+export function spawnFits(board, piece, y = 21) {
   return placementCells({ location: { type: piece, orientation: "north", x: 4, y } }).every(([cellX, cellY]) => board[cellY][cellX] === null);
 }
 
@@ -518,7 +528,7 @@ function triangleNext(seed) {
   return (16807 * normalizeTriangleSeed(seed)) % 2147483647;
 }
 
-function normalizeTriangleSeed(seed) {
+export function normalizeTriangleSeed(seed) {
   if (!Number.isSafeInteger(seed)) throw new Error("Triangle seed must be an integer");
   let normalized = seed % 2147483647;
   if (normalized <= 0) normalized += 2147483646;
