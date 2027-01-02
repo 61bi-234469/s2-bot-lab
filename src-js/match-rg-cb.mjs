@@ -37,7 +37,7 @@ export function matchRgCbSides({ types, parameters, humanSide, turnMatch }) {
  * the next searches have the side's own parameters again. Its counts then say so (`auto`: "unavailable" from the start, "fallback" with
  * `fallback: { atTurn, reason }` later). A failure of the core is never taken for one of RG-CB.
  */
-export function createMatchRgCb({ sides, types, parameters, round, now = () => performance.now() }) {
+export function createMatchRgCb({ sides, types, parameters, round, placedBefore = {}, now = () => performance.now() }) {
   const ids = Object.keys(sides);
   if (ids.length === 0) return null;
   const played = Object.fromEntries(ids.map((id) => [id, sides[id] === "auto" ? ppsBandAutoParameters(types[id], parameters[id], { untimed: true }).parameters : parameters[id]]));
@@ -103,7 +103,8 @@ export function createMatchRgCb({ sides, types, parameters, round, now = () => p
         return { ...verified(response), rootChildValues };
       };
       if (without.has(id)) return withoutRgCb();
-      const atTurn = state.time.piecesPlaced;
+      // Of this match: a state that goes on from a start position has counted the pieces before it.
+      const atTurn = state.time.piecesPlaced - (placedBefore[id] ?? 0);
       let opening;
       try { opening = client(id); } catch (error) {
         if (!playsOn(id, error, atTurn)) throw error;

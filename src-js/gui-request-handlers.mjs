@@ -21,6 +21,7 @@ import {
   applyHandicapToLegacyStart,
   normalizeHandicapGarbage,
 } from "./gui-1p-handicap-garbage.mjs";
+import { canonicalStartPositions, extendStartQueue, normalizeStartPositions, placedBefore, startCounters, startPositionRecord } from "./match-start-position.mjs";
 import { normalizeTurnMatch, turnMatchControllerOptions } from "./gui-turn-match.mjs";
 import { guiStateToCc2NativeStart } from "./cc2-s2-native-start.mjs";
 import { analysisCandidateCount, championAnalysisCandidates, decideWithRootChildValues } from "./champion-analysis-candidates.mjs";
@@ -47,7 +48,7 @@ import { realtimeDeadlineDelayMs, realtimeScheduledLockFrame } from "./realtime-
 import { RULESET_IDS, resolvePlacementRules } from "./ruleset-profiles.mjs";
 import { NO_MOVE, SCREEN_NETWORK, placementOf, questionState, request as networkRequest } from "./nn-analysis-request.mjs";
 import { placementGeometry } from "./triangle/placement-geometry.mjs";
-import { lockedPieceCells, toS2GuiState, createGame, extendSeededQueue,
+import { lockedPieceCells, toS2GuiState, createGame,
   QUEUE_MODE_LEGACY_LCG } from "../cc2-gui/game.mjs";
 
 const HUMAN_BOT = Object.freeze({ id: "human", available: true, ...botParameterCapability("human") });
@@ -198,7 +199,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       const humanSide = left === "human" ? "left" : null;
       const config = normalizeBotMatchOptions(body);
       if (humanSide !== null && config.fairComparison) throw new Error("fair comparison cannot include a human player");
-      const handicap = normalizeHandicapGarbage(body.handicap, { humanSide });
+      const startPositions = normalizeStartPositions(body.startPositions, { types: { left, right } });
+      const handicap = normalizeHandicapGarbage(startPositions?.[humanSide] ? null : body.handicap, { humanSide });
       const turnMatch = normalizeTurnMatch(body.turnMatch, { humanSide });
       const botParameters = {
         left: config.fairComparison
@@ -222,8 +224,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       session = null;
       await Promise.all([cc2Runtime?.closeSessions({ sessionKeys: ["left", "right"] }), previousSession?.rgCb?.end()]);
       if (generation !== sessionGeneration) return fail(409, { error: "match-replaced" });
-      const types = { left, right };
-      rgCb = createMatchRgCb({ sides: matchRgCbSides({ types, parameters: botParameters, humanSide, turnMatch }), types, parameters: botParameters, round: matchRgPools?.round ?? null, now });
+      const types = { left, right }, before = { left: placedBefore(startPositions, "left"), right: placedBefore(startPositions, "right") };
+      rgCb = createMatchRgCb({ placedBefore: before, sides: matchRgCbSides({ types, parameters: botParameters, humanSide, turnMatch }), types, parameters: botParameters, round: matchRgPools?.round ?? null, now });
       if (rgCb !== null) {
         await rgCb.start();
         if (generation !== sessionGeneration) { await rgCb.end(); return fail(409, { error: "match-replaced" }); }
@@ -237,15 +239,15 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
       const handicapStart = handicap.enabled
         ? applyHandicapToLegacyStart(initial, { seed: config.seed, appliedTo: humanSide })
         : null;
-      const startState = (botId) => structuredClone(
-        handicapStart !== null && botId === humanSide ? handicapStart.state : initial,
-      );
+      const start = canonicalStartPositions(startPositions, { initial, seed: config.seed, bagSeed: scenario.bagSeed });
+      const startState = (botId) => (handicapStart !== null && botId === humanSide ? structuredClone(handicapStart.state) : start.states[botId]);
       const turnOptions = turnMatchControllerOptions(turnMatch, humanSide);
       const match = createBotMatch({
         bots: [
           { id: "left", gameId: 1, state: startState("left") },
           { id: "right", gameId: 2, state: startState("right") },
         ],
+        nextPacketId: start.nextPacketId,
         // A turn match has no rate for either side: the controller's own
         // alternating/simultaneous schedule owns every lock frame.
         ...(turnOptions ?? {
@@ -260,8 +262,9 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
         types: { left, right }, humanSide, botParameters, config, rgCb, evaluations: createMatchEvaluations({ types, graph: body.evaluationGraph === true }), ttrmCompatible, queueModel, invalidated: false, turnMatch, toppedOut: [],
         handicap: handicapStart?.record ?? { id: HANDICAP_GARBAGE_ID, enabled: false },
         mutations: createLiveMatchMutationQueue(), inFlightStep: null,
-        queueSeeds: { left: scenario.bagSeed, right: scenario.bagSeed }, match, recording: createMatchRecording({
-          match, handicap: handicapStart?.record ?? null,
+        startPosition: startPositionRecord(startPositions), placedBefore: before,
+        queues: start.queues, match, recording: createMatchRecording({
+          match, handicap: handicapStart?.record ?? null, startPosition: startPositions === null ? null : startPositionRecord(startPositions), startCounters: startCounters(startPositions),
           meta: { origin: "s2-bot-match/1", users: [{ id: "left", username: `LEFT · ${BOT_PARAMETER_DEFINITIONS[left].label}` }, { id: "right", username: `RIGHT · ${BOT_PARAMETER_DEFINITIONS[right].label}` }],
             gamemode: "s2-bot-match", ts: new Date().toISOString(), version: 1, parseMs: 0,
             match: { seed: config.seed, fairComparison: config.fairComparison, terminalRule: config.terminalRule,
@@ -748,8 +751,8 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
   function refillQueues(activeSession) {
     for (const bot of activeSession.match.bots) {
       const current = botMatchToGuiState(activeSession.match, bot.id).queue;
-      const extended = extendSeededQueue(current, activeSession.queueSeeds[bot.id], 28);
-      activeSession.queueSeeds[bot.id] = extended.bagSeed;
+      const extended = extendStartQueue(current, activeSession.queues[bot.id], 28);
+      activeSession.queues[bot.id].bagSeed = extended.bagSeed;
       if (extended.queue.length !== current.length) {
         activeSession.match = extendBotMatchQueue(activeSession.match, bot.id, extended.queue);
       }
@@ -769,7 +772,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
           : preLockPreview(preLockGui, last),
         current: gui.queue[0] ?? null, next: gui.queue.slice(1, 7), hold: gui.hold, holdAvailable: bot.state.pieces.holdAvailable,
         garbage: { pending: gui.s2.garbage.packets.reduce((total, packet) => total + packet.amount, 0), packets: gui.s2.garbage.packets },
-        combo: gui.combo, b2b: gui.s2.b2b, piecesPlaced: gui.s2.time.piecesPlaced,
+        combo: gui.combo, b2b: gui.s2.b2b, piecesPlaced: gui.s2.time.piecesPlaced - activeSession.placedBefore[bot.id],
         lines: last?.result?.transition?.lockResult?.lines ?? 0, lastClear: last?.result?.transition?.lockResult ?? null,
         outgoing: last?.result?.transition?.cancelResult?.outgoingAfterCancel ?? 0, score: last?.score ?? null, move: last?.move ?? null,
         stats: bot.stats, metrics: calculatePlayerMetrics({ pieces: bot.stats.turns, attack: bot.stats.attack, garbageCleared: bot.stats.garbageCleared, elapsedFrames: activeSession.match.clock.logicalFrame }),
@@ -782,7 +785,7 @@ export function createGuiRequestHandlers({ cc2 = null, proposeCc2 = null, now = 
     const nextStep = outcome.complete ? null : botMatchNextStep(activeSession.match);
     return { status: outcome.complete ? "complete" : "active", turnNumber: activeSession.match.turnNumber, humanSide: activeSession.humanSide,
       mode: activeSession.match.mode, clock: activeSession.match.clock, config: activeSession.config, botParameters: activeSession.botParameters, outcome,
-      handicap: structuredClone(activeSession.handicap), turnMatch: structuredClone(activeSession.turnMatch),
+      handicap: structuredClone(activeSession.handicap), startPosition: structuredClone(activeSession.startPosition), turnMatch: structuredClone(activeSession.turnMatch),
       pacing: { authority: activeSession.humanSide === null ? "synthetic" : activeSession.turnMatch.enabled ? "turn" : "realtime-1p",
         declaredPpsByBotId: activeSession.match.pace === null ? null : structuredClone(activeSession.match.pace.ppsByBotId) },
       deliveries: activeSession.match.lastStep?.deliveries ?? [], metricElapsedMs: activeSession.match.clock.logicalFrame * 1000 / 60,

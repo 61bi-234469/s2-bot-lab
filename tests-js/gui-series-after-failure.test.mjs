@@ -40,7 +40,7 @@ function series({ ttrmCompatible = false, completed = 1 } = {}) {
     ttrmSaveBlockedReason: () => "", replayOpenBlockedReason: () => "", inputReplayBlockingRule: () => "",
     selectedHumanSide: () => null, matchCountingDown: () => false, inputModeSelected: () => false,
     ...Object.fromEntries(["cancelHumanMatchBotStep", "cancelStartCountdown", "cancelInputPump", "clearInputEvents",
-      "stopHumanPlay", "setMatchSettingsDisabled", "renderTurnIndicator", "renderMatchStrip", "cancelRoundResultHold",
+      "stopHumanPlay", "setMatchSettingsDisabled", "renderTurnIndicator", "renderMatchStrip", "setMatchGoesOn", "cancelRoundResultHold",
       "setMatchExportMessage", "showReplayTab", "renderMatchStatus", "renderMatchDetailScope"].map((name) => [name, nothing])),
   });
   for (const name of SHIPPED) {
@@ -119,4 +119,28 @@ test("a failed TTRM INPUT round keeps the finished rounds and closes its session
   const first = series({ ttrmCompatible: true, completed: 0 });
   first.handleMatchError(new Error("RG failed"));
   assert.equal(first.matchSeries, null);
+});
+
+test("without 先取（FT） a draw ends the match; with it another round follows", async () => {
+  const draw = { turnNumber: 1, humanSide: null, metricElapsedMs: 1000, bots: [], outcome: { complete: true, winnerBotId: null, reason: "max-turns" } };
+  const play = async (config) => {
+    const app = series({ completed: 0 });
+    Object.assign(app, { finalizeCurrentRound: async () => ({ status: "ok" }), roundRecord: () => ({}), playRoundResultSound() {}, renderMatchSummary() {}, roundResultLabel: () => null,
+      sideName: (side) => side, matchEvaluations: {}, unlocked: 0, setMatchSettingsDisabled: (disabled) => { app.unlocked += disabled ? 0 : 1; }, matchPlayerNames: () => ({}) });
+    vm.runInContext(source.match(/^function matchResultView\([\s\S]*?^}/m)[0], app);
+    Object.assign(app.matchSeries.config, config);
+    app.matchSeries.roundRecords = [];
+    app.finishSeriesGame(draw);
+    await app.matchRoundFinalization;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return app;
+  };
+  const single = await play({ firstTo: 1, singleRound: true });
+  assert.deepEqual([single.matchSeries.draws, single.calls.requests.length, single.unlocked > 0], [1, 0, true], "no second round is asked for, and the settings are free");
+  assert.deepEqual([single.matchSeriesActive(), single.elements["match-run"].textContent, single.matchStripView().title], [false, "▶ 新しい対戦", "引き分け"]);
+  single.toggleMatchRun();
+  assert.equal(single.calls.started, 1, "the next start is a fresh match");
+
+  const firstTo = await play({ firstTo: 2, singleRound: false });
+  assert.deepEqual([firstTo.matchSeries.draws, firstTo.calls.requests], [1, ["/api/match/start"]]);
 });

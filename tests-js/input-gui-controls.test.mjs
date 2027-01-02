@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { mergePoints } from '../cc2-gui/evaluation-graph.mjs';
-import { createInputExecutionRound } from '../src-js/input-execution-round.mjs';
+import { boardFromCells } from '../cc2-gui/game.mjs';
+import { createInputExecutionRound, NETWORK_DELAY } from '../src-js/input-execution-round.mjs';
 import { buildExecutedInputTtrm } from '../src-js/replay/bot-match-ttrm-export.mjs';
 import { parseTtrm } from '../src-js/replay/ttrm-parser.mjs';
 import { buildReplayIR } from '../src-js/replay/ttrm-simulator.mjs';
@@ -114,7 +115,7 @@ test('arena reset restores the pre-match field including spawn rows', () => {
     classList: { toggle() {} }, replaceChildren() { this.rows = 0; },
   } });
   const app = vm.createContext({ BOT_SIDES: ['left', 'right'], elements,
-    MATCH_FIELD_ROWS: 23, renderClearInfo() {}, renderGarbageGauge() {},
+    MATCH_FIELD_ROWS: 23, renderClearInfo() {}, renderGarbageGauge() {}, matchStart: null, startOnBoards: true, boardFromCells,
     botLabelFor: (type) => `label:${type} — long name (deterministic port)`,
     renderMatchField(field, board, placed, overlay, { rows }) { field.rows = rows; },
     EMPTY_MATCH_METRICS: { apm: 0 },
@@ -123,7 +124,7 @@ test('arena reset restores the pre-match field including spawn rows', () => {
     formatInputExecutionTooltip: () => 'stale',
     matchNameTitles: { left: { label: 'x', execution: 'last round diagnostics' }, right: { label: '', execution: '' } },
   });
-  for (const name of ['clearMatchArena', 'renderIdleMatchName', 'renderMatchName', 'renderMatchNameTitle', 'shortBotLabel', 'sideName', 'renderEmptyMatchFields', 'renderInputExecutionTooltip']) {
+  for (const name of ['clearMatchArena', 'renderIdleMatchName', 'renderMatchName', 'renderMatchNameTitle', 'shortBotLabel', 'sideName', 'renderIdleMatchFields', 'renderInputExecutionTooltip']) {
     vm.runInContext(source.match(new RegExp(`function ${name}\\([\\s\\S]*?^}`, 'm'))[0], app);
   }
   elements['left-bot'].value = 'cc2-raw';
@@ -590,7 +591,7 @@ test('GUI FT export retains both completed input rounds and replays their origin
 /* The 1P handicap's browser side, run as the shipped functions: its note and
    export behavior remain in the settings dialog while the closed bar stays
    focused on execution-path settings. */
-function handicapDeck({ checked = true, human = true, inputMode = true, series = null, timeProgression = true, noGravity = false, turnMatch = false } = {}) {
+function handicapDeck({ checked = true, human = true, inputMode = true, series = null, timeProgression = true, noGravity = false, networkDelay = false, turnMatch = false } = {}) {
   const checkbox = (value) => ({ checked: value, value: String(value) });
   const elements = {
     'match-handicap-garbage': checkbox(checked),
@@ -604,12 +605,15 @@ function handicapDeck({ checked = true, human = true, inputMode = true, series =
     'match-turn-note': { textContent: '' },
     'match-realtime-settings': { hidden: null },
     'match-legacy-settings': { hidden: null },
-    'match-legacy-note': { hidden: null },
+    'match-legacy-note': { textContent: '' },
     'match-execution-note': { textContent: '' },
     'match-time-progression': checkbox(timeProgression),
     'match-time-progression-note': { textContent: '' },
     'match-no-gravity': checkbox(noGravity),
     'match-no-gravity-note': { textContent: '' },
+    'match-network-delay': checkbox(networkDelay),
+    'match-network-delay-frames': { value: '29' },
+    'match-network-delay-note': { textContent: '' },
     'match-settings-state': { textContent: '' },
     'match-fair-comparison': checkbox(false),
     'match-pre-lock-preview': checkbox(false),
@@ -617,9 +621,12 @@ function handicapDeck({ checked = true, human = true, inputMode = true, series =
     'match-seed': { value: '1506' },
     'match-unlimited-turns': checkbox(true),
     'match-max-turns': { value: '500' },
-    'match-count': { value: '1' },
+    'match-first-to': checkbox(false),
+    'match-first-to-note': { textContent: '' },
+    'match-seed-note': { textContent: '' },
+    'match-first-to-count': { value: '3' },
     'match-ttrm-warning': { hidden: true, dataset: {} },
-    'match-max-turns-note': { hidden: true, textContent: '' },
+    'match-max-turns-note': { textContent: '' },
     'match-copy-report': { setAttribute() {} },
     'match-open-replay': { disabled: true, title: '', attributes: {},
       setAttribute(name, value) { this.attributes[name] = value; } },
@@ -628,7 +635,7 @@ function handicapDeck({ checked = true, human = true, inputMode = true, series =
   };
   const app = vm.createContext({
     elements, matchRunning: false, matchSaveInFlight: false, matchRoundFinalization: null,
-    matchSeries: series, lastMatchView: null,
+    matchSeries: series, lastMatchView: null, matchStart: null,
     selectedHumanSide: () => (human ? 'left' : null),
     inputModeSelected: () => inputMode,
     inputModeActive: () => (series === null ? inputMode : series.config.ttrmCompatible === true),
@@ -642,7 +649,7 @@ function handicapDeck({ checked = true, human = true, inputMode = true, series =
   };
   for (const name of ['renderExecutionScopeNotes', 'renderTurnMatchNote', 'matchSettingsStateText',
     'handicapSettings', 'turnMatchSelected', 'turnMatchSettings',
-    'timeProgressionSetting', 'noGravitySetting', 'selectedExportFormat', 'inputReplayBlockingRule', 'ttrmSaveBlockedReason',
+    'timeProgressionSetting', 'noGravitySetting', 'networkDelayApplies', 'selectedExportFormat', 'inputReplayBlockingRule', 'ttrmSaveBlockedReason',
     'replayOpenBlockedReason', 'renderMatchSaveButton',
     'setMatchExportButton']) {
     vm.runInContext(declaration(name), app);
@@ -658,7 +665,7 @@ test('the settings bar leaves the 1P handicap in the human dialog', () => {
   assert.match(playing.elements['match-handicap-note'].textContent, /28マス/);
   // Each control keeps its own note inside the shared group.
   assert.match(playing.elements['match-stall-lock-note'].textContent, /消去不能ライン/);
-  assert.match(playing.elements['match-execution-note'].textContent, /\.ttrm 保存対象外/);
+  assert.match(playing.elements['match-execution-note'].textContent, /初期ガベージを使うため、\.ttrm に保存できません/);
   assert.doesNotMatch(playing.elements['match-handicap-note'].textContent, /\.ttrm/, 'the loss is one line under the rules');
   assert.equal(playing.elements['match-ttrm-warning'].hidden, false);
   assert.match(playing.elements['match-ttrm-warning'].textContent, /保存できず/);
@@ -677,7 +684,7 @@ test('the settings bar leaves the 1P handicap in the human dialog', () => {
   const off = handicapDeck({ checked: false, human: true });
   off.renderExecutionScopeNotes();
   assert.doesNotMatch(off.elements['match-settings-state'].textContent, /初期ガベージ/);
-  assert.doesNotMatch(off.elements['match-execution-note'].textContent, /保存対象外/);
+  assert.doesNotMatch(off.elements['match-execution-note'].textContent, /保存できません/);
   assert.match(off.elements['match-ttrm-warning'].textContent, /\.ttrm に保存できます/);
 });
 
@@ -727,17 +734,16 @@ test('the settings bar reports time progression and switching it off keeps the .
   const on = handicapDeck({ checked: false, human: true, inputMode: true });
   on.renderExecutionScopeNotes();
   assert.match(on.elements['match-settings-state'].textContent, /時間で加速 ON/);
-  assert.match(on.elements['match-time-progression-note'].textContent, /落下速度が、180秒経過後は火力/);
+  assert.match(on.elements['match-time-progression-note'].textContent, /120秒から落下が、180秒から火力が上がり続け/);
   assert.equal(on.timeProgressionSetting(), true);
 
   const off = handicapDeck({ checked: false, human: true, inputMode: true, timeProgression: false });
   off.renderExecutionScopeNotes();
-  assert.equal(off.elements['match-settings-state'].textContent, '実時間 · FT1 · SEED ランダム');
+  assert.equal(off.elements['match-settings-state'].textContent, '実時間 · 1戦のみ · SEED ランダム');
   off.elements['match-unlimited-turns'].checked = false;
   assert.match(off.matchSettingsStateText(true), /手数上限 500/);
-  assert.match(off.elements['match-time-progression-note'].textContent, /落下速度も火力も開始時の値のまま/);
-  assert.match(off.elements['match-time-progression-note'].textContent, /保存は通常どおり/);
-  assert.doesNotMatch(off.elements['match-execution-note'].textContent, /保存対象外/);
+  assert.match(off.elements['match-time-progression-note'].textContent, /落下も火力も、開始時のまま/);
+  assert.doesNotMatch(off.elements['match-execution-note'].textContent, /保存できません/);
   assert.equal(off.timeProgressionSetting(), false);
   off.renderMatchSaveButton();
   assert.equal(off.elements['match-save-replay'].textContent, '.ttrm を保存');
@@ -756,20 +762,20 @@ test('the settings bar reports time progression and switching it off keeps the .
 test('NO GRAVITY is off by default, named on the settings bar only while it applies, and keeps the .ttrm export', () => {
   const markup = readFileSync(new URL('../cc2-gui/index.html', import.meta.url), 'utf8');
   const group = markup.slice(markup.indexOf('data-scope="execution"'), markup.indexOf('id="match-legacy-settings"'));
-  assert.match(group, /重力なし（NO GRAVITY）\s*<span><input id="match-no-gravity" type="checkbox">/, 'in the execution group, unchecked');
+  assert.match(group, /<input id="match-no-gravity" type="checkbox">\s*<span><strong>重力なし<\/strong>/, 'in the execution group, unchecked');
 
   const off = handicapDeck({ checked: false });
   off.renderExecutionScopeNotes();
   assert.equal(off.noGravitySetting(), false);
-  assert.equal(off.elements['match-settings-state'].textContent, '実時間 · FT1 · SEED ランダム · 時間で加速 ON');
-  assert.match(off.elements['match-no-gravity-note'].textContent, /^OFF：/);
+  assert.equal(off.elements['match-settings-state'].textContent, '実時間 · 1戦のみ · SEED ランダム · 時間で加速 ON');
+  assert.match(off.elements['match-no-gravity-note'].textContent, /自然に落ち/);
 
   const on = handicapDeck({ checked: false, noGravity: true });
   on.renderExecutionScopeNotes();
   assert.equal(on.noGravitySetting(), true);
-  assert.equal(on.elements['match-settings-state'].textContent, '実時間 · FT1 · SEED ランダム · 時間で加速 ON · 重力なし ON');
-  assert.match(on.elements['match-no-gravity-note'].textContent, /^ON：.*置くまで固定されません.*保存は通常どおり/);
-  assert.doesNotMatch(on.elements['match-execution-note'].textContent, /保存対象外/);
+  assert.equal(on.elements['match-settings-state'].textContent, '実時間 · 1戦のみ · SEED ランダム · 時間で加速 ON · 重力なし ON');
+  assert.match(on.elements['match-no-gravity-note'].textContent, /置くまで落ちず、固定されません（両側）/);
+  assert.doesNotMatch(on.elements['match-execution-note'].textContent, /保存できません/);
   on.renderMatchSaveButton();
   assert.equal(on.elements['match-save-replay'].textContent, '.ttrm を保存');
 
@@ -778,7 +784,7 @@ test('NO GRAVITY is off by default, named on the settings bar only while it appl
   turn.renderExecutionScopeNotes();
   assert.equal(turn.noGravitySetting(), false);
   assert.doesNotMatch(turn.elements['match-settings-state'].textContent, /重力なし/);
-  assert.match(turn.elements['match-no-gravity-note'].textContent, /「重力なし」は使いません/);
+  assert.match(turn.elements['match-no-gravity-note'].textContent, /ターン勝負では使いません/);
   assert.equal(handicapDeck({ checked: false, human: false, noGravity: true, turnMatch: true }).noGravitySetting(), true,
     'without You (1P) a stored turn match is not played');
   const legacy = handicapDeck({ checked: false, inputMode: false, noGravity: true });
@@ -788,27 +794,134 @@ test('NO GRAVITY is off by default, named on the settings bar only while it appl
   assert.equal(legacy.elements['match-realtime-settings'].hidden, true);
 });
 
+test('NETWORK DELAY is off by default, named with its frames only while it applies, and keeps the .ttrm export', () => {
+  const markup = readFileSync(new URL('../cc2-gui/index.html', import.meta.url), 'utf8');
+  const group = markup.slice(markup.indexOf('data-scope="execution"'), markup.indexOf('id="match-legacy-settings"'));
+  assert.match(group, /<input id="match-network-delay" type="checkbox">\s*<span><strong>攻撃送信の遅延<\/strong>/, 'in the execution group, unchecked');
+  // The page, the referee and the time measured in TETR.IO are the same numbers.
+  const [, min, max, value] = group.match(/id="match-network-delay-frames" type="number" min="(\d+)" max="(\d+)" step="1" value="(\d+)"[^>]* disabled/);
+  assert.deepEqual([min, max, value].map(Number), [NETWORK_DELAY.minimum, NETWORK_DELAY.maximum, NETWORK_DELAY.tetrio]);
+  const bounds = source.match(/const NETWORK_DELAY_BOUNDS = Object\.freeze\(\{ minimum: (\d+), maximum: (\d+) \}\);/);
+  assert.deepEqual([Number(bounds[1]), Number(bounds[2])], [NETWORK_DELAY.minimum, NETWORK_DELAY.maximum]);
+
+  const off = handicapDeck({ checked: false });
+  off.renderExecutionScopeNotes();
+  assert.doesNotMatch(off.elements['match-settings-state'].textContent, /遅延/);
+  assert.match(off.elements['match-network-delay-note'].textContent, /すぐ届きます/);
+  const on = handicapDeck({ checked: false, networkDelay: true });
+  on.renderExecutionScopeNotes();
+  assert.equal(on.elements['match-settings-state'].textContent, '実時間 · 1戦のみ · SEED ランダム · 時間で加速 ON · 攻撃送信の遅延 29F');
+  assert.match(on.elements['match-network-delay-note'].textContent, /遅れて届きます（両側）/);
+  on.renderMatchSaveButton();
+  assert.equal(on.elements['match-save-replay'].textContent, '.ttrm を保存');
+
+  const turn = handicapDeck({ checked: false, networkDelay: true, turnMatch: true });
+  turn.renderExecutionScopeNotes();
+  assert.equal(turn.networkDelayApplies(), false);
+  assert.doesNotMatch(turn.elements['match-settings-state'].textContent, /遅延/);
+  assert.match(turn.elements['match-network-delay-note'].textContent, /ターン勝負では使いません/);
+  assert.equal(handicapDeck({ checked: false, inputMode: false, networkDelay: true }).networkDelayApplies(), false);
+});
+
+/* Every box of the sheet turns its own value on: FT, SEED and 手数上限 start off and greyed. SEED and 手数上限 are stored as "random" and
+   "none", as they were before they had such boxes, because another page of this origin reads the same document. */
+test('each box of the sheet turns its own value on, and the stored switches keep their meaning', () => {
+  const markup = readFileSync(new URL('../cc2-gui/index.html', import.meta.url), 'utf8');
+  const sheet = markup.slice(markup.indexOf('id="match-settings"'), markup.indexOf('class="match-run-actions"'));
+  const rows = [...sheet.matchAll(/<div class="setting-row">([\s\S]*?)<\/div>/g)].map(([, row]) => row);
+  assert.equal(rows.length, 8);
+  // The name and its line are in the label of the box, the value is not; and the box comes first.
+  for (const row of rows) assert.match(row, /^\s*<label[^>]*><input id="[\w-]+" type="checkbox"(?: checked)?>\s*<span><strong>[^<]+<\/strong><small[^>]*>[^<]*<\/small><\/span><\/label>(?:\s*<span class="setting-value-input"><input [^>]*type="number"[^>]* disabled>[^<]*<\/span>)?\s*$/);
+  assert.match(sheet, /tabindex="-1"/, 'a press on a text in the sheet keeps the focus, and so the sheet, where it is');
+
+  const listeners = {}, elements = {}, calls = { saved: 0, notes: 0 };
+  for (const [id, value] of Object.entries({ 'match-first-to': false, 'match-seed-fixed': false, 'match-turns-limited': false, 'match-random-seed': true, 'match-unlimited-turns': true, 'match-first-to-count': false, 'match-count': false })) {
+    elements[id] = { checked: value, addEventListener: (_, listener) => { (listeners[id] ??= []).push(listener); }, dispatchEvent: () => listeners[id]?.forEach((listener) => listener()) };
+  }
+  for (const [id, value] of Object.entries({ 'match-seed': '1506', 'match-max-turns': '500' })) elements[id] = { value };
+  elements['match-count'].value = '1';
+  elements['match-first-to-count'].value = '3';
+  // The page stores the values on every change of a stored control (the first listeners it adds).
+  elements['match-count'].addEventListener('change', () => { calls.saved += 1; });
+  const app = vm.createContext({ elements, Event: class {}, renderExecutionScopeNotes: () => { calls.notes += 1; } });
+  const wiring = source.slice(source.indexOf('elements["match-unlimited-turns"].addEventListener("change"'), source.indexOf('elements["match-stall-lock"].addEventListener("change"'));
+  for (const name of ['syncMaxTurnsControl', 'syncRandomSeedControl', 'syncFirstToControl']) {
+    const at = source.indexOf(`function ${name}(`);
+    vm.runInContext(source.slice(at, source.indexOf('\n}\n', at) + 3), app);
+  }
+  const start = source.slice(source.indexOf('\nsyncMaxTurnsControl();\n'), source.indexOf('\nsyncFirstToControl();\n') + 22);
+  vm.runInContext(`${wiring}; ${start}`, app);
+  const greyed = () => ['match-first-to-count', 'match-seed', 'match-max-turns'].map((id) => elements[id].disabled);
+  const press = (id) => { elements[id].checked = !elements[id].checked; listeners[id].forEach((listener) => listener()); };
+  assert.deepEqual(greyed(), [true, true, true]);
+  press('match-seed-fixed');
+  press('match-turns-limited');
+  assert.deepEqual([elements['match-random-seed'].checked, elements['match-unlimited-turns'].checked, ...greyed()], [false, false, true, false, false]);
+  // 先取（FT） is stored as its number, which is 1 while it is off; the number on screen stays for the next time.
+  const number = elements['match-first-to-count'], stored = () => elements['match-count'].value;
+  press('match-first-to');
+  assert.deepEqual([stored(), ...greyed()], ['3', false, false, false]);
+  number.value = '7';
+  listeners['match-first-to-count'].forEach((listener) => listener());
+  assert.equal(stored(), '7');
+  for (const wrong of ['1', '', '101', '2.5']) {
+    number.value = wrong;
+    listeners['match-first-to-count'].forEach((listener) => listener());
+    assert.deepEqual([stored(), number.value], ['7', '7'], `${wrong} is no number of rounds to win`);
+  }
+  press('match-first-to');
+  assert.deepEqual([stored(), number.value, number.disabled], ['1', '7', true]);
+  press('match-first-to');
+  assert.deepEqual([stored(), calls.saved], ['7', 8]);
+  // What is stored decides what the boxes show after a reload.
+  elements['match-random-seed'].checked = true;
+  elements['match-unlimited-turns'].checked = true;
+  const reload = (count) => {
+    Object.assign(elements['match-first-to'], { checked: false });
+    elements['match-count'].value = count;
+    vm.runInContext(start, app);
+    return [elements['match-first-to'].checked, number.value, number.disabled];
+  };
+  assert.deepEqual(reload('5'), [true, '5', false], 'also a number that an older page has stored');
+  assert.deepEqual(reload('1'), [false, '5', true]);
+  assert.deepEqual([elements['match-seed-fixed'].checked, elements['match-turns-limited'].checked], [false, false]);
+});
+
+test('without 先取（FT） a match is one round, whatever number stands there', () => {
+  assert.match(source, /firstTo: elements\["match-first-to"\]\.checked \? readBoundedInteger\("match-first-to-count", 2, 100\) : 1,/);
+  assert.match(source, /singleRound: !elements\["match-first-to"\]\.checked,/);
+  const deck = handicapDeck({ checked: false });
+  deck.elements['match-first-to-count'].value = '7';
+  deck.renderExecutionScopeNotes();
+  assert.match(deck.elements['match-settings-state'].textContent, /1戦のみ/);
+  deck.elements['match-first-to'].checked = true;
+  deck.renderExecutionScopeNotes();
+  assert.match(deck.elements['match-settings-state'].textContent, /FT7/);
+});
+
 /* The shipped functions from the switch to the start request: nothing is added while it is off. */
-test('NO GRAVITY enters the series, the start request and the stored preferences only while ON', async () => {
+test('NO GRAVITY and NETWORK DELAY enter the series, the start request and the stored preferences only while ON', async () => {
   const declaration = (name) => {
     const at = source.search(new RegExp(`(?:async )?function ${name}\\(`));
     assert.ok(at >= 0, name);
     return source.slice(at, source.indexOf('\n}\n', at) + 3);
   };
-  const run = async (on, graph = false) => {
-    const ids = ['left-bot', 'right-bot', 'match-seed', 'match-random-seed', 'match-unlimited-turns', 'match-pre-lock-preview', 'match-status',
-      'match-time-progression', 'match-no-gravity', 'match-metrics-graph'];
+  const run = async (on, graph = false, delay = false) => {
+    const ids = ['left-bot', 'right-bot', 'match-seed', 'match-random-seed', 'match-unlimited-turns', 'match-first-to', 'match-pre-lock-preview', 'match-status',
+      'match-time-progression', 'match-no-gravity', 'match-network-delay', 'match-network-delay-frames', 'match-metrics-graph'];
     const elements = Object.fromEntries(ids.map(id => [id, { value: '1', checked: false }]));
     elements['match-time-progression'].checked = true;
     elements['match-no-gravity'].checked = on;
+    elements['match-network-delay'].checked = delay;
+    elements['match-network-delay-frames'].value = '31';
     elements['match-metrics-graph'].checked = graph;
     const sent = [], stored = [];
-    const app = vm.createContext({ elements, structuredClone, matchGeneration: 0, matchSeries: null, lastStartedMatchSeed: null, INPUT_MATCH_ENDPOINT: '/api/input-match',
+    const app = vm.createContext({ elements, structuredClone, matchGeneration: 0, matchSeries: null, matchStart: null, lastStartedMatchSeed: null, INPUT_MATCH_ENDPOINT: '/api/input-match',
       botParameters: { left: { 1: {} }, right: { 1: {} } }, humanControls: {}, mode: 'match', normalAnalysisBot: null, localStorage: { setItem: (_, text) => stored.push(JSON.parse(text)) },
-      CONTROL_PREFERENCE_IDS: [], TOGGLE_PREFERENCE_IDS: ['match-time-progression', 'match-no-gravity'], PREFERENCES_STORAGE_KEY: 'k', BOT_DEFAULTS_REVISION: 1, EXPERIMENTAL_DEFAULTS_REVISION: 1,
-      inputModeSelected: () => true, readBoundedInteger: () => 1, stallLockSettings: () => ({ enabled: false }), handicapSettings: () => ({ enabled: false }), turnMatchSettings: () => ({ enabled: false }),
+      CONTROL_PREFERENCE_IDS: [], TOGGLE_PREFERENCE_IDS: ['match-time-progression', 'match-no-gravity', 'match-network-delay'], PREFERENCES_STORAGE_KEY: 'k', BOT_DEFAULTS_REVISION: 1, EXPERIMENTAL_DEFAULTS_REVISION: 1,
+      inputModeSelected: () => true, NETWORK_DELAY_BOUNDS: {}, readBoundedInteger: (id) => Number(elements[id]?.value ?? 1), stallLockSettings: () => ({ enabled: false }), handicapSettings: () => ({ enabled: false }), turnMatchSettings: () => ({ enabled: false }),
       fetch: async (path, { body }) => { sent.push({ path, body: JSON.parse(body) }); return { ok: false, json: async () => ({ error: 'stop here' }) }; } });
-    for (const name of ['createMatchSeries', 'openSeriesGame', 'timeProgressionSetting', 'noGravitySetting', 'savePreferences']) vm.runInContext(declaration(name), app);
+    for (const name of ['createMatchSeries', 'openSeriesGame', 'timeProgressionSetting', 'noGravitySetting', 'networkDelayApplies', 'savePreferences']) vm.runInContext(declaration(name), app);
     vm.runInContext('matchSeries = createMatchSeries(); savePreferences();', app);
     await assert.rejects(vm.runInContext('openSeriesGame()', app), /stop here/);
     assert.equal(sent[0].path, '/api/input-match/start');
@@ -821,6 +934,13 @@ test('NO GRAVITY enters the series, the start request and the stored preferences
   }
   assert.deepEqual(off.toggles, { 'match-time-progression': true });
   assert.deepEqual(on.toggles, { 'match-time-progression': true, 'match-no-gravity': true });
+  // NETWORK DELAY the same way, with its frames.
+  const delayed = await run(false, false, true);
+  for (const part of ['config', 'body']) {
+    assert.equal(Object.hasOwn(off[part], 'networkDelay'), false, part);
+    assert.deepEqual(delayed[part], { ...off[part], networkDelay: 31 }, part);
+  }
+  assert.deepEqual(delayed.toggles, { 'match-time-progression': true, 'match-network-delay': true });
   // The evaluations are kept in every match, whichever view is on the screen. Only the start request says so: the config is saved with the match.
   const graph = await run(false, true);
   assert.deepEqual([graph.config, graph.body], [off.config, off.body]);
@@ -828,7 +948,7 @@ test('NO GRAVITY enters the series, the start request and the stored preferences
   assert.doesNotMatch(JSON.stringify(off.config), /evaluation/iu);
 });
 
-test('NO GRAVITY is greyed in the legacy path and in a turn match', () => {
+test('NO GRAVITY and NETWORK DELAY are greyed in the legacy path and in a turn match', () => {
   const at = source.indexOf('function syncHumanMatchControls('), body = source.slice(at, source.indexOf('\n}\n', at) + 3);
   const disabled = ({ inputMode = true, turnMatch = false, human = true, running = false }) => {
     const elements = new Proxy({ 'match-turn-match': { checked: turnMatch } }, { get: (all, id) => (all[id] ??= {}) });
@@ -837,6 +957,12 @@ test('NO GRAVITY is greyed in the legacy path and in a turn match', () => {
       syncInputBotOptions: nothing, syncTurnMatchControl: nothing, renderExecutionScopeNotes: nothing });
     vm.runInContext(body, app);
     app.syncHumanMatchControls(running);
+    assert.equal(elements['match-network-delay'].disabled, elements['match-no-gravity'].disabled);
+    // Its frames can be set only while it is on.
+    assert.equal(elements['match-network-delay-frames'].disabled, true);
+    elements['match-network-delay'].checked = true;
+    app.syncHumanMatchControls(running);
+    assert.equal(elements['match-network-delay-frames'].disabled, elements['match-no-gravity'].disabled);
     return elements['match-no-gravity'].disabled;
   };
   assert.deepEqual([{}, { human: false, turnMatch: true }, { turnMatch: true }, { inputMode: false }, { running: true }].map(disabled), [false, false, true, true, true]);
@@ -865,18 +991,18 @@ test('each execution path shows its own settings only, and what it hides does no
     const elements = new Proxy({}, { get: (all, id) => (all[id] ??= element()) });
     elements['match-ttrm-compatible'].checked = stored;
     elements['match-stall-lock-penalty'].value = 'penalty-line';
-    for (const id of ['match-time-progression', 'match-no-gravity', 'match-pre-lock-preview', 'match-fair-comparison']) elements[id].checked = true;
+    for (const id of ['match-time-progression', 'match-no-gravity', 'match-network-delay', 'match-pre-lock-preview', 'match-fair-comparison']) elements[id].checked = true;
     // The value TIME PROGRESSION takes from the canonical rules is ON, so OFF is the one that could leak.
     elements['match-time-progression'].checked = false;
     const sent = [], nothing = () => {};
-    const app = vm.createContext({ elements, structuredClone, Event: class {}, matchGeneration: 0, matchSeries: null, matchRunning: false, lastMatchView: {}, lastStartedMatchSeed: null,
+    const app = vm.createContext({ elements, structuredClone, Event: class {}, matchGeneration: 0, matchSeries: null, matchStart: null, matchRunning: false, lastMatchView: {}, lastStartedMatchSeed: null,
       INPUT_MATCH_ENDPOINT: '/api/input-match', botParameters: { left: { 1: { ...stored1 } }, right: { 1: { pps: 2 } } }, humanControls: {}, selectedHumanSide: () => null,
-      inputModeActive: () => false, readBoundedInteger: () => 1, fairComparisonBotParameters: () => ({ pps: 1 }),
+      inputModeActive: () => false, NETWORK_DELAY_BOUNDS: {}, readBoundedInteger: () => 1, fairComparisonBotParameters: () => ({ pps: 1 }),
       leaveInputOnlyBots: nothing, clampInputQueueDepths: nothing, syncStallLockControl: nothing, syncFairComparisonControls: nothing, renderMatchSaveButton: nothing,
       savePreferences: nothing, syncInputBotOptions: nothing, ttrmSaveBlockedReason: () => '',
       fetch: async (path, { body }) => { sent.push({ path, body: JSON.parse(body) }); return { ok: false, json: async () => ({ error: 'stop here' }) }; } });
     for (const name of ['inputModeSelected', 'renderMatchPath', 'syncHumanMatchControls', 'syncTurnMatchControl', 'renderExecutionScopeNotes', 'renderTurnMatchNote', 'matchSettingsStateText',
-      'fairComparisonEnabled', 'createMatchSeries', 'openSeriesGame', 'timeProgressionSetting', 'noGravitySetting', 'stallLockSettings', 'handicapSettings', 'turnMatchSelected', 'turnMatchSettings']) vm.runInContext(declaration(name), app);
+      'fairComparisonEnabled', 'createMatchSeries', 'openSeriesGame', 'timeProgressionSetting', 'noGravitySetting', 'networkDelayApplies', 'stallLockSettings', 'handicapSettings', 'turnMatchSelected', 'turnMatchSettings']) vm.runInContext(declaration(name), app);
     for (const id of ['match-path', 'match-ttrm-compatible']) vm.runInContext(block(id), app);
     vm.runInContext('syncHumanMatchControls(); renderMatchPath();', app);
     return { elements,
@@ -895,8 +1021,8 @@ test('each execution path shows its own settings only, and what it hides does no
   assert.deepEqual(page.shown(), [false, true]);
   const json = await page.start();
   assert.equal(json.path, '/api/match/start');
-  for (const key of ['ttrmCompatible', 'timeProgression', 'naturalGravity']) assert.equal(Object.hasOwn(json.body, key), false, key);
-  assert.deepEqual([json.config.timeProgression, Object.hasOwn(json.config, 'naturalGravity')], [true, false]);
+  for (const key of ['ttrmCompatible', 'timeProgression', 'naturalGravity', 'networkDelay']) assert.equal(Object.hasOwn(json.body, key), false, key);
+  assert.deepEqual([json.config.timeProgression, Object.hasOwn(json.config, 'naturalGravity'), Object.hasOwn(json.config, 'networkDelay')], [true, false, false]);
   assert.deepEqual([json.body.fairComparison, json.body.leftParameters.pps, json.config.preLockPreview], [true, 1, true]);
 
   // Chosen in the pull-down, real time takes its own settings and none of the other path's.
@@ -906,7 +1032,7 @@ test('each execution path shows its own settings only, and what it hides does no
   assert.equal(page.elements['match-pre-lock-preview'].checked, true, 'the hidden setting keeps its value');
   const ttrm = await page.start();
   assert.equal(ttrm.path, '/api/input-match/start');
-  assert.deepEqual([ttrm.body.timeProgression, ttrm.body.naturalGravity], [false, false]);
+  assert.deepEqual([ttrm.body.timeProgression, ttrm.body.naturalGravity, ttrm.body.networkDelay], [false, false, 1]);
   assert.deepEqual([ttrm.body.fairComparison, ttrm.body.leftParameters, ttrm.config.preLockPreview], [false, stored1, false]);
 
   page.choose('json');

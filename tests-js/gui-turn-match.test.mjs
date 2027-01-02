@@ -211,6 +211,7 @@ function deck({ checked = true, order = "simultaneous", human = true, inputMode 
     "match-handicap-garbage": checkbox(false),
     "match-time-progression": checkbox(true),
     "match-no-gravity": checkbox(false),
+    "match-network-delay": checkbox(false),
     "match-settings-state": { textContent: "" },
     "match-fair-comparison": checkbox(false),
     "match-pre-lock-preview": checkbox(false),
@@ -218,10 +219,12 @@ function deck({ checked = true, order = "simultaneous", human = true, inputMode 
     "match-seed": { value: "1506" },
     "match-unlimited-turns": checkbox(true),
     "match-max-turns": { value: "500" },
-    "match-count": { value: "1" },
+    "match-first-to-count": { value: "3" },
+    "match-first-to": checkbox(false),
   };
   const context = vm.createContext({
     elements,
+    matchStart: null,
     matchRunning: true,
     matchAutoplay: true,
     startCountdown: null,
@@ -256,8 +259,8 @@ function deck({ checked = true, order = "simultaneous", human = true, inputMode 
   };
   for (const name of ["turnMatchSelected", "turnMatchSettings", "turnMatchActive", "humanTurnDue",
     "matchCountingDown", "humanCanAct", "stallLockSettings", "renderTurnMatchNote",
-    "matchSettingsStateText", "noGravitySetting", "renderBotSettingsSummary", "humanTurnMatchSummary",
-    "humanHandicapSummary", "humanStallSummary", "cancelHumanMatchBotStep", "scheduleHumanMatchBotStep"]) {
+    "matchSettingsStateText", "noGravitySetting", "networkDelayApplies", "renderBotSettingsSummary", "humanTurnMatchSummary",
+    "humanHandicapSummary", "handicapSettings", "humanStallSummary", "cancelHumanMatchBotStep", "scheduleHumanMatchBotStep"]) {
     vm.runInContext(declaration(name), context);
   }
   return context;
@@ -301,7 +304,7 @@ test("the settings bar leaves 1P rules to the human picker summary", () => {
   const playing = deck({ order: "bot-first" });
   playing.renderTurnMatchNote(false);
   assert.doesNotMatch(playing.matchSettingsStateText(false), /ターン勝負|初期ガベージ|ストール/);
-  assert.equal(playing.matchSettingsStateText(false), "固定探索 · FT1 · SEED ランダム");
+  assert.equal(playing.matchSettingsStateText(false), "固定探索 · 1戦のみ · SEED ランダム");
   playing.elements["match-pre-lock-preview"].checked = true;
   assert.match(playing.matchSettingsStateText(false), /置く前の表示 ON/);
   assert.match(playing.elements["match-turn-note"].textContent, /重力落下もありません/);

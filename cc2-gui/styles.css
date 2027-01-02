@@ -74,7 +74,7 @@ select:disabled, input[type="number"]:disabled { border-color: var(--line-dim); 
    so the roster reads the same on both paths. */
 select option:disabled { color: var(--off); }
 input[type="range"] { width: 100%; margin: 0; accent-color: var(--accent); }
-input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--accent); }
+:is(input[type="checkbox"], .scene-side input) { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--accent); }
 
 /* Setup: what the mode runs on, in one row. */
 .setup-panel { position: relative; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 18px; min-height: 62px; padding: 8px 12px; border: 1px solid var(--line); background: var(--panel); }
@@ -120,6 +120,9 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .engine-status[data-state="ready"] .status-light { background: var(--green); }
 .engine-status[data-state="error"] .status-light { background: var(--red); }
 #analysis-strip[data-origin="replay"] { border-color: var(--cyan); }
+#match-origin { border-width: 0 0 1px; }
+#match-origin > strong { color: var(--cyan); }
+#fumen-open { margin-left: auto; }
 #analysis-origin-detail { font-size: 12px; white-space: normal; text-wrap: pretty; overflow-wrap: anywhere; }
 #analysis-strip[data-origin="replay"] > strong { color: var(--cyan); }
 .strip-state { flex: none; min-width: 7.5em; color: var(--muted); font-weight: 700; }
@@ -597,19 +600,24 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accen
 .settings-name::before { content: "▸ "; }
 .match-settings-disclosure[open] .settings-name::before { content: "▾ "; }
 .match-settings { position: absolute; top: calc(100% + 4px); left: -1px; right: -1px; z-index: 5; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 22px; max-height: 70vh; padding: 12px 14px 14px; overflow-y: auto; border: 1px solid var(--line); background: var(--panel); }
+.match-settings:focus { outline: none; }
 .match-settings input[type="checkbox"] { accent-color: var(--text); }
-.match-setting-group > .group-name { margin: 0 0 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
-.match-setting-group-body { display: flex; flex-wrap: wrap; gap: 9px 12px; align-items: flex-end; }
-.match-setting-group-body label, .match-setting { display: grid; gap: 4px; min-width: 0; }
-.match-setting-group-body > label, .match-setting-group-body > .match-setting, .match-setting-dependent > label { flex: 1 1 130px; }
-.match-setting-group-body > .match-setting { flex-basis: 180px; }
-.match-setting-group-body > .path-setting { flex-basis: 100%; }
-.toggle-setting > span { display: flex; align-items: center; gap: 7px; min-height: 30px; color: var(--text); }
-.match-setting-group-body label { color: var(--muted); }
-.match-setting-dependent { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 6px 12px; padding-top: 8px; border-top: 1px solid var(--line-dim); }
-.match-scope-note { flex: 1 1 100%; color: var(--muted); line-height: 1.5; }
-.match-limit-control { display: grid; grid-template-columns: minmax(70px, 1fr) auto; gap: 4px; }
-.match-setting-group-body .infinity-toggle, .match-setting-group-body .random-seed-toggle { display: flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--line); background: var(--field); color: var(--text); white-space: nowrap; }
+/* A heading is a bar, a setting is a box of its own: its switch, its name over one line of text, then the value the switch turns on. */
+.match-setting-group, .match-setting-dependent { display: grid; align-content: start; gap: 6px; min-width: 0; }
+.match-setting-group > .group-name { margin: 0; padding: 5px 10px; background: #202420; color: #fff; font-size: 13px; }
+.setting-path { display: grid; gap: 4px; margin-bottom: 4px; }
+.setting-path > small { padding-left: 10px; }
+.setting-path small, .setting-row small, .setting-value-input, .match-scope-note { color: var(--muted); line-height: 1.5; }
+.setting-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; min-height: 48px; border: 1px solid var(--line-dim); border-left: 3px solid var(--line-dim); }
+.setting-row:has(> label > input:checked) { border-left-color: var(--text); }
+.setting-row > label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; align-self: stretch; padding: 6px 10px; cursor: pointer; }
+.setting-row > label:hover { background: #161816; }
+.setting-row > label:has(> input:disabled) { color: var(--off); cursor: not-allowed; }
+.setting-row > label > span { display: grid; gap: 1px; min-width: 0; }
+.setting-row > label > input { width: 16px; height: 16px; margin: 0; }
+.setting-value-input { display: flex; align-items: center; gap: 6px; padding-right: 10px; white-space: nowrap; }
+.setting-value-input input[type="number"] { width: 84px; }
+.setting-value-input #match-seed { width: 124px; }
 
 /* Dialogs */
 dialog { padding: 0; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
@@ -688,6 +696,38 @@ dialog form { margin: 0; }
 .dialog-note { flex: 1 1 auto; color: var(--muted); }
 .help-dialog { width: min(620px, calc(100vw - 20px)); }
 .nn-download-skip { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+/* A position before it is opened: the 20 rows of a board, small. */
+.position-preview { flex: none; width: 112px; height: 224px; }
+.fumen-label { display: grid; gap: 5px; color: var(--muted); }
+.fumen-label textarea { width: 100%; min-height: 52px; padding: 5px 7px; resize: vertical; border: 1px solid var(--line); background: var(--field); color: var(--text); font: 13px/1.4 var(--mono); overflow-wrap: anywhere; }
+.fumen-body { display: flex; gap: 18px; margin-top: 12px; }
+.fumen-fields { display: grid; flex: 1 1 auto; align-content: start; gap: 10px; min-width: 0; }
+.fumen-fields small { color: var(--muted); }
+.fumen-row { display: flex; align-items: center; gap: 8px; }
+.fumen-row label { display: flex; align-items: center; gap: 6px; }
+.fumen-row input { width: 42px; min-width: 0; min-height: 30px; padding: 4px 7px; border: 1px solid var(--line); background: var(--field); color: var(--text); font: 13px var(--mono); text-transform: uppercase; }
+.fumen-row .fumen-wide, .fumen-row .fumen-wide input { flex: 1 1 auto; }
+.fumen-error { margin: 10px 0 0; color: var(--red); }
+.fumen-error:empty { display: none; }
+#scene-dialog { width: min(340px, calc(100vw - 20px)); }
+/* What the scene is for: two cards, of which the chosen one has the colour of a way to another tab. */
+.scene-uses { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.scene-use { position: relative; display: grid; justify-items: center; gap: 2px; padding: 9px 6px; border: 1px solid var(--line); color: var(--muted); cursor: pointer; }
+.scene-use input { position: absolute; opacity: 0; }
+.scene-use:has(:checked) { border-color: var(--cyan); }
+.scene-use:has(:checked) strong { color: var(--cyan); }
+.scene-use:has(:disabled) { color: var(--off); cursor: default; }
+.scene-use:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.scene-lead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 14px 0 9px; }
+.scene-lead small { color: var(--muted); }
+.scene-sides { display: flex; justify-content: space-around; gap: 16px; }
+.scene-side { display: grid; align-content: start; justify-items: start; gap: 7px; cursor: pointer; }
+.scene-side > span:first-child { display: flex; align-items: center; gap: 7px; }
+.scene-side:has(:disabled) { color: var(--muted); cursor: default; }
+.scene-side:has(input:not(:checked)) .position-preview { opacity: .4; }
+.scene-side > small { max-width: 150px; color: var(--muted); }
+.scene-side > small:empty { display: none; }
+.start-note { color: var(--muted); }
 .help-dialog-body { max-height: 70vh; padding: 13px 15px 16px; overflow-y: auto; }
 .help-dialog-body h3 { margin: 0 0 6px; font-size: 13px; }
 .help-dialog-body h4 { margin: 12px 0 4px; font-size: 12px; }
@@ -825,6 +865,8 @@ dialog form { margin: 0; }
   .strip-state { min-width: 0; }
   .strip-actions { flex: 1 1 100%; }
   .strip-actions button { flex: 1 1 auto; }
+  #match-origin > .strip-detail { flex-basis: 100%; }
+  #match-origin > .strip-actions { flex: none; margin-left: auto; }
   /* Keep controls in flow: the bottom rows of the board must stay visible. */
   .transport { padding-top: 6px; border-top: 1px solid var(--line); }
   .transport button { min-width: 44px; padding: 3px 6px; font-size: 12px; }

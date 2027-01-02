@@ -7,12 +7,20 @@ import { projectOpponentScreenObservation } from './opponent-screen-observation.
 
 const ROUNDS = new WeakMap();
 
+/** NETWORK DELAY: frames from the lock that sends rows to their confirmation at the other side, where the 20 frames of the rules begin. */
+export const NETWORK_DELAY = Object.freeze({ minimum: 2, maximum: 60, tetrio: 29 });
+/** Measured in TETR.IO replays: rows are on the gauge, where they can be cancelled, this many frames before they are confirmed. */
+const SHOWN_BEFORE_CONFIRMED = 9;
+
 /** One referee owns both clocks, delivery and the observed terminal receipt. */
 export function createInputExecutionRound({ seed, ids = ['left', 'right'], handlingById = {},
   stallPenaltyForgivenessId = null, initialGarbageById = {}, timeProgression = true,
-  naturalGravity = true, seedById = null } = {}) {
+  naturalGravity = true, seedById = null, networkDelay = null, startPositionById = {} } = {}) {
   if (typeof timeProgression !== 'boolean') throw new Error('input round time progression must be boolean');
   if (typeof naturalGravity !== 'boolean') throw new Error('input round natural gravity must be boolean');
+  // null: rows reach the other side on the next tick, as they always have here.
+  if (networkDelay !== null && !(Number.isSafeInteger(networkDelay) && networkDelay >= NETWORK_DELAY.minimum && networkDelay <= NETWORK_DELAY.maximum)) throw new Error('invalid input round network delay');
+  const confirmedAfter = networkDelay ?? 1, shownAfter = Math.max(1, confirmedAfter - SHOWN_BEFORE_CONFIRMED);
   if (!Array.isArray(ids) || ids.length !== 2 || new Set(ids).size !== 2 || ids.some(id => typeof id !== 'string' || !id)) {
     throw new Error('input round requires two distinct player ids');
   }
@@ -20,20 +28,27 @@ export function createInputExecutionRound({ seed, ids = ['left', 'right'], handl
   if (Object.keys(handlingById).some(id => !ids.includes(id))) throw new Error('unknown handling player');
   if (stallPenaltyForgivenessId !== null && !ids.includes(stallPenaltyForgivenessId)) throw new Error('unknown STALL forgiveness player');
   if (Object.keys(initialGarbageById).some(id => !ids.includes(id))) throw new Error('unknown initial garbage player');
+  if (Object.keys(startPositionById).some(id => !ids.includes(id) || initialGarbageById[id])) throw new Error('unknown start position player, or one with initial garbage too');
   // Diagnostic opt-in (runner only): a different seed per player (distinct pieces); null gives both players `seed`.
   if (seedById !== null && !(seedById && typeof seedById === 'object' && Object.keys(seedById).length === 2 &&
     ids.every(id => Number.isSafeInteger(seedById[id]) && seedById[id] >= 0))) throw new Error('invalid input round seedById');
-  const sessions = ids.map(id => createInputReplaySession({ id, replay: {
+  const sessions = ids.map((id, index) => createInputReplaySession({ id, replay: {
     frames: 0, events: [], options: inputExecutionOptions({ seed: seedById === null ? seed : seedById[id], handling: handlingById[id], timeProgression, naturalGravity }), results: { stats: { garbage: { sent: 0 } } },
   } }, { canonicalProfile: INPUT_EXECUTION_PROFILE.id, forgiveStallPenalty: id === stallPenaltyForgivenessId,
     initialGarbageCells: initialGarbageById[id] ?? null,
+    startPosition: startPositionById[id] ? { ...startPositionById[id], opponentGameId: 2 - index } : null,
     // Live play keeps no ReplayIR viewer series: views, receipts and the .ttrm
     // export read only locks, garbage events and the terminal state.
     recordVisual: false }));
   let status = 'active';
   let terminal = null;
   let frame = 0;
+  // Messages on their way to each side, in the order of their frames.
   const pending = [[], []];
+  const arrived = (index) => {
+    const messages = pending[index], later = messages.findIndex(message => message.frame > frame);
+    return messages.splice(0, later < 0 ? messages.length : later);
+  };
   const nextIgeId = [0, 0];
   const nextCid = [1, 1];
   const completeTopOut = (losingIndex = null) => {
@@ -53,6 +68,7 @@ export function createInputExecutionRound({ seed, ids = ['left', 'right'], handl
     // planner that still searched routes under the observed descent would plan
     // a path the referee never executes.
     get naturalGravity() { return naturalGravity; },
+    get networkDelay() { return networkDelay; },
     refereeView() {
       return { terminal: structuredClone(terminal), players: sessions.map((session, index) =>
         ({ id: ids[index], ...session.refereeView() })) };
@@ -146,7 +162,7 @@ export function createInputExecutionRound({ seed, ids = ['left', 'right'], handl
           session.tick([
             ...(frame === 0 ? [{ frame, type: 'start' },
               { frame, type: 'ige', data: { type: 'target', data: { targets: [2 - index] } } }] : []),
-            ...pending[index].splice(0),
+            ...arrived(index),
             ...(inputs[ids[index]] ?? []),
           ].map(event => event.type === 'ige' ? { ...event,
             data: { id: nextIgeId[index]++, frame: event.frame, ...event.data },
@@ -154,8 +170,9 @@ export function createInputExecutionRound({ seed, ids = ['left', 'right'], handl
         }
         frame += 1;
         if (sessions.some(session => session.frame !== frame)) throw new Error('input round clocks diverged');
-        // The only external dispatcher: each observed post-cancel chunk is
-        // delivered once, on the receiver's next tick, in execution order.
+        // The only external dispatcher: each observed post-cancel chunk is delivered once, in execution order, on the
+        // receiver's next tick or after the NETWORK DELAY. What crosses on the way is settled by the receiver's Engine, from
+        // the numbers each message carries (passthrough `zero`). Nobody is told of a message before it arrives.
         for (const [index, session] of sessions.entries()) {
           for (const sent of session.takeOutgoing()) {
             if (sent.target !== 2 - index) throw new Error('unexpected input round garbage target');
@@ -166,10 +183,13 @@ export function createInputExecutionRound({ seed, ids = ['left', 'right'], handl
             const data = { type: 'garbage', amt: sent.amount, size: 1,
               iid, gameid, ackiid, cid: nextCid[1 - index]++, frame: sent.frame,
               x: sent.x, y: sent.y };
-            pending[1 - index].push(
-              { frame, type: 'ige', data: { type: 'interaction', data: { ...data } } },
-              { frame, type: 'ige', data: { type: 'interaction_confirm', data: { ...data } } },
+            const messages = pending[1 - index], lockFrame = frame - 1;
+            messages.push(
+              { frame: lockFrame + shownAfter, type: 'ige', data: { type: 'interaction', data: { ...data } } },
+              { frame: lockFrame + confirmedAfter, type: 'ige', data: { type: 'interaction_confirm', data: { ...data } } },
             );
+            // A later attack can be on the gauge before an earlier one is confirmed.
+            if (shownAfter !== confirmedAfter) messages.sort((a, b) => a.frame - b.frame);
           }
         }
         if (sessions.some(session => session.toppedOut)) completeTopOut();
@@ -194,6 +214,8 @@ export function completedInputRoundRecording(round) {
     toppedOut: session.toppedOut, profile: session.canonicalProfile,
     // A start position no consumed input log can reproduce. Export refuses it.
     initialGarbageCellCount: session.initialGarbageCellCount,
+    startedFromPosition: session.startedFromPosition,
+    comparedLocks: session.comparedLocks,
   })), terminal: structuredClone(owned.readTerminal()) };
 }
 

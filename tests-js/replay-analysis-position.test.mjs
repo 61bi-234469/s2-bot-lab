@@ -94,11 +94,15 @@ test("positions that are not recorded are refused rather than guessed", () => {
   assert.equal(replayAnalysisPosition(player, 4).reason, "no-such-turn");
   player.locks[2].frame = player.locks[1].frame;
   assert.equal(replayAnalysisPosition(player, 3).reason, "same-frame-lock");
+  // A lock's count is that of the board it left, so the one before it tells of the board this turn began with.
   const clipped = replayPlayer();
   delete clipped.locks[1].fullFieldBefore;
   clipped.locks[1].fieldBefore = Array(230).fill(PIECE.EMPTY);
-  clipped.locks[1].clippedRowCount = 2;
+  clipped.locks[0].clippedRowCount = 2;
   assert.equal(replayAnalysisPosition(clipped, 2).reason, "board-clipped");
+  clipped.locks[0].clippedRowCount = 0;
+  clipped.locks[1].clippedRowCount = 2;
+  assert.equal(replayAnalysisPosition(clipped, 2).status, "ready");
 });
 
 test("the replay cursor opens the next placement, or the one turn stepping stopped before", () => {

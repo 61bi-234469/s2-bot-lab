@@ -1,4 +1,4 @@
-import { createInputExecutionRound, assertInputPlanLock } from './input-execution-round.mjs';
+import { createInputExecutionRound, assertInputPlanLock, NETWORK_DELAY } from './input-execution-round.mjs';
 import { lastSafeFrameBeforeNaturalLock } from './triangle/input-target-planner.mjs';
 import { decisionStateToSyntheticGui } from './s2-amount-only-decision-state.mjs';
 import { INPUT_QUEUE_DEPTH_MAXIMUM, INPUT_QUEUE_DEPTH_MINIMUM, isExperimentalInputBotType, isInputBotType } from './input-bot-contract.mjs';
@@ -13,6 +13,7 @@ import { parseTtrm } from './replay/ttrm-parser.mjs';
 import { replayRoundSummary } from './replay/ttrm-simulator.mjs';
 import { canonicalize } from '../scripts/cs1.mjs';
 import { humanEngineHandling } from '../cc2-gui/human-controls.mjs';
+import { engineStartPosition, normalizeStartPositions, placedBefore, startPositionRecord } from './match-start-position.mjs';
 import { HANDICAP_GARBAGE_ID, handicapColumnHeights, handicapGarbageCells,
   handicapRecord, normalizeHandicapGarbage } from './gui-1p-handicap-garbage.mjs';
 import { normalizeTurnMatch } from './gui-turn-match.mjs';
@@ -418,7 +419,9 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           for (const id of IDS) if (F14_CORE_TYPES.has(types[id])) assertChampionParameters(parameters[id]);
           const humanSide = types.left === 'human' ? 'left' : null;
           const stallPenalty = normalizeStallPenalty(body.stallLock, humanSide);
-          const handicap = normalizeHandicapGarbage(body.handicap, { humanSide });
+          // A position of a replay to start from, for either side or both. Such a side has no initial garbage of its own.
+          const startPositions = normalizeStartPositions(body.startPositions, { types });
+          const handicap = normalizeHandicapGarbage(startPositions?.[humanSide] ? null : body.handicap, { humanSide });
           const turnMatch = normalizeTurnMatch(body.turnMatch, { humanSide });
           // A turn match has no pace for a minimum-pace budget to measure, so
           // the pair is refused rather than silently resolved one way.
@@ -453,6 +456,10 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           const requestedGravity = body.naturalGravity === undefined ? true : body.naturalGravity;
           if (typeof requestedGravity !== 'boolean') throw new Error('invalid NO GRAVITY setting');
           const naturalGravity = requestedGravity && !turnMatch.enabled;
+          // NETWORK DELAY sends its frames: rows reach the other side that much later, both ways. Not in a turn match, where no time passes.
+          const requestedDelay = body.networkDelay ?? null;
+          if (requestedDelay !== null && !(Number.isSafeInteger(requestedDelay) && requestedDelay >= NETWORK_DELAY.minimum && requestedDelay <= NETWORK_DELAY.maximum)) throw new Error('invalid NETWORK DELAY setting');
+          const networkDelay = turnMatch.enabled ? null : requestedDelay;
           if (IDS.some(id => types[id] !== 'human' && (parameters[id].queueDepth < INPUT_QUEUE_DEPTH_MINIMUM || parameters[id].queueDepth > INPUT_QUEUE_DEPTH_MAXIMUM))) throw new Error(`TTRM INPUT supports QUEUE DEPTH ${INPUT_QUEUE_DEPTH_MINIMUM}-${INPUT_QUEUE_DEPTH_MAXIMUM} (current + 1 to ${INPUT_EXECUTION_PROFILE.publicNextMaximum} NEXT)`);
           if (body.maxTurns != null && (!Number.isSafeInteger(body.maxTurns) || body.maxTurns < 1 || body.maxTurns > 10000)) throw new Error('invalid MAX TURNS');
           if (current) current.closed = true;
@@ -549,10 +556,13 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             // the player leaves it and only a hard drop locks it, which is the
             // movement contract a turn needs on this 60 Hz route too. NO
             // GRAVITY asks for the same descent rule and keeps the pace.
-            round: createInputExecutionRound({ seed: body.seed, ...(rightSeedXor === null ? {} : { seedById: { left: body.seed, right: (body.seed ^ rightSeedXor) >>> 0 } }), timeProgression, naturalGravity,
+            round: createInputExecutionRound({ seed: body.seed, ...(rightSeedXor === null ? {} : { seedById: { left: body.seed, right: (body.seed ^ rightSeedXor) >>> 0 } }), timeProgression, naturalGravity, networkDelay,
               stallPenaltyForgivenessId: stallPenalty.enabled && stallPenalty.penalty === 'penalty-line' ? 'left' : null,
               initialGarbageById: { ...initialGarbageById, ...(handicapTerrain === null ? {} : { [humanSide]: handicapGarbageCells(handicapTerrain) }) },
+              startPositionById: startPositions === null ? {} : Object.fromEntries(IDS.filter(id => startPositions[id] !== null)
+                .map(id => [id, engineStartPosition(startPositions[id], { seed: body.seed })])),
               handlingById: types.left === 'human' ? { left: humanEngineHandling(body.humanControls) } : {} }), closed: false, failure: null,
+            startPosition: startPositionRecord(startPositions), placedBefore: Object.fromEntries(IDS.map(id => [id, placedBefore(startPositions, id)])),
             rg, rgPools, evaluations: createMatchEvaluations({ types, graph: body.evaluationGraph === true }), fresh, lockDue: Object.fromEntries(IDS.map(id => [id, lockTimeDueSides === null || lockTimeDueSides.includes(id)])),
             clearSpeculation, crisisPace, paceBank: {}, paceTarget: {}, h1Rows: {}, network, asks: {}, networkStages: {}, jobs: {}, ready: {}, plans: {}, proposals: {}, speculations: {}, f14Requests: 0, pathWaits: {}, naturalLockChecks: {}, lastLock: {}, lockCounts: {}, misses: {}, leadFrames: {}, paceDeadline: {}, saved: null, maxTurns: body.maxTurns ?? null,
             selections: {}, cachedPlans: {}, incomingObserved: {}, incomingWait: {}, freshRedecisions: {}, stallPenalty: { ...stallPenalty, rows: 0,
@@ -605,9 +615,13 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
             config: { seed: body.seed, firstTo: body.firstTo ?? 1, fairComparison: false, timeProgression,
               // Present only while NO GRAVITY applies.
               ...(requestedGravity || turnMatch.enabled ? {} : { naturalGravity: false }),
+              // Present only while NETWORK DELAY applies.
+              ...(networkDelay === null ? {} : { networkDelay }),
               maxTurns: body.maxTurns ?? null, stallLock: stallPenalty,
               turnMatch: { ...turnMatch },
-              handicap: { id: HANDICAP_GARBAGE_ID, enabled: handicap.enabled } } };
+              handicap: { id: HANDICAP_GARBAGE_ID, enabled: handicap.enabled },
+              // Present only for a round that starts from a position.
+              ...(startPositions === null ? {} : { startPosition: startPositionRecord(startPositions) }) } };
           rgOwner.session = current;
           // Each bot side's sessions start now, under the keys their first decision opens (decideF14 for an F14-core
           // bot, propose with this SELECTION LIMIT otherwise). The start does not wait for them, so it answers as before;
@@ -809,14 +823,16 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
           // to score, and its receipt says why no `.ttrm` is offered.
           const replayDisabled = session.turnMatch.enabled ? 'turn-match'
             : session.stallPenalty.enabled ? 'stall-penalty'
-            : session.handicap.enabled ? 'handicap-garbage' : null;
+            : session.handicap.enabled ? 'handicap-garbage'
+            : session.startPosition.enabled ? 'start-position' : null;
           if (replayDisabled !== null) {
             if (path.endsWith('/ttrm')) {
               throw new Error(replayDisabled === 'turn-match'
                 ? 'turn match rounds cannot be saved as .ttrm'
                 : replayDisabled === 'stall-penalty'
                   ? 'STALL PENALTY rounds cannot be saved as .ttrm'
-                  : '1P handicap rounds cannot be saved as .ttrm');
+                  : replayDisabled === 'handicap-garbage' ? '1P handicap rounds cannot be saved as .ttrm'
+                  : 'rounds started from a replay position cannot be saved as .ttrm');
             }
             const receipt = session.round.refereeView();
             return ok({ index: 0, startFrame: 0, endFrame: session.round.frame, status: 'ok',
@@ -1127,7 +1143,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     const servedBy = session.speculations[id];
     if (threat !== undefined && servedBy?.request?.selector?.time?.piecesPlaced === initial.decision.lockTime.piecesPlaced) servedBy.h1Threat = threat;
     // The turn and the frame of the position that is decided now, for its evaluation.
-    const at = { turn: initial.decision.lockTime.piecesPlaced + 1, frame: session.round.frame };
+    const at = { turn: initial.decision.lockTime.piecesPlaced + 1 - session.placedBefore[id], frame: session.round.frame };
     const work = (async () => {
       // Reuse only the current piece's proposals for exactly the same native
       // input. Incoming row counts remain in the key; when only they change,
@@ -1431,7 +1447,8 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
     const receipt = session.round.refereeView();
     const frame = session.round.frame;
     const bots = receipt.players.map(player => {
-      const stats = { turns: player.stats.pieces, attack: player.stats.garbage.attack,
+      // The Engine's piece count goes on from a start position, for the opener's double cancel. What is shown is this round's.
+      const stats = { turns: player.stats.pieces - session.placedBefore[player.id], attack: player.stats.garbage.attack,
         garbageCancelled: player.cancelledRows, garbageSent: player.stats.garbage.sent, garbageReceived: player.received,
         garbageCleared: player.stats.garbage.cleared };
       return { ...player, type: session.types[player.id], preLockPreview: null,
@@ -1454,6 +1471,7 @@ export function createGuiInputMatchHandlers({ runtime, now = () => performance.n
         replayDisabled: session.stallPenalty.enabled },
       handicap: { ...structuredClone(session.handicap), replayDisabled: session.handicap.enabled },
       turnMatch: { ...session.turnMatch, replayDisabled: session.turnMatch.enabled },
+      startPosition: { ...session.startPosition, replayDisabled: session.startPosition.enabled },
       // Which side may take the next lock. The browser reads it to hold the
       // player's own hard drop while the turn belongs to the opponent.
       dueBotIds: IDS.filter(id => turnAllowsLock(session, id)),

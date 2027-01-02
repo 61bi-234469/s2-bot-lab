@@ -126,6 +126,9 @@ test("a part recorded later than the decision frame, or without a frame, gives n
   none((o) => { o.initial.frame = 10; o.visual.boards = [board(0)]; }, 1, 0);
   none((o) => { o.initial.frame = 10; o.visual.queues = [queue(0)]; }, 1, 0);
   assert.deepEqual(at((o) => { o.initial.frame = 10; o.visual.boards = [board(0)]; o.visual.queues = [queue(0)]; }, 1), at(null, 1));
+  // A round that began from a position (src-js/match-start-position.mjs) has a chain before its first lock; a file can also say null there.
+  const chain = (start) => { const { b2b, combo } = at((o) => { o.initial.start = start; }, 1).screen; return [b2b, combo]; };
+  assert.deepEqual([chain({ b2b: 3, combo: 2 }), chain(null), chain(undefined)], [[3, 2], [0, 0], [0, 0]]);
   // Later change points beside an initial point in time are not read, as before.
   assert.deepEqual(at((o) => { o.visual.boards = [board(10)]; o.visual.queues = [queue(10)]; }, 1), at(null, 1));
   for (const frame of [undefined, null, "0", Number.NaN, 0.5]) {

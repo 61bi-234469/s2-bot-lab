@@ -124,6 +124,7 @@
           <button id="analysis-origin-next" type="button">次の手 ▶</button>
           <button class="quiet" id="analysis-origin-clear" type="button" title="リプレイの局面を閉じて、7-bag の初期局面から始めます">通常の局面にする</button>
         </span>
+        <button id="fumen-open" type="button" aria-haspopup="dialog">テト譜から取り込む</button>
       </section>
       <div class="analysis-stage">
         <section class="analysis-board" aria-label="盤面">
@@ -164,7 +165,7 @@
       </div>
       <div class="transport analysis-transport" role="group" aria-label="解析の操作">
         <div class="transport-zone">
-          <button id="reset-button" type="button" title="最初の局面に戻します（リプレイから開いた局面ならその局面）"><span class="button-label">|◀ 最初の局面へ</span><small id="reset-detail">1手目の直前</small></button>
+          <button id="reset-button" type="button" title="最初の局面に戻します（リプレイやテト譜の局面ならその局面）"><span class="button-label">|◀ 最初の局面へ</span><small id="reset-detail">1手目の直前</small></button>
         </div>
         <div class="transport-main">
           <button id="undo-button" type="button" disabled title="1手前の局面に戻します"><span class="button-label">◀ 1手戻す</span><small>←</small></button>
@@ -284,62 +285,63 @@
               <summary title="対局設定を開閉します"><span class="settings-name">対局設定</span>
                 <small id="match-settings-state"></small>
               </summary>
-              <div class="match-settings" id="match-settings" aria-label="対局設定">
+              <div class="match-settings" id="match-settings" role="group" aria-label="対局設定" tabindex="-1">
                 <section class="match-setting-group" data-scope="execution">
-                  <h3 class="group-name">実行方式と専用の設定</h3>
-                  <div class="match-setting-group-body">
-                    <label class="path-setting">実行方式
-                      <select id="match-path" aria-describedby="match-execution-note">
-                        <option value="ttrm" title="実時間で進み、実際の入力を .ttrm に保存します" selected>実時間 .ttrm</option>
-                        <option value="json" title="1手ずつ固定の探索量で進み、同じ SEED で再現できる .json に保存します">固定探索 .json</option>
-                      </select>
-                    </label>
-                    <input id="match-ttrm-compatible" type="checkbox" checked hidden>
-                    <small class="match-scope-note" id="match-execution-note"></small>
-                    <div class="match-setting-dependent" id="match-realtime-settings">
-                      <label class="toggle-setting time-progression-setting" title="観測S2ルールでは、120秒経過後に落下速度が、180秒経過後に火力（ガベージ倍率）が上がり続けます。OFFにするとどちらも開始時の値のままで対局します。">時間で加速（TIME PROGRESSION）
-                        <span><input id="match-time-progression" type="checkbox" checked> 時間経過で落下速度・火力を上げる</span>
-                      </label>
-                      <small class="match-scope-note" id="match-time-progression-note"></small>
-                      <label class="toggle-setting no-gravity-setting" title="ミノは自分では落ちず、置くまで固定されません。BOTは PPS 制限の時刻に置きます。">重力なし（NO GRAVITY）
-                        <span><input id="match-no-gravity" type="checkbox"> 自然落下・自然接地を止める</span>
-                      </label>
-                      <small class="match-scope-note" id="match-no-gravity-note"></small>
+                  <h3 class="group-name" id="match-path-name">実行方式</h3>
+                  <div class="setting-path">
+                    <select id="match-path" aria-labelledby="match-path-name" aria-describedby="match-execution-note">
+                      <option value="ttrm" title="実時間で進み、実際の入力を .ttrm に保存します" selected>実時間 .ttrm</option>
+                      <option value="json" title="1手ずつ固定の探索量で進み、同じ SEED で再現できる .json に保存します">固定探索 .json</option>
+                    </select>
+                    <small id="match-execution-note"></small>
+                  </div>
+                  <input id="match-ttrm-compatible" type="checkbox" checked hidden>
+                  <div class="match-setting-dependent" id="match-realtime-settings">
+                    <div class="setting-row">
+                      <label title="観測S2ルールでは、120秒経過後に落下速度が、180秒経過後に火力（ガベージ倍率）が上がり続けます。OFFにするとどちらも開始時の値のままで、S2ルールの対局ではなくなります。どちらでも .ttrm に保存できます。"><input id="match-time-progression" type="checkbox" checked>
+                        <span><strong>時間で加速</strong><small id="match-time-progression-note"></small></span></label>
                     </div>
-                    <div class="match-setting-dependent" id="match-legacy-settings" hidden>
-                      <label class="toggle-setting fair-comparison-setting">公平比較（FAIR COMPARISON）
-                        <span><input id="match-fair-comparison" type="checkbox"> 交互に計算 · 1 PPS に固定</span>
-                      </label>
-                      <label class="toggle-setting pre-lock-preview-setting">置く前の表示（PRE-LOCK PREVIEW）
-                        <span><input id="match-pre-lock-preview" type="checkbox"> ゴーストを表示</span>
-                      </label>
-                      <small class="match-scope-note" id="match-legacy-note" hidden>You (1P) が参加する対戦では公平比較を使いません。</small>
+                    <div class="setting-row">
+                      <label title="ミノは自分では落ちず、置くまで固定されません。BOTは PPS 制限の時刻に置きます。S2ルールの対局ではなくなりますが、.ttrm に保存できます。"><input id="match-no-gravity" type="checkbox">
+                        <span><strong>重力なし</strong><small id="match-no-gravity-note"></small></span></label>
+                    </div>
+                    <div class="setting-row">
+                      <label title="送った攻撃が、通信の分だけ遅れて相手に届きます（両側）。この frame 数（60 で 1 秒）のあとに確定し、その 20 frame 後からせり上がります。届いた時刻は .ttrm に記録されます。"><input id="match-network-delay" type="checkbox">
+                        <span><strong>攻撃送信の遅延</strong><small id="match-network-delay-note"></small></span></label>
+                      <span class="setting-value-input"><input id="match-network-delay-frames" type="number" min="2" max="60" step="1" value="29" aria-label="攻撃送信の遅延（2〜60 frame）" disabled> frame</span>
+                    </div>
+                  </div>
+                  <div class="match-setting-dependent" id="match-legacy-settings" hidden>
+                    <div class="setting-row">
+                      <label><input id="match-fair-comparison" type="checkbox">
+                        <span><strong>公平比較</strong><small id="match-legacy-note"></small></span></label>
+                    </div>
+                    <div class="setting-row">
+                      <label><input id="match-pre-lock-preview" type="checkbox">
+                        <span><strong>置く前の表示</strong><small>置く前にゴーストを表示します</small></span></label>
                     </div>
                   </div>
                 </section>
                 <section class="match-setting-group" data-scope="both">
                   <h3 class="group-name">共通の設定</h3>
-                  <div class="match-setting-group-body">
-                    <label>先取（FT）
-                      <input id="match-count" type="number" min="1" max="100" step="1" value="1">
-                    </label>
-                    <div class="match-setting">
-                      <label for="match-seed">SEED</label>
-                      <div class="match-limit-control">
-                        <input id="match-seed" type="number" min="0" max="4294967295" step="1" value="1506" disabled>
-                        <label class="random-seed-toggle"><input id="match-random-seed" type="checkbox" checked>ランダム</label>
-                      </div>
-                    </div>
-                    <div class="match-setting">
-                      <label for="match-max-turns">手数上限</label>
-                      <div class="match-limit-control">
-                        <input id="match-max-turns" type="number" min="1" max="10000" step="1" value="500" disabled>
-                        <label class="infinity-toggle"><input id="match-unlimited-turns" type="checkbox" checked>なし</label>
-                      </div>
-                    </div>
-                    <small class="match-scope-note" id="match-max-turns-note"></small>
-                    <small class="match-scope-note">同じ SEED でも、ミノ列・ガベージの乱数・終局条件は実行方式ごとに異なります。</small>
+                  <div class="setting-row">
+                    <label><input id="match-first-to" type="checkbox">
+                      <span><strong>先取（FT）</strong><small id="match-first-to-note"></small></span></label>
+                    <span class="setting-value-input"><input id="match-first-to-count" type="number" min="2" max="100" step="1" value="3" aria-label="先取の勝ち数（2〜100）" disabled> 勝</span>
                   </div>
+                  <div class="setting-row">
+                    <label title="同じ SEED でも、ミノ列・ガベージの乱数・終局条件は実行方式ごとに異なります。"><input id="match-seed-fixed" type="checkbox">
+                      <span><strong>SEED 指定</strong><small id="match-seed-note"></small></span></label>
+                    <span class="setting-value-input"><input id="match-seed" type="number" min="0" max="4294967295" step="1" value="1506" aria-label="SEED" disabled></span>
+                  </div>
+                  <div class="setting-row">
+                    <label><input id="match-turns-limited" type="checkbox">
+                      <span><strong>手数上限</strong><small id="match-max-turns-note"></small></span></label>
+                    <span class="setting-value-input"><input id="match-max-turns" type="number" min="1" max="10000" step="1" value="500" aria-label="手数上限（1〜10000）" disabled> 手</span>
+                  </div>
+                  <input id="match-count" type="number" min="1" max="100" step="1" value="1" hidden>
+                  <input id="match-random-seed" type="checkbox" checked hidden>
+                  <input id="match-unlimited-turns" type="checkbox" checked hidden>
                 </section>
               </div>
             </details>
@@ -351,6 +353,11 @@
             </div>
           </div>
           <small class="match-experiment-note" id="match-experiment-note" role="status" hidden></small>
+        </section>
+        <section class="status-strip" id="match-origin" aria-label="開始する局面" hidden>
+          <strong>リプレイの局面から開始</strong>
+          <span class="strip-detail" id="match-origin-detail"></span>
+          <span class="strip-actions"><button class="quiet" id="match-origin-clear" type="button" title="リプレイの局面を外して、両側とも空の盤面から始めます">通常の開始にする</button></span>
         </section>
         <div class="match-fields">
           <div class="match-countdown" id="match-countdown" role="status" aria-live="assertive" hidden></div>
@@ -591,7 +598,7 @@
             <button id="replay-last" type="button" disabled title="最後" aria-label="最後"><span class="button-label" aria-hidden="true">▶|</span></button>
           </div>
           <div class="transport-zone transport-zone-end">
-            <button class="jump" id="replay-analyze" type="button" disabled title="左のプレイヤーが次に置く手の直前の局面を SINGLE ANALYSIS で開きます"><span class="button-label">局面を解析</span><small id="replay-analyze-detail">LEFT の手番</small></button>
+            <button class="jump" id="replay-use" type="button" disabled title="表示中の局面を、単体解析か対戦で開きます"><span class="button-label">この局面を使う</span><small id="replay-use-detail">解析・対戦</small></button>
           </div>
         </div>
         <p class="key-line">Space 再生／一時停止　← → 左のプレイヤーの手を送る</p>
@@ -688,6 +695,76 @@
       </form>
     </dialog>
 
+    <dialog id="fumen-dialog" class="help-dialog" aria-labelledby="fumen-title">
+      <form id="fumen-form" method="dialog">
+        <header>
+          <h2 id="fumen-title">テト譜から取り込む</h2>
+          <button class="dialog-close" value="cancel" aria-label="テト譜を閉じる">×</button>
+        </header>
+        <div class="help-dialog-body">
+          <label class="fumen-label">テト譜の URL か v115@…
+            <textarea id="fumen-text" rows="2" spellcheck="false" autocomplete="off" autofocus></textarea>
+          </label>
+          <div class="fumen-body" id="fumen-body" hidden>
+            <div class="position-preview"><div class="match-field" id="fumen-preview" role="img" aria-label="ページの盤面"></div></div>
+            <div class="fumen-fields">
+              <div class="fumen-row" id="fumen-pager" role="group" aria-label="ページ">
+                <span>ページ</span>
+                <button id="fumen-previous" type="button" aria-label="前のページ">◀</button>
+                <strong id="fumen-page" aria-live="polite"></strong>
+                <button id="fumen-following" type="button" aria-label="次のページ">▶</button>
+              </div>
+              <div class="fumen-row">
+                <label>現在 <input id="fumen-current" type="text" maxlength="1" autocomplete="off" spellcheck="false"></label>
+                <label>HOLD <input id="fumen-hold" type="text" maxlength="1" autocomplete="off" spellcheck="false"></label>
+              </div>
+              <div class="fumen-row">
+                <label class="fumen-wide">NEXT <input id="fumen-next" type="text" maxlength="200" autocomplete="off" spellcheck="false"></label>
+              </div>
+              <small>空欄は 7-bag で補います</small>
+            </div>
+          </div>
+          <p class="fumen-error" id="fumen-error" role="status"></p>
+        </div>
+        <div class="dialog-actions">
+          <button value="cancel">やめる</button>
+          <button class="primary" id="fumen-take" value="take" disabled>取り込む</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="scene-dialog" class="help-dialog" aria-labelledby="scene-title">
+      <form id="scene-form" method="dialog">
+        <header>
+          <h2 id="scene-title">この局面を使う</h2>
+          <button class="dialog-close" value="cancel" aria-label="この局面を使うを閉じる">×</button>
+        </header>
+        <div class="help-dialog-body">
+          <div class="scene-uses" role="radiogroup" aria-label="使い道">
+            <label class="scene-use"><input id="scene-analysis" type="radio" name="scene-use"><strong>単体解析</strong><small id="scene-analysis-about"></small></label>
+            <label class="scene-use"><input id="scene-match" type="radio" name="scene-use"><strong>対戦</strong><small id="scene-match-about"></small></label>
+          </div>
+          <p class="scene-lead"><strong id="scene-lead"></strong><small id="scene-rule"></small></p>
+          <div class="scene-sides" role="group" aria-labelledby="scene-lead">
+            <label class="scene-side">
+              <span><input id="scene-left" type="radio" name="scene-side"><strong>LEFT</strong><span id="scene-left-turn"></span></span>
+              <span class="position-preview"><span class="match-field" id="scene-left-preview" role="img" aria-label="LEFT の盤面"></span></span>
+              <small id="scene-left-reason"></small>
+            </label>
+            <label class="scene-side">
+              <span><input id="scene-right" type="radio" name="scene-side"><strong>RIGHT</strong><span id="scene-right-turn"></span></span>
+              <span class="position-preview"><span class="match-field" id="scene-right-preview" role="img" aria-label="RIGHT の盤面"></span></span>
+              <small id="scene-right-reason"></small>
+            </label>
+          </div>
+        </div>
+        <div class="dialog-actions">
+          <button value="cancel">やめる</button>
+          <button class="primary" id="scene-take" value="take" autofocus disabled></button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog id="nn-download-dialog" class="help-dialog" aria-labelledby="nn-download-title" aria-describedby="nn-download-text">
       <form method="dialog">
         <header>
@@ -719,7 +796,8 @@
               <li><strong>この手で進む</strong>（→）：選んでいる候補で1手進めます。最初は <strong>AI の選択</strong>（bot が実際に打つ手）が選ばれています</li>
               <li>候補をクリックすると盤面に表示し、「この手で進む」がその手になります。ダブルクリックでその手ですぐ進みます</li>
               <li><strong>1手戻す</strong>（←）：1手前の局面へ。<strong>自動</strong>（Space）：AI の選択で進め続けます。もう一度押すと停止します</li>
-              <li><strong>最初の局面へ</strong>：最初の局面に戻します（リプレイから開いた局面ではその局面）</li>
+              <li><strong>最初の局面へ</strong>：最初の局面に戻します（リプレイやテト譜の局面ではその局面）</li>
+              <li><strong>テト譜から取り込む</strong>：貼り付けたテト譜のページを選び、その局面を解析します</li>
               <li><strong>候補</strong>・<strong>探索時間</strong>：変えるといまの局面を計算し直します</li>
             </ul>
             <h4>候補の見方（champion 系の bot）</h4>
@@ -731,7 +809,7 @@
             </ul>
             <h4>リプレイの局面</h4>
             <ul>
-              <li>REPLAY の <strong>局面を解析</strong> で開くと、<strong>◀ ▶</strong> で前後の手の局面へ移れます。<strong>REPLAY に戻る</strong> は同じ手の再生位置に戻ります</li>
+              <li>REPLAY の <strong>この局面を使う</strong> で開くと、<strong>◀ ▶</strong> で前後の手の局面へ移れます。<strong>REPLAY に戻る</strong> は同じ手の再生位置に戻ります</li>
               <li>実戦で置かれた手には <strong>実戦の手</strong> が付きます</li>
               <li>はじめて開いたときの bot は現行 champion です。通常の局面で選んだ bot は変わりません</li>
             </ul>
@@ -749,6 +827,12 @@
               <li><strong>LEFT</strong> で <strong>You (1P)</strong> を選ぶと自分でプレイ</li>
               <li>結果は次の対戦を始めるまで残ります。<strong>リプレイで見る</strong> でそのまま REPLAY に開けます</li>
               <li>中央のスコアを押すと、終わったラウンドの結果・設定・bot の動作情報を文章でコピーします（開発者へのフィードバック用）</li>
+            </ul>
+            <h4>リプレイの局面から開始</h4>
+            <ul>
+              <li>リプレイの <strong>この局面を使う</strong> で移した側は、その盤面・HOLD・NEXT・B2B・COMBO・受信中のガベージから始まります</li>
+              <li>どのラウンドも、やり直しても、同じ局面から始まります。<strong>通常の開始にする</strong> で外れます</li>
+              <li>実時間 <code>.ttrm</code> の対戦では、保存とリプレイはできません。固定探索 <code>.json</code> ならできます</li>
             </ul>
             <h4>1P の操作（初期設定）</h4>
             <ul>
@@ -776,9 +860,9 @@
               <li><code>.ttrm</code> か <code>.json</code> を選ぶか、画面にドロップすると開きます。ほかのタブを開いているときにドロップしても、このタブで開きます</li>
               <li><strong>再生</strong>（Space）：再生／一時停止。<strong>前の手</strong>・<strong>次の手</strong>（← →）：左のプレイヤーの手を送る</li>
               <li><strong>ROUND</strong> でラウンドを選択。番号の横に勝った側を表示します</li>
-              <li><strong>⇄</strong>：再生位置はそのままで左右の盤面を入れ替えます。手送りと解析は左のプレイヤーが対象です</li>
+              <li><strong>⇄</strong>：再生位置はそのままで左右の盤面を入れ替えます。手送りは左のプレイヤーが対象です</li>
               <li>再生バーの下のしるし：左右それぞれの、赤＝せり上がったガベージ、緑＝相殺したガベージ。クリックやドラッグでその位置へ移れます</li>
-              <li><strong>局面を解析</strong>：左のプレイヤーが次に置く手の直前の局面を SINGLE ANALYSIS で開きます（盤面・HOLD・NEXT・B2B・COMBO・受信中のガベージ）</li>
+              <li><strong>この局面を使う</strong>：表示中の局面を、<strong>単体解析</strong>（LEFT か RIGHT）か <strong>対戦</strong>（片方か両方）で開きます。盤面・HOLD・NEXT・B2B・COMBO・受信中のガベージを移します</li>
             </ul>
             <h4>補足</h4>
             <ul>

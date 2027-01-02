@@ -33,6 +33,10 @@ export function buildExecutedInputTtrm(round) {
     throw new BotMatchTtrmError('provenance',
       'a round started from placed garbage cannot be exported as .ttrm');
   }
+  // Said by itself and not read from the board: a position can be an empty board with pieces and a chain.
+  if (sessions.some(session => session.startedFromPosition === true)) {
+    throw new BotMatchTtrmError('provenance', 'a round started from a replay position cannot be exported as .ttrm');
+  }
   const losers = sessions.filter(session => session.toppedOut);
   if (losers.length < 1 || (losers.length === 1 && terminal.winnerId === null) ||
       (losers.length === 2 && terminal.winnerId !== null)) throw new BotMatchTtrmError('terminal', 'export requires an observed top-out result');

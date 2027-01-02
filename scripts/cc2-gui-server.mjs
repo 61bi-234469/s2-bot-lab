@@ -52,12 +52,12 @@ import {
   applyHandicapToLegacyStart,
   normalizeHandicapGarbage,
 } from "../src-js/gui-1p-handicap-garbage.mjs";
+import { canonicalStartPositions, extendStartQueue, normalizeStartPositions, placedBefore, startCounters, startPositionRecord } from "../src-js/match-start-position.mjs";
 import { normalizeTurnMatch, turnMatchControllerOptions } from "../src-js/gui-turn-match.mjs";
 import { placementGeometry } from "../src-js/triangle/placement-geometry.mjs";
 import {
   QUEUE_MODE_LEGACY_LCG,
   createGame,
-  extendSeededQueue,
   lockedPieceCells,
   toS2GuiState,
 } from "../cc2-gui/game.mjs";
@@ -347,6 +347,7 @@ const SHARED_MODULES = new Map([
   ["/shared/input-bot-contract.mjs", "../src-js/input-bot-contract.mjs"],
   ["/shared/bot-parameters.mjs", "../src-js/bot-parameters.mjs"],
   ["/shared/bot-match-options.mjs", "../src-js/bot-match-options.mjs"],
+  ["/shared/fumen-decode.mjs", "../src-js/fumen-decode.mjs"],
   ["/shared/pieces.mjs", "../src-js/replay/pieces.mjs"],
   ["/shared/replay-garbage.mjs", "../src-js/replay/replay-garbage.mjs"],
   ["/shared/replay-timeline.mjs", "../src-js/replay/replay-timeline.mjs"],
@@ -588,13 +589,15 @@ const server = createServer(async (request, response) => {
       let botParameters;
       let humanSide;
       let handicap;
+      let startPositions;
       let turnMatch;
       try {
         leftType = assertBotType(body.left ?? "cc2-raw");
         rightType = assertBotType(body.right ?? "s2-simple");
         humanSide = resolveHumanSide(leftType, rightType);
         config = normalizeBotMatchOptions(body);
-        handicap = normalizeHandicapGarbage(body.handicap, { humanSide });
+        startPositions = normalizeStartPositions(body.startPositions, { types: { left: leftType, right: rightType } });
+        handicap = normalizeHandicapGarbage(startPositions?.[humanSide] ? null : body.handicap, { humanSide });
         turnMatch = normalizeTurnMatch(body.turnMatch, { humanSide });
         if (humanSide !== null && config.fairComparison) {
           throw new Error("fair comparison fixes both sides at 1 PPS and cannot include a human player");
@@ -628,15 +631,16 @@ const server = createServer(async (request, response) => {
       const handicapStart = handicap.enabled
         ? applyHandicapToLegacyStart(initial, { seed: config.seed, appliedTo: humanSide })
         : null;
-      const startState = (botId) => structuredClone(
-        handicapStart !== null && botId === humanSide ? handicapStart.state : initial,
-      );
+      const start = canonicalStartPositions(startPositions, { initial, seed: config.seed, bagSeed: scenario.bagSeed });
+      const before = { left: placedBefore(startPositions, "left"), right: placedBefore(startPositions, "right") };
+      const startState = (botId) => (handicapStart !== null && botId === humanSide ? structuredClone(handicapStart.state) : start.states[botId]);
       const turnOptions = turnMatchControllerOptions(turnMatch, humanSide);
       const match = createBotMatch({
         bots: [
           { id: "left", gameId: 1, state: startState("left") },
           { id: "right", gameId: 2, state: startState("right") },
         ],
+        nextPacketId: start.nextPacketId,
         // A turn match has no rate for either side: the controller's own
         // alternating/simultaneous schedule owns every lock frame.
         ...(turnOptions ?? {
@@ -652,7 +656,7 @@ const server = createServer(async (request, response) => {
       const types = { left: leftType, right: rightType }, rgCbSides = matchRgCbSides({ types, parameters: botParameters, humanSide, turnMatch });
       // PPS BAND AUTO does not ask it of a pinned `--f14-champion` binary, which need not report the root child values RG-CB reads.
       for (const id of Object.keys(rgCbSides)) if (rgCbSides[id] === "auto" && engineForParameters(cc2Engines[types[id]], botParameters[id]).f14Compat) delete rgCbSides[id];
-      const rgCb = createMatchRgCb({ sides: rgCbSides, types, parameters: botParameters, round: matchRgPools.round });
+      const rgCb = createMatchRgCb({ placedBefore: before, sides: rgCbSides, types, parameters: botParameters, round: matchRgPools.round });
       if (rgCb !== null) {
         let refused = null;
         try { await rgCb.start(); } catch (error) { refused = error; }
@@ -677,11 +681,14 @@ const server = createServer(async (request, response) => {
         rgCb,
         evaluations: createMatchEvaluations({ types, graph: body.evaluationGraph === true }),
         inFlightStep: null,
-        queueSeeds: { left: scenario.bagSeed, right: scenario.bagSeed },
+        queues: start.queues,
+        startPosition: startPositionRecord(startPositions),
+        placedBefore: before,
         match,
         toppedOut: [],
         handicap: handicapStart?.record ?? { id: HANDICAP_GARBAGE_ID, enabled: false },
-        recording: createMatchRecording({ match, handicap: handicapStart?.record ?? null, meta: matchReplayMeta({
+        recording: createMatchRecording({ match, handicap: handicapStart?.record ?? null,
+          startPosition: startPositions === null ? null : startPositionRecord(startPositions), startCounters: startCounters(startPositions), meta: matchReplayMeta({
           match,
           config,
           types: { left: leftType, right: rightType },
@@ -1296,8 +1303,8 @@ function pacedRateFor(side, botType, humanSide, config, botParameters) {
 function refillMatchQueues(session) {
   for (const bot of session.match.bots) {
     const current = botMatchToGuiState(session.match, bot.id).queue;
-    const extended = extendSeededQueue(current, session.queueSeeds[bot.id], 28);
-    session.queueSeeds[bot.id] = extended.bagSeed;
+    const extended = extendStartQueue(current, session.queues[bot.id], 28);
+    session.queues[bot.id].bagSeed = extended.bagSeed;
     if (extended.queue.length !== current.length) {
       session.match = extendBotMatchQueue(session.match, bot.id, extended.queue);
     }
@@ -1543,7 +1550,7 @@ function matchView(session, submissions = [], preLockMatch = null) {
       },
       combo: gui.combo,
       b2b: gui.s2.b2b,
-      piecesPlaced: gui.s2.time.piecesPlaced,
+      piecesPlaced: gui.s2.time.piecesPlaced - (session.placedBefore?.[bot.id] ?? 0),
       lines: last?.result?.transition?.lockResult?.lines ?? 0,
       lastClear: last?.result?.transition?.lockResult ?? null,
       outgoing: last?.result?.transition?.cancelResult?.outgoingAfterCancel ?? 0,
@@ -1574,6 +1581,7 @@ function matchView(session, submissions = [], preLockMatch = null) {
     config: session.config,
     botParameters: session.botParameters,
     handicap: structuredClone(session.handicap ?? { id: HANDICAP_GARBAGE_ID, enabled: false }),
+    startPosition: structuredClone(session.startPosition ?? startPositionRecord(null)),
     turnMatch: structuredClone(turnMatch),
     pacing: {
       authority: session.humanSide === null ? "synthetic" : turnMatch.enabled ? "turn" : "realtime-1p",

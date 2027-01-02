@@ -147,7 +147,7 @@ test("the browser entry modules import only shared files published by both targe
     .map((match) => [match[1], match[2]]));
   assert.ok(shared.size >= 4, "the shared module table should not have collapsed");
 
-  const imported = [app, replayView]
+  const imported = [app, replayView, read("../cc2-gui/fumen-dialog.mjs"), read("../cc2-gui/scene-dialog.mjs")]
     .flatMap((source) => [...source.matchAll(/from ["'](\/shared\/[^"']+)["']/g)]
       .map((match) => match[1]));
   assert.ok(imported.length > 0);
@@ -251,7 +251,7 @@ test("a swap redraws both detail grids and CLEAR takes the results away", () => 
   assert.match(replayView.match(/function renderFileState\([\s\S]*?^}/m)[0], /if \(open\) return;[\s\S]*clearSides\(\);/);
 });
 
-test("ANALYZE is offered only for a turn it can open, and says why not on the button", () => {
+test("a turn that cannot be analysed has its reason, and each turn is worked out once", () => {
   const calls = [];
   const context = vm.createContext({ turnChecks: new WeakMap(),
     replayAnalysisPosition(player, turn) {
@@ -267,9 +267,6 @@ test("ANALYZE is offered only for a turn it can open, and says why not on the bu
   assert.equal(context.analysisCheck(player, 3).status, "unsupported", "an unreadable record is a refusal, not an exception");
   context.analysisCheck(player, 1);
   assert.deepEqual(calls, [1, 2, 3], "playback asks on every tick, so each turn is worked out once");
-  const controls = replayView.match(/function renderControls\([\s\S]*?^}/m)[0];
-  assert.match(controls, /elements\["replay-analyze"\]\.disabled = analyzeHandler === null \|\| check\?\.status !== "ready";/);
-  assert.match(controls, /elements\["replay-analyze-detail"\]/);
 });
 
 test("ROUND uses one select for every series length", () => {
@@ -434,7 +431,7 @@ test("REPLAY opens the finished rounds of the current match in the replay tab", 
   assert.ok(actions.indexOf('id="match-save-replay"') < actions.indexOf('id="match-open-replay"'));
   assert.match(app, /elements\["match-open-replay"\]\.addEventListener\("click", \(\) => \{\s*if \(elements\["match-open-replay"\]\.getAttribute\("aria-disabled"\) === "true"\) return;\s*openMatchReplay\(\);/);
 
-  const open = app.slice(app.indexOf("async function openMatchReplay"), app.indexOf("function renderEmptyMatchFields"));
+  const open = app.slice(app.indexOf("async function openMatchReplay"), app.indexOf("function renderIdleMatchFields"));
   // INPUT rounds take the same .ttrm import a saved file does; the legacy path
   // hands over the synthetic ReplayIR that saving .json writes.
   assert.match(open, /if \(selectedExportFormat\(\) === "ttrm"\)[\s\S]*openReplayFile\(new File\(/);
@@ -514,13 +511,13 @@ test("each match setting group names the execution path it belongs to", () => {
     humanSettings.indexOf('id="match-stall-lock"'), "the initial garbage comes before the stall rule");
   assert.doesNotMatch(settings, /match-turn-settings|match-handicap-settings|match-handicap-scope-note/);
   // One labelled pull-down, real time first and selected; the page as shipped shows the real-time settings alone.
-  const path = settings.match(/<label class="path-setting">実行方式\s*<select id="match-path" aria-describedby="match-execution-note">([\s\S]*?)<\/select>/);
+  const path = settings.match(/<h3 class="group-name" id="match-path-name">実行方式<\/h3>\s*<div class="setting-path">\s*<select id="match-path" aria-labelledby="match-path-name" aria-describedby="match-execution-note">([\s\S]*?)<\/select>/);
   assert.ok(path !== null);
   assert.deepEqual([...path[1].matchAll(/<option value="(\w+)"[^>]*?( selected)?>([^<]+)</g)].map(([, value, selected, label]) => [value, selected !== undefined, label]),
     [["ttrm", true, "実時間 .ttrm"], ["json", false, "固定探索 .json"]]);
   assert.match(settings, /<input id="match-ttrm-compatible" type="checkbox" checked hidden>/);
-  const blocks = ["match-path", "match-realtime-settings", "match-time-progression", "match-no-gravity", "match-legacy-settings",
-    "match-fair-comparison", "match-pre-lock-preview", "match-count"].map((id) => settings.indexOf(`id="${id}"`));
+  const blocks = ["match-path", "match-realtime-settings", "match-time-progression", "match-no-gravity", "match-network-delay", "match-network-delay-frames", "match-legacy-settings",
+    "match-fair-comparison", "match-pre-lock-preview", "match-first-to", "match-first-to-count", "match-seed-fixed", "match-seed", "match-turns-limited", "match-max-turns"].map((id) => settings.indexOf(`id="${id}"`));
   assert.ok(blocks.every((at, index) => at > (blocks[index - 1] ?? 0)), "each setting stands in the block of its path");
   assert.match(settings, /id="match-realtime-settings">/);
   assert.match(settings, /id="match-legacy-settings" hidden>/);

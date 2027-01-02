@@ -85,15 +85,17 @@ function pendingRowsOf(snapshot) {
   return total;
 }
 
-/** B2B and combo as the engine counts them (-1: none), from the opponent's last lock at or before the frame. */
+/** B2B and combo as the engine counts them (-1: none), from the opponent's last lock at or before the frame, or from what a
+ * round that was started from a position began with. */
 function chainAt(opponent, frame) {
   let last;
   for (const lock of opponent.locks ?? []) {
     if (lock.frame > frame) break;
     last = lock;
   }
-  if (last === undefined) return { b2b: -1, combo: -1 };
-  const b2b = last.clear?.b2b, combo = last.clear?.ren;
+  const start = opponent.initial?.start ?? null;
+  if (last === undefined && start === null) return { b2b: -1, combo: -1 };
+  const b2b = last === undefined ? start.b2b - 1 : last.clear?.b2b, combo = last === undefined ? start.combo - 1 : last.clear?.ren;
   if (!Number.isSafeInteger(b2b) || b2b < -1 || !Number.isSafeInteger(combo) || combo < -1) return null;
   return { b2b, combo };
 }

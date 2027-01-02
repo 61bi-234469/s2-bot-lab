@@ -198,9 +198,9 @@ const roundIndex = 0, REPLAY_ANALYSIS_BOT = "cc2-raw", turnChecks = new WeakMap(
 const currentRound = () => ir.rounds[0], playable = () => true, pausePlayback = () => {}, analysisTurn = () => turn, playerName = () => "test";
 const selectAnalysisBot = () => {}, leaveAnalysisOnlyBot = () => {}, selectMode = () => {}, reset = () => { game = createGameFromReplayPosition(analysisOrigin.position); };
 const analyzeHandler = (position) => openReplayPositionInAnalysis(position);
-${["selfPlayer", "opponentPlayer", "analysisCheck", "analyzeCurrentTurn", "opponentScreenOf"].map((name) => fn(replayView, name)).join("\n")}
+${["selfPlayer", "opponentPlayer", "analysisCheck", "sceneTurn", "analyzeSide", "analyzePlayer", "opponentScreenOf"].map((name) => fn(replayView, name)).join("\n")}
 ${["openReplayPositionInAnalysis", "analysisOriginIsOnBoard", "requestAnalysisOnlyRow", "refusalOf"].map((name) => fn(app, name)).join("\n")}`, context);
-  const open = (turn) => vm.runInContext(`turn = ${turn}; analyzeCurrentTurn();`, context), analyse = () => vm.runInContext(`requestAnalysisOnlyRow(${JSON.stringify(BOT_ID)}, toS2GuiState(game))`, context);
+  const open = (turn) => vm.runInContext(`turn = ${turn}; analyzeSide("left");`, context), analyse = () => vm.runInContext(`requestAnalysisOnlyRow(${JSON.stringify(BOT_ID)}, toS2GuiState(game))`, context);
   for (let turn = 1; turn <= left.locks.length; turn += 1) {
     const before = messages.length;
     open(turn);
